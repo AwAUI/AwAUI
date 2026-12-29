@@ -21,12 +21,13 @@ internal sealed partial class AgentSession : IDisposable
     readonly UIHost _host;
     readonly AgentCaptures _captures;
     readonly AgentWindow _window;
-    WebSocketServerTransport? _devTools;
+    WebSocketDevToolsServer? _devTools;
     readonly CancellationTokenSource _stop = new();
     readonly InspectableTree _tree;
     int _revision;
     bool _invalidated;
     long _presented;
+    volatile bool _disposed;
 
     internal static AgentSession? TryAttach(UIHost host)
     {
@@ -154,11 +155,17 @@ internal sealed partial class AgentSession : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _host.Root.HotReloadApplied -= Invalidate;
         _host.FrameCompleted -= Presented;
-        _stop.Cancel();
+        try { _stop.Cancel(); }
+        catch (ObjectDisposedException) { }
         _devTools?.Dispose();
+        _devTools = null;
         AppDomain.CurrentDomain.ProcessExit -= DeleteMarker;
+        DeleteMarker(null, EventArgs.Empty);
+        _stop.Dispose();
     }
 
     void DeleteMarker(object? sender, EventArgs e)
@@ -177,17 +184,16 @@ internal sealed partial class AgentSession : IDisposable
         try
         {
             string secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-            var transport = new WebSocketServerTransport(new WebSocketServerOptions
+            var server = new WebSocketDevToolsServer(tools.Agent, new WebSocketServerOptions
             {
                 Address = IPAddress.Loopback,
                 Path = "/devtools/" + secret,
                 // 只接受非浏览器客户端：网页即使猜到端口也不能连
                 OriginValidator = origin => origin is null,
             });
-            tools.Connect(transport);
-            transport.Start();
-            _devTools = transport;
-            return transport.LocalEndPoint is { } ep
+            server.Start();
+            _devTools = server;
+            return server.LocalEndPoint is { } ep
                 ? "ws://127.0.0.1:" + ep.Port.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/devtools/" + secret
                 : null;
         }
@@ -231,7 +237,11 @@ internal sealed partial class AgentSession : IDisposable
                     var done = new TaskCompletionSource<AgentReply>(TaskCreationOptions.RunContinuationsAsynchronously);
                     _host.Dispatcher!.Post(() =>
                     {
-                        if (token.IsCancellationRequested) return;
+                        if (token.IsCancellationRequested || _disposed || _host.DevTools is null)
+                        {
+                            done.TrySetResult(new AgentReply { Error = "Session closed." });
+                            return;
+                        }
                         try { done.TrySetResult(Inspect(request)); }
                         catch (Exception ex) { done.TrySetResult(new AgentReply { Error = ex.Message }); }
                     });
@@ -405,7 +415,7 @@ internal sealed partial class AgentSession : IDisposable
     void VisitAccessibility(AccessibilityNode node, int depth, AgentReply reply)
     {
         if (reply.A11yNodes!.Count >= 256 || depth > 48) { reply.Truncated = true; return; }
-        if (UIDevTools.IsInternalElement(node.Element)) return;
+        if (UIDevTools.IsInternalSelf(node.Element)) return;
         var bounds = node.Bounds;
         string? name = node.Name is { Length: > 160 } ? node.Name[..160] + "..." : node.Name;
         string? desc = node.Description is { Length: > 160 } ? node.Description[..160] + "..." : node.Description;

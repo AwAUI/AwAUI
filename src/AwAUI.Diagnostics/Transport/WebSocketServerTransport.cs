@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace AwAUI.Diagnostics.Transport;
@@ -24,13 +25,16 @@ public sealed class WebSocketServerTransport : DevToolsTransport
     readonly WebSocketServerOptions _options;
     readonly object _gate = new();
     TcpListener? _listener;
+    WebSocketConnection? _handshaking;
     WebSocketConnection? _current;
+    int _pendingHandshakes;
     bool _stopped;
 
     public WebSocketServerTransport(WebSocketServerOptions? options = null)
     {
         _options = options ?? new WebSocketServerOptions();
         if (_options.MaxMessageSize <= 0) throw new ArgumentOutOfRangeException(nameof(options), "MaxMessageSize must be positive.");
+        if (_options.MaxHandshakeSize <= 0) throw new ArgumentOutOfRangeException(nameof(options), "MaxHandshakeSize must be positive.");
         if (_options.MaxSendQueueBytes <= 0) throw new ArgumentOutOfRangeException(nameof(options), "MaxSendQueueBytes must be positive.");
     }
 
@@ -82,6 +86,15 @@ public sealed class WebSocketServerTransport : DevToolsTransport
 
     async Task HandleClientAsync(TcpClient client)
     {
+        int maxPending = Math.Max(1, _options.MaxPendingHandshakes);
+        if (Interlocked.Increment(ref _pendingHandshakes) > maxPending)
+        {
+            Interlocked.Decrement(ref _pendingHandshakes);
+            try { client.Close(); }
+            catch (Exception) { }
+            return;
+        }
+
         WebSocketConnection conn;
         try
         {
@@ -90,6 +103,7 @@ public sealed class WebSocketServerTransport : DevToolsTransport
         }
         catch (Exception)
         {
+            Interlocked.Decrement(ref _pendingHandshakes);
             client.Close();
             return;
         }
@@ -103,23 +117,39 @@ public sealed class WebSocketServerTransport : DevToolsTransport
                 lock (_gate)
                 {
                     if (_stopped) return new WebSocketHandshake.RejectedResult(503, "Server is stopping");
-                    if (_current != null) return new WebSocketHandshake.RejectedResult(503, "Another DevTools client is already connected");
-                    _current = conn;
+                    if (_current != null || _handshaking != null) return new WebSocketHandshake.RejectedResult(503, "Another DevTools client is already connected");
+                    // 先占位但不对外发布 _current，确保 HTTP 101 完全写出且无并发帧混入握手流
+                    _handshaking = conn;
                 }
                 return result;
             }).ConfigureAwait(false);
         }
         catch (Exception) { }
+        finally
+        {
+            Interlocked.Decrement(ref _pendingHandshakes);
+        }
 
         if (!accepted)
         {
-            lock (_gate) if (_current == conn) _current = null;
+            lock (_gate) if (_handshaking == conn) _handshaking = null;
             conn.Abort();
             return;
         }
 
         conn.TextReceived = data => OnReceived(data);
         conn.BinaryReceived = data => OnBlobReceived(data);
+        lock (_gate)
+        {
+            if (_stopped)
+            {
+                if (_handshaking == conn) _handshaking = null;
+                conn.Abort();
+                return;
+            }
+            if (_handshaking == conn) _handshaking = null;
+            _current = conn;
+        }
         try { OnConnected(); }
         catch (Exception) { }
         await conn.RunAsync().ConfigureAwait(false);

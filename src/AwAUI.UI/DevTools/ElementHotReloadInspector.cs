@@ -18,7 +18,9 @@ namespace AwAUI.UI;
 /// </summary>
 internal sealed class ElementHotReloadInspector : HotReloadInspector
 {
+    static readonly object s_patchGate = new();
     static readonly ConcurrentDictionary<Type, CollectiblePatchContext> s_activePatches = new();
+    static readonly ConcurrentDictionary<string, Type?> s_typeCache = new(StringComparer.Ordinal);
 
     readonly UIRoot _root;
 
@@ -197,18 +199,14 @@ internal sealed class ElementHotReloadInspector : HotReloadInspector
             }
 
             var buildDelegate = (Func<Component, Node>)buildMethod.CreateDelegate(typeof(Func<Component, Node>));
-            HotReloadRegistry.RegisterBuildOverride(targetType, buildDelegate, scopedCss, globalCss, overrideStyles);
-
             CollectiblePatchContext? previous = null;
-            s_activePatches.AddOrUpdate(
-                targetType,
-                alc,
-                (_, old) =>
-                {
-                    previous = old;
-                    return alc;
-                });
-            registered = true;
+            lock (s_patchGate)
+            {
+                HotReloadRegistry.RegisterBuildOverride(targetType, buildDelegate, scopedCss, globalCss, overrideStyles);
+                s_activePatches.TryGetValue(targetType, out previous);
+                s_activePatches[targetType] = alc;
+                registered = true;
+            }
 
             if (previous is not null && !ReferenceEquals(previous, alc))
             {
@@ -234,11 +232,17 @@ internal sealed class ElementHotReloadInspector : HotReloadInspector
         Justification = "Remote hot reload resolves component types by full name only inside Debug DevTools sessions.")]
     static Type? ResolveLoadedType(string fullTypeName)
     {
+        if (s_typeCache.TryGetValue(fullTypeName, out var cached) && cached is not null)
+            return cached;
         foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
         {
             if (asm.IsDynamic) continue;
             Type? t = asm.GetType(fullTypeName, throwOnError: false);
-            if (t is not null) return t;
+            if (t is not null)
+            {
+                s_typeCache[fullTypeName] = t;
+                return t;
+            }
         }
         return null;
     }

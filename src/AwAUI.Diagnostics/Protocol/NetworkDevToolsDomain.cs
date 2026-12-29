@@ -30,9 +30,13 @@ public sealed class NetworkDevToolsDomain : DevToolsDomain
     long _nextRequestSeq;
     DotNetNetworkListener? _listener;
 
+    const int MaxOutboxSize = 4096;
+    const long MaxTotalBodyBytes = 32L * 1024 * 1024;
+
     int _maxEntries = 500;
     int _maxBodyBytes = 256 * 1024;
     bool _captureBodies = true;
+    long _totalBodyBytes;
 
     readonly struct OutgoingEvent
     {
@@ -57,8 +61,8 @@ public sealed class NetworkDevToolsDomain : DevToolsDomain
     {
         methods.Add("clear", _ => { Clear(); return null; });
         methods.Add("getRequests", _ => GetRequestsJson(), requiresEnable: true);
-        methods.Add("getRequestBody", GetRequestBody, requiresEnable: true);
-        methods.Add("getResponseBody", GetResponseBody, requiresEnable: true);
+        methods.Add("getRequestBody", GetRequestBody);
+        methods.Add("getResponseBody", GetResponseBody);
         methods.Add("setCaptureOptions", SetCaptureOptions, requiresEnable: true);
     }
 
@@ -80,6 +84,7 @@ public sealed class NetworkDevToolsDomain : DevToolsDomain
         {
             listener = _listener;
             _listener = null;
+            _outbox.Clear();
         }
         listener?.Dispose();
         NetworkCaptureGate.Unregister(this);
@@ -92,6 +97,7 @@ public sealed class NetworkDevToolsDomain : DevToolsDomain
         {
             _entries.Clear();
             _byId.Clear();
+            _totalBodyBytes = 0;
         }
     }
 
@@ -268,6 +274,7 @@ public sealed class NetworkDevToolsDomain : DevToolsDomain
             entry.RequestBodyBytes = requestBodyBytes;
             entry.RequestBodyTruncated = requestBodyTruncated;
         }
+        if (requestBody is { Length: > 0 }) TrackBodyBytes(requestBody.Length);
         EnqueueEvent("requestWillBeSent", BuildRequestWillBeSentJson(entry));
         return entry.Id;
     }
@@ -316,6 +323,7 @@ public sealed class NetworkDevToolsDomain : DevToolsDomain
             entry.Timing.TotalMs = durationMs;
             entry.Completed = true;
         }
+        if (responseBody is { Length: > 0 }) TrackBodyBytes(responseBody.Length);
         EnqueueEvent("loadingFinished", BuildLoadingFinishedJson(entry));
     }
 
@@ -349,18 +357,58 @@ public sealed class NetworkDevToolsDomain : DevToolsDomain
         NetworkEntry.PopulateUrlParts(entry, url);
         entry.ResourceType = NetworkEntry.ClassifyResourceType(null, url);
 
-        _byId[id] = entry;
         lock (_gate)
         {
+            _byId[id] = entry;
             _entries.Enqueue(entry);
-            int max = Volatile.Read(ref _maxEntries);
-            while (_entries.Count > max)
-            {
-                var oldest = _entries.Dequeue();
-                _byId.TryRemove(oldest.Id, out _);
-            }
+            TrimEntriesLocked();
         }
         return entry;
+    }
+
+    void TrimEntriesLocked()
+    {
+        int max = Volatile.Read(ref _maxEntries);
+        while (_entries.Count > max)
+        {
+            var oldest = _entries.Dequeue();
+            _byId.TryRemove(oldest.Id, out _);
+            ReleaseEntryBodies(oldest);
+        }
+    }
+
+    void TrackBodyBytes(long added)
+    {
+        if (added <= 0) return;
+        lock (_gate)
+        {
+            _totalBodyBytes += added;
+            if (_totalBodyBytes <= MaxTotalBodyBytes) return;
+            foreach (var e in _entries)
+            {
+                if (_totalBodyBytes <= MaxTotalBodyBytes) break;
+                ReleaseEntryBodies(e);
+            }
+        }
+    }
+
+    void ReleaseEntryBodies(NetworkEntry entry)
+    {
+        long freed = 0;
+        lock (entry.Sync)
+        {
+            if (entry.RequestBody is { } req)
+            {
+                freed += req.Length;
+                entry.RequestBody = null;
+            }
+            if (entry.ResponseBody is { } resp)
+            {
+                freed += resp.Length;
+                entry.ResponseBody = null;
+            }
+        }
+        if (freed > 0) _totalBodyBytes = Math.Max(0, _totalBodyBytes - freed);
     }
 
     JsonValue GetRequestsJson()
@@ -399,7 +447,10 @@ public sealed class NetworkDevToolsDomain : DevToolsDomain
     JsonValue? SetCaptureOptions(DevToolsCallContext ctx)
     {
         if (ctx.Params["maxEntries"] is JsonNumber me && me.TryGetInt64(out long maxE) && maxE > 0)
+        {
             Volatile.Write(ref _maxEntries, (int)Math.Clamp(maxE, 10, 5000));
+            lock (_gate) TrimEntriesLocked();
+        }
         if (ctx.Params["maxBodyBytes"] is JsonNumber mb && mb.TryGetInt64(out long maxB) && maxB >= 0)
             Volatile.Write(ref _maxBodyBytes, (int)Math.Clamp(maxB, 0, 8 * 1024 * 1024));
         if (ctx.Params["captureBodies"] is JsonBoolean cb)
@@ -575,6 +626,7 @@ public sealed class NetworkDevToolsDomain : DevToolsDomain
         bool startDrain = false;
         lock (_gate)
         {
+            if (_outbox.Count >= MaxOutboxSize) _outbox.Dequeue();
             _outbox.Enqueue(new OutgoingEvent(eventName, payload));
             if (!_draining)
             {

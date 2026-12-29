@@ -323,6 +323,10 @@ public class Element
     /// 属性值（CSS 属性选择器使用）：自定义属性优先，然后是内建字段的反射（<c>id</c>、<c>class</c>、<c>role</c>、
     /// <c>aria-label</c>、<c>tabindex</c>，以及各元素类型自己的属性如 <c>src</c>、<c>disabled</c>）。不存在时返回 null。
     /// </summary>
+    /// <summary>零分配 O(1) 检查元素自身是否设置了指定自定义属性（不走反射属性表）。</summary>
+    internal bool HasCustomAttribute(string name) =>
+        _rare is { } r && (r.AttributeOverrides?[name] is not null || r.Attributes?[name] is not null);
+
     public string? GetAttribute(string name)
     {
         if (_rare is { } r)

@@ -175,7 +175,7 @@ public sealed class JsonNumber : JsonValue
     public JsonNumber(double value)
     {
         if (double.IsNaN(value) || double.IsInfinity(value)) throw new ArgumentException("NaN and Infinity cannot be represented in JSON.", nameof(value));
-        _raw = value.ToString("R", CultureInfo.InvariantCulture);
+        _raw = value.ToString(CultureInfo.InvariantCulture);
     }
 
     JsonNumber(string raw, bool _) => _raw = raw;
@@ -193,13 +193,7 @@ public sealed class JsonNumber : JsonValue
     /// <summary>JSON 数字文本。</summary>
     public string RawText => _raw;
 
-    public override double GetDouble()
-    {
-        int len = _raw.Length;
-        Span<byte> bytes = len <= 64 ? stackalloc byte[len] : new byte[len];
-        for (int i = 0; i < len; i++) bytes[i] = (byte)_raw[i];
-        return JsonReader.ParseDouble(bytes);
-    }
+    public override double GetDouble() => double.Parse(_raw, NumberStyles.Float, CultureInfo.InvariantCulture);
 
     /// <summary>
     /// 数值恰好是 <see cref="long"/> 范围内的整数时返回 true。按十进制文本精确判断（不经过 double），
@@ -207,17 +201,24 @@ public sealed class JsonNumber : JsonValue
     /// </summary>
     public override bool TryGetInt64(out long value) => TryParseIntegral(_raw, out value);
 
-    /// <summary>精确解析 JSON 数字文本表示的整数（允许小数部分为零与指数）。</summary>
+    /// <summary>精确解析 JSON 数字文本表示的整数（允许小数部分为零与指数），全程零字符串分配。</summary>
     internal static bool TryParseIntegral(string raw, out long value)
     {
         value = 0;
-        int i = 0, n = raw.Length;
-        bool negative = i < n && raw[i] == '-';
+        int n = raw.Length;
+        if (n == 0) return false;
+        int i = 0;
+        bool negative = raw[0] == '-';
         if (negative) i++;
         int intStart = i;
         while (i < n && IsDigit(raw[i])) i++;
         int intEnd = i;
         if (intEnd == intStart) return false;
+
+        // 常见纯整数快速路径（如 JSON-RPC id / nodeId / depth / frameId）：直接无分配解析
+        if (i == n)
+            return long.TryParse(raw.AsSpan(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
+
         int fracStart = i, fracEnd = i;
         if (i < n && raw[i] == '.')
         {
@@ -243,19 +244,24 @@ public sealed class JsonNumber : JsonValue
         }
         if (i != n) return false;
 
-        // 有效数字串 D = 整数部分 + 小数部分；小数点位于 D 的第 point 位之后
-        string digits = raw.Substring(intStart, intEnd - intStart) + raw.Substring(fracStart, fracEnd - fracStart);
+        // 有效数字串 D = raw[intStart..intEnd] + raw[fracStart..fracEnd]，零分配索引访问
+        int intLen = intEnd - intStart;
+        int totalDigits = intLen + (fracEnd - fracStart);
         int lead = 0;
-        while (lead < digits.Length && digits[lead] == '0') lead++;
-        if (lead == digits.Length) return true;    // 零
-        long point = (intEnd - intStart) + exponent - lead;
-        digits = digits.Substring(lead);
+        while (lead < totalDigits && DigitAt(raw, intStart, intLen, fracStart, lead) == '0') lead++;
+        if (lead == totalDigits) return true;    // 零
+        long point = intLen + exponent - lead;
+        int sigLen = totalDigits - lead;
         if (point <= 0) return false;              // 0 < |v| < 1
-        for (long k = point; k < digits.Length; k++)
-            if (digits[(int)k] != '0') return false;    // 有非零小数
+        for (long k = point; k < sigLen; k++)
+            if (DigitAt(raw, intStart, intLen, fracStart, lead + (int)k) != '0') return false;    // 有非零小数
         if (point > 19) return false;              // ≥ 10^19，超出 long
         ulong acc = 0;
-        for (int k = 0; k < point; k++) acc = acc * 10 + (ulong)(k < digits.Length ? digits[k] - '0' : 0);
+        for (int k = 0; k < point; k++)
+        {
+            int d = k < sigLen ? DigitAt(raw, intStart, intLen, fracStart, lead + k) - '0' : 0;
+            acc = acc * 10 + (ulong)d;
+        }
         if (negative)
         {
             if (acc > 9223372036854775808UL) return false;
@@ -266,6 +272,9 @@ public sealed class JsonNumber : JsonValue
         value = (long)acc;
         return true;
     }
+
+    static char DigitAt(string raw, int intStart, int intLen, int fracStart, int idx) =>
+        idx < intLen ? raw[intStart + idx] : raw[fracStart + (idx - intLen)];
 
     static bool IsDigit(char c) => c >= '0' && c <= '9';
 

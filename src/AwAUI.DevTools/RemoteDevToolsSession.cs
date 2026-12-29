@@ -18,10 +18,11 @@ public sealed class RemoteDevToolsSession : IDisposable
     readonly WebSocketClientTransportOptions? _transportOptions;
     readonly PlatformBackend _platform;
     readonly object _reconnectGate = new();
-    WebSocketClientTransport _transport;
+    volatile WebSocketClientTransport _transport;
     CancellationTokenSource? _reconnectCts;
+    long _reconnectGeneration;
     bool _reconnecting;
-    bool _disposed;
+    volatile bool _disposed;
 
     RemoteDevToolsSession(
         Uri endpoint,
@@ -37,6 +38,7 @@ public sealed class RemoteDevToolsSession : IDisposable
         Panel = panel;
         Panel.ReconnectRequested = () => _ = ReconnectAsync();
         Panel.Client.Disconnected += OnClientDisconnected;
+        if (!transport.IsConnected) OnClientDisconnected();
     }
 
     /// <summary>连接的 WebSocket 端点。</summary>
@@ -122,21 +124,29 @@ public sealed class RemoteDevToolsSession : IDisposable
     public async Task<bool> ReconnectAsync(CancellationToken cancellationToken = default)
     {
         if (_disposed) return false;
-        CancelAutoReconnectLoop();
-        if (Client.IsConnected) return true;
+        long gen;
+        CancellationTokenSource linked;
+        lock (_reconnectGate)
+        {
+            if (_disposed) return false;
+            if (Client.IsConnected) return true;
+            _reconnectCts?.Cancel();
+            _reconnectCts?.Dispose();
+            gen = ++_reconnectGeneration;
+            _reconnecting = true;
+            linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _reconnectCts = linked;
+        }
 
         NotifyModelReconnecting(true, "Reconnecting…");
         try
         {
-            var next = await WebSocketClientTransport.ConnectAsync(Endpoint, _transportOptions, cancellationToken).ConfigureAwait(false);
-            if (_disposed)
+            var next = await WebSocketClientTransport.ConnectAsync(Endpoint, _transportOptions, linked.Token).ConfigureAwait(false);
+            if (_disposed || linked.IsCancellationRequested || !TryInstallTransport(next, gen))
             {
                 next.Dispose();
                 return false;
             }
-            var old = Client.ReplaceTransport(next);
-            _transport = next;
-            old.Dispose();
             _platform.Dispatcher.Post(() =>
             {
                 if (!_disposed) Reconnected?.Invoke(this);
@@ -145,7 +155,34 @@ public sealed class RemoteDevToolsSession : IDisposable
         }
         catch (Exception)
         {
-            NotifyModelReconnecting(false, "Disconnected");
+            bool isLatest;
+            lock (_reconnectGate)
+            {
+                isLatest = _reconnectGeneration == gen;
+                if (isLatest) _reconnecting = false;
+            }
+            if (isLatest && !_disposed && !Client.IsConnected)
+                NotifyModelReconnecting(false, "Disconnected");
+            return false;
+        }
+    }
+
+    bool TryInstallTransport(WebSocketClientTransport next, long gen)
+    {
+        lock (_reconnectGate)
+        {
+            if (_disposed || _reconnectGeneration != gen) return false;
+            _reconnecting = false;
+        }
+        try
+        {
+            var old = Client.ReplaceTransport(next);
+            _transport = next;
+            old.Dispose();
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
             return false;
         }
     }
@@ -154,19 +191,21 @@ public sealed class RemoteDevToolsSession : IDisposable
     {
         if (_disposed || !AutoReconnect) return;
         CancellationTokenSource cts;
+        long gen;
         lock (_reconnectGate)
         {
             if (_disposed || _reconnecting) return;
             _reconnecting = true;
+            gen = ++_reconnectGeneration;
             _reconnectCts?.Cancel();
             _reconnectCts?.Dispose();
             cts = new CancellationTokenSource();
             _reconnectCts = cts;
         }
-        _ = RunAutoReconnectLoopAsync(cts.Token);
+        _ = RunAutoReconnectLoopAsync(cts.Token, gen);
     }
 
-    async Task RunAutoReconnectLoopAsync(CancellationToken ct)
+    async Task RunAutoReconnectLoopAsync(CancellationToken ct, long gen)
     {
         var delay = InitialReconnectDelay > TimeSpan.Zero ? InitialReconnectDelay : TimeSpan.FromMilliseconds(500);
         var maxDelay = MaxReconnectDelay >= delay ? MaxReconnectDelay : delay;
@@ -181,14 +220,11 @@ public sealed class RemoteDevToolsSession : IDisposable
                 try
                 {
                     var next = await WebSocketClientTransport.ConnectAsync(Endpoint, _transportOptions, ct).ConfigureAwait(false);
-                    if (_disposed || ct.IsCancellationRequested)
+                    if (_disposed || ct.IsCancellationRequested || !TryInstallTransport(next, gen))
                     {
                         next.Dispose();
                         break;
                     }
-                    var old = Client.ReplaceTransport(next);
-                    _transport = next;
-                    old.Dispose();
                     _platform.Dispatcher.Post(() =>
                     {
                         if (!_disposed) Reconnected?.Invoke(this);
@@ -209,8 +245,13 @@ public sealed class RemoteDevToolsSession : IDisposable
         catch (OperationCanceledException) { }
         finally
         {
-            lock (_reconnectGate) _reconnecting = false;
-            if (!_disposed && !Client.IsConnected)
+            bool isLatest;
+            lock (_reconnectGate)
+            {
+                isLatest = _reconnectGeneration == gen;
+                if (isLatest) _reconnecting = false;
+            }
+            if (isLatest && !_disposed && !Client.IsConnected)
                 NotifyModelReconnecting(false, "Disconnected");
         }
     }
@@ -228,6 +269,7 @@ public sealed class RemoteDevToolsSession : IDisposable
     {
         lock (_reconnectGate)
         {
+            _reconnectGeneration++;
             _reconnectCts?.Cancel();
             _reconnectCts?.Dispose();
             _reconnectCts = null;

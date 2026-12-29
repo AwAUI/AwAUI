@@ -38,7 +38,7 @@ public sealed class LayoutDevToolsDomain : DevToolsDomain
         Emit("layoutPass", new JsonObject
         {
             ["frameId"] = frameId,
-            ["durationMs"] = JsonValue.Create(durationMs),
+            ["durationMs"] = JsonValue.Create(double.IsFinite(durationMs) ? durationMs : 0d),
             ["layoutRan"] = layoutRan,
             ["nodeCount"] = nodeCount,
         }, target.Id);

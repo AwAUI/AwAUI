@@ -112,7 +112,7 @@ public static class ComponentSourceMap
 {
     sealed class LocationBox
     {
-        public ComponentSourceLocation Value;
+        public readonly ComponentSourceLocation Value;
         public LocationBox(ComponentSourceLocation value) => Value = value;
     }
 
@@ -148,10 +148,10 @@ public static class ComponentSourceMap
     static void RegisterInstance(object key, in ComponentSourceLocation location)
     {
         if (!HotReloadFeature.IsEnabled) return;
+        // 使用不可变 LocationBox 配合 AddOrUpdate，消除跨线程无锁读取 24B struct 的撕裂风险
         lock (s_gate)
         {
-            if (s_instances.TryGetValue(key, out var box)) box.Value = location;
-            else s_instances.Add(key, new LocationBox(location));
+            s_instances.AddOrUpdate(key, new LocationBox(location));
         }
     }
 
@@ -261,7 +261,18 @@ public static class ComponentSourceMap
         }
     }
 
-    static bool PathMatches(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+    static bool PathMatches(string a, string b)
+    {
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+        {
+            char ca = a[i] == '\\' ? '/' : a[i];
+            char cb = b[i] == '\\' ? '/' : b[i];
+            if (char.ToUpperInvariant(ca) != char.ToUpperInvariant(cb)) return false;
+        }
+        return true;
+    }
 
     static bool IsNarrower(in ComponentSourceLocation candidate, in ComponentSourceLocation current)
     {

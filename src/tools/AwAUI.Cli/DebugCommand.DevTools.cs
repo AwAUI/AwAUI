@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.WebSockets;
@@ -39,20 +40,59 @@ internal static partial class DebugCommand
     }
 
     internal static async Task<(JsonNode? Result, List<byte[]> Blobs)> InvokeDevToolsWithBlobsAsync(Uri uri, string method, string? parameters, string? target,
-        CancellationToken token)
+        CancellationToken token, string? pairingToken = null)
     {
         var request = BuildDevToolsRequest(method, parameters, target);
-        using var socket = new ClientWebSocket();
+        ClientWebSocket? socket = null;
         try
         {
-            await socket.ConnectAsync(uri, token).ConfigureAwait(false);
+            // 对瞬态 HTTP 503（上一短连接尚未完成关闭）做短暂重试
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                var candidate = new ClientWebSocket();
+                try
+                {
+                    await candidate.ConnectAsync(uri, token).ConfigureAwait(false);
+                    socket = candidate;
+                    break;
+                }
+                catch (WebSocketException ex) when (attempt < 3 && ex.Message.Contains("503", StringComparison.Ordinal))
+                {
+                    candidate.Dispose();
+                    await Task.Delay(40 * (attempt + 1), token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    candidate.Dispose();
+                    throw;
+                }
+            }
+            using var ownedSocket = socket!;
+            if (!string.IsNullOrEmpty(pairingToken) && !string.Equals(method, "App.hello", StringComparison.Ordinal))
+            {
+                var hello = new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = -1,
+                    ["method"] = "App.hello",
+                    ["params"] = new JsonObject { ["client"] = "awaui.cli", ["protocolVersion"] = "1.0", ["token"] = pairingToken },
+                };
+                await SendAsync(ownedSocket, hello, token).ConfigureAwait(false);
+                var helloReply = await ReceiveReplyAsync(ownedSocket, -1, token).ConfigureAwait(false);
+                if (helloReply["error"] is JsonObject helloErr)
+                    throw new DebugFailure("devtools_error", (helloErr["message"]?.GetValue<string>() ?? "DevTools handshake error") +
+                        (helloErr["code"] is { } code ? " (" + code.ToJsonString() + ")" : "")) { Evidence = helloErr };
+            }
             if (DomainEnableRequest(method, target) is { } enable)
             {
-                await SendAsync(socket, enable, token).ConfigureAwait(false);
-                await ReceiveReplyAsync(socket, 0, token).ConfigureAwait(false);
+                await SendAsync(ownedSocket, enable, token).ConfigureAwait(false);
+                var enableReply = await ReceiveReplyAsync(ownedSocket, 0, token).ConfigureAwait(false);
+                if (enableReply["error"] is JsonObject enableErr)
+                    throw new DebugFailure("devtools_error", (enableErr["message"]?.GetValue<string>() ?? "DevTools domain enable error") +
+                        (enableErr["code"] is { } code ? " (" + code.ToJsonString() + ")" : "")) { Evidence = enableErr };
             }
-            await SendAsync(socket, request, token).ConfigureAwait(false);
-            var message = await ReceiveReplyAsync(socket, 1, token).ConfigureAwait(false);
+            await SendAsync(ownedSocket, request, token).ConfigureAwait(false);
+            var message = await ReceiveReplyAsync(ownedSocket, 1, token).ConfigureAwait(false);
             if (message["error"] is JsonObject error)
                 throw new DebugFailure("devtools_error", (error["message"]?.GetValue<string>() ?? "DevTools error") +
                     (error["code"] is { } code ? " (" + code.ToJsonString() + ")" : "")) { Evidence = error };
@@ -61,14 +101,18 @@ internal static partial class DebugCommand
             {
                 for (int i = 0; i < blobMeta.Count; i++)
                 {
-                    byte[]? data = await ReceiveBinaryAsync(socket, token).ConfigureAwait(false);
+                    byte[]? data = await ReceiveBinaryAsync(ownedSocket, token).ConfigureAwait(false);
                     if (data is null) throw new IOException("The DevTools endpoint closed before sending expected binary blob.");
                     blobs.Add(data);
                 }
             }
             var result = message["result"];
-            try { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is WebSocketException or TimeoutException or IOException) { }
+            try
+            {
+                using var closeCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await ownedSocket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, closeCts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException) { }
             return (result, blobs);
         }
         catch (WebSocketException ex)
@@ -79,17 +123,24 @@ internal static partial class DebugCommand
 
     static async Task<byte[]?> ReceiveBinaryAsync(ClientWebSocket socket, CancellationToken token)
     {
-        var buffer = new byte[64 * 1024];
-        using var message = new MemoryStream();
-        while (true)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
         {
-            var result = await socket.ReceiveAsync(buffer, token).ConfigureAwait(false);
-            if (result.MessageType == WebSocketMessageType.Close) return null;
-            message.Write(buffer, 0, result.Count);
-            if (message.Length > MaxDevToolsMessage) throw new IOException("DevTools binary blob exceeds 32 MiB.");
-            if (!result.EndOfMessage) continue;
-            if (result.MessageType == WebSocketMessageType.Binary) return message.ToArray();
-            message.SetLength(0);
+            using var message = new MemoryStream();
+            while (true)
+            {
+                var result = await socket.ReceiveAsync(buffer, token).ConfigureAwait(false);
+                if (result.MessageType == WebSocketMessageType.Close) return null;
+                message.Write(buffer, 0, result.Count);
+                if (message.Length > MaxDevToolsMessage) throw new IOException("DevTools binary blob exceeds 32 MiB.");
+                if (!result.EndOfMessage) continue;
+                if (result.MessageType == WebSocketMessageType.Binary) return message.ToArray();
+                message.SetLength(0);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
@@ -137,17 +188,24 @@ internal static partial class DebugCommand
 
     static async Task<string?> ReceiveTextAsync(ClientWebSocket socket, CancellationToken token)
     {
-        var buffer = new byte[64 * 1024];
-        using var message = new MemoryStream();
-        while (true)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
         {
-            var result = await socket.ReceiveAsync(buffer, token).ConfigureAwait(false);
-            if (result.MessageType == WebSocketMessageType.Close) return null;
-            message.Write(buffer, 0, result.Count);
-            if (message.Length > MaxDevToolsMessage) throw new IOException("DevTools reply exceeds 32 MiB.");
-            if (!result.EndOfMessage) continue;
-            if (result.MessageType == WebSocketMessageType.Text) return Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);
-            message.SetLength(0); // binary blob frames belong to other replies
+            using var message = new MemoryStream();
+            while (true)
+            {
+                var result = await socket.ReceiveAsync(buffer, token).ConfigureAwait(false);
+                if (result.MessageType == WebSocketMessageType.Close) return null;
+                message.Write(buffer, 0, result.Count);
+                if (message.Length > MaxDevToolsMessage) throw new IOException("DevTools reply exceeds 32 MiB.");
+                if (!result.EndOfMessage) continue;
+                if (result.MessageType == WebSocketMessageType.Text) return Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);
+                message.SetLength(0); // binary blob frames belong to other replies
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 }

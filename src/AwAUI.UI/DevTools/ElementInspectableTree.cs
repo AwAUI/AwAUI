@@ -34,21 +34,37 @@ internal sealed class ElementInspectableTree : InspectableTree
     readonly Stack<Element> _walk = new();
     bool _disposed;
 
+    internal Action<Element>? InlineOverrideTracked;
+
     public ElementInspectableTree(UIRoot root, RenderPipeline pipeline)
     {
         _root = root;
         _pipeline = pipeline;
-        _root.TrackInvalidation = true;
-        _pipeline.EnableUsedTracks(root);
         Index(root.RootElement);
         _observer = new Observer(this);
         root.AddObserver(_observer);
+    }
+
+    /// <summary>按需开关元素标脏来源追踪（仅在 Layout 域启用时打开，保留未调试时的标脏快路径）。</summary>
+    internal void SetLayoutTracking(bool enabled)
+    {
+        if (_disposed) return;
+        _root.TrackInvalidation = enabled;
+    }
+
+    /// <summary>按需开关 flex / grid 已用轨道记录（仅在 Layout 域或布局网格叠加层开启时打开）。</summary>
+    internal void SetUsedTracks(bool enabled)
+    {
+        if (_disposed) return;
+        _pipeline.SetRecordUsedTracks(enabled, _root);
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        _root.TrackInvalidation = false;
+        _pipeline.SetRecordUsedTracks(false, _root);
         _root.RemoveObserver(_observer);
         _nodes.Clear();
         _contentNodes.Clear();
@@ -67,7 +83,7 @@ internal sealed class ElementInspectableTree : InspectableTree
     TextElement? FindContentOwner(long id) =>
         id > ContentIdBase && _contentNodes.Contains(id) && Find(id - ContentIdBase) is TextElement te && HasContentNode(te) ? te : null;
 
-    static bool IsExcluded(Element e) => UIDevTools.IsInternalElement(e);
+    static bool IsExcluded(Element e) => UIDevTools.IsInternalSelf(e);
 
     static int CountInspectableChildren(Element e)
     {
@@ -310,7 +326,7 @@ internal sealed class ElementInspectableTree : InspectableTree
     }
 
     public override long GetNodeAt(Point point, bool ignorePointerEvents) =>
-        _pipeline.HitTest(point, ignorePointerEvents) is { } e && ReferenceEquals(e.Root, _root) && !IsExcluded(e) ? e.UniqueId : 0;
+        _pipeline.HitTest(point, ignorePointerEvents) is { } e && ReferenceEquals(e.Root, _root) && !UIDevTools.IsInternalElement(e) ? e.UniqueId : 0;
 
     // ------------------------------------------------------------ 滚动、焦点与布局
 
@@ -424,6 +440,7 @@ internal sealed class ElementInspectableTree : InspectableTree
         var box = RenderBox.Get(e);
         if (string.Equals(box.InlineOverride, text, StringComparison.Ordinal)) return;
         box.InlineOverride = text;
+        if (text is not null) InlineOverrideTracked?.Invoke(e);
         e.MarkDirty(ElementDirtyFlags.Style, "style");
         NotifyAttributeChanged(e.UniqueId, "style");
     }
@@ -525,7 +542,7 @@ internal sealed class ElementInspectableTree : InspectableTree
             else if (has)
             {
                 _t._contentNodes.Add(id);
-                _t.NotifyChildInserted(te.UniqueId, id, te.FirstChild?.UniqueId ?? 0);
+                _t.NotifyChildInserted(te.UniqueId, id, NextInspectableSiblingId(te.FirstChild));
             }
             else if (had)
             {

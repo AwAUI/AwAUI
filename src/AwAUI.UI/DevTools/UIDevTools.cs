@@ -111,10 +111,13 @@ public sealed class UIDevTools : IDisposable
 
     static int s_nextTarget;
 
+    internal static bool IsInternalSelf(Element element) =>
+        element.HasCustomAttribute(InternalAttributeName);
+
     internal static bool IsInternalElement(Element? element)
     {
         for (var cur = element; cur is not null; cur = cur.Parent)
-            if (cur.GetAttribute(InternalAttributeName) is not null)
+            if (cur.HasCustomAttribute(InternalAttributeName))
                 return true;
         return false;
     }
@@ -131,7 +134,8 @@ public sealed class UIDevTools : IDisposable
     readonly PhysicalKey? _toggleKey;
     readonly bool _togglePanelShortcutEnabled;
     readonly TouchPanelGesture? _touchGesture;
-    WebSocketServerTransport? _webSocket;
+    WebSocketDevToolsServer? _webSocket;
+    bool _hotReloadAttached;
     bool _localPick;
     long? _swallowPointer;
     bool _disposed;
@@ -160,7 +164,11 @@ public sealed class UIDevTools : IDisposable
         Agent.Css.EnabledChanged += OnCssDomainEnabledChanged;
         _styles.SetTrackComputedStyleChanges(Agent.Css.IsEnabled);
         _overlay = new ElementOverlayHost(_tree, host.Pipeline, host.Root.Input, host.OnOverlayChanged);
-        _render = new ElementRenderInspector(_tree, host.Pipeline, host.Backend);
+        _overlay.ModeChanged += OnOverlayModeChanged;
+        _overlay.ShowOptionsChanged += OnLayoutTrackingInputsChanged;
+        Agent.Layout.EnabledChanged += OnLayoutDomainEnabledChanged;
+        SyncLayoutTracking();
+        _render = new ElementRenderInspector(_tree, host.Pipeline, host.Backend, () => _host.ClearColor);
         _perf = new ElementPerfInspector(host);
         _resources = new ElementResourceInspector(host.Root, host.Pipeline, host.Pipeline.TextEngine, host.Backend);
         // Components 域：组件树与源码位置（ComponentSourceMap），id 与 Tree 域共用。
@@ -171,6 +179,7 @@ public sealed class UIDevTools : IDisposable
             if (!HotReloadFeature.IsEnabled)
                 AppContext.SetSwitch(HotReloadFeature.SwitchName, true);
             HotReloadManager.Attach(host.Root);
+            _hotReloadAttached = true;
         }
         if (options.ClassCandidates is not null || options.ClassCandidatesRemoved is not null)
             _classCandidates = new ClassCandidateObserver(host.Root, options.ClassCandidates, options.ClassCandidatesRemoved);
@@ -202,8 +211,7 @@ public sealed class UIDevTools : IDisposable
             Console.Error.WriteLine("AwAUI DevTools: WebAssembly cannot listen on a WebSocket; remote inspection is skipped (use the in-app panel, UseDevToolsPanel()).");
             return;
         }
-        var server = new WebSocketServerTransport(new WebSocketServerOptions { Address = options.Address, Port = options.Port, Path = options.Path });
-        var session = Agent.Attach(server);
+        var server = new WebSocketDevToolsServer(Agent, new WebSocketServerOptions { Address = options.Address, Port = options.Port, Path = options.Path });
         try
         {
             server.Start();
@@ -211,7 +219,6 @@ public sealed class UIDevTools : IDisposable
         }
         catch (SocketException ex)
         {
-            Agent.Detach(session);
             server.Dispose();
             Console.Error.WriteLine("AwAUI DevTools: cannot listen on " + options.Address + ":" + options.Port.ToString(CultureInfo.InvariantCulture) + " (" + ex.Message + "); remote inspection is disabled for this window.");
         }
@@ -226,8 +233,15 @@ public sealed class UIDevTools : IDisposable
     /// <summary>WebSocket 端点（<c>ws://127.0.0.1:端口/devtools</c>）；没有监听时为 null。</summary>
     public Uri? WebSocketEndpoint =>
         _webSocket?.LocalEndPoint is { } ep
-            ? new Uri("ws://" + (ep.Address.Equals(IPAddress.Any) ? "127.0.0.1" : ep.Address.ToString()) + ":" + ep.Port.ToString(CultureInfo.InvariantCulture) + (_webSocket.Options.Path ?? "/"))
+            ? new Uri("ws://" + FormatHost(ep.Address) + ":" + ep.Port.ToString(CultureInfo.InvariantCulture) + (_webSocket.Options.Path ?? "/"))
             : null;
+
+    static string FormatHost(IPAddress address)
+    {
+        if (address.Equals(IPAddress.Any)) return "127.0.0.1";
+        if (address.Equals(IPAddress.IPv6Any)) return "[::1]";
+        return address.AddressFamily == AddressFamily.InterNetworkV6 ? "[" + address + "]" : address.ToString();
+    }
 
     /// <summary>在一条传输上建立 DevTools 会话（进程内前端、测试、自定义传输）。可在任意线程调用。</summary>
     public DevToolsSession Connect(DevToolsTransport transport) => Agent.Attach(transport);
@@ -243,6 +257,9 @@ public sealed class UIDevTools : IDisposable
 
     /// <summary>拾取模式下用户选中了元素（本地 F12 拾取与前端发起的拾取都会触发）。</summary>
     public event Action<Element>? ElementPicked;
+
+    /// <summary>检查模式变化（例如按 F12 进入或退出拾取模式）时触发，供面板按事件打开，无需每帧轮询。</summary>
+    public event Action<InspectMode>? InspectModeChanged;
 
     /// <summary>
     /// 用户按下开关面板快捷键（<c>Ctrl+Shift+I</c> / <c>Cmd+Option+I</c> / <c>Alt+Shift+D</c>）或多指轻触
@@ -457,6 +474,35 @@ public sealed class UIDevTools : IDisposable
         && (e.Modifiers & (KeyModifiers.Alt | KeyModifiers.Shift)) == (KeyModifiers.Alt | KeyModifiers.Shift)
         && (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) == 0;
 
+    void OnOverlayModeChanged(InspectMode mode)
+    {
+        if (!_disposed) InspectModeChanged?.Invoke(mode);
+    }
+
+    void OnLayoutDomainEnabledChanged(bool _) => OnLayoutTrackingInputsChanged();
+
+    void OnLayoutTrackingInputsChanged()
+    {
+        if (_disposed) return;
+        var d = Target.Dispatcher ?? Agent.Options.Dispatcher;
+        if (d is null || d.CheckAccess())
+            SyncLayoutTracking();
+        else
+            d.Post(() =>
+            {
+                if (!_disposed) SyncLayoutTracking();
+            });
+    }
+
+    void SyncLayoutTracking()
+    {
+        if (_disposed) return;
+        bool layoutEnabled = Agent.Layout.IsEnabled;
+        bool needTracks = layoutEnabled || _overlay.ShowOptions.LayoutGrids.Count > 0;
+        _tree.SetLayoutTracking(layoutEnabled);
+        _tree.SetUsedTracks(needTracks);
+    }
+
     void OnCssDomainEnabledChanged(bool _)
     {
         if (_disposed) return;
@@ -475,6 +521,9 @@ public sealed class UIDevTools : IDisposable
         if (_disposed) return;
         _disposed = true;
         Agent.Css.EnabledChanged -= OnCssDomainEnabledChanged;
+        Agent.Layout.EnabledChanged -= OnLayoutDomainEnabledChanged;
+        _overlay.ModeChanged -= OnOverlayModeChanged;
+        _overlay.ShowOptionsChanged -= OnLayoutTrackingInputsChanged;
         Agent.RemoveTarget(Target.Id);
         Target.Tree = null;
         Target.Styles = null;
@@ -488,12 +537,18 @@ public sealed class UIDevTools : IDisposable
         _styles.Dispose();
         _tree.Dispose();
         _render.Dispose();
+        if (_hotReloadAttached)
+        {
+            _hotReloadAttached = false;
+            HotReloadManager.Detach(_host.Root);
+        }
         if (_classCandidates is not null) _host.Root.RemoveObserver(_classCandidates);
         if (_webSocket is { } ws)
         {
             _webSocket = null;
-            try { ws.StopAsync().Wait(TimeSpan.FromSeconds(2)); }
+            try { ws.StopAsync().Wait(TimeSpan.FromMilliseconds(500)); }
             catch (Exception) { /* 关闭时忽略传输错误 */ }
+            finally { ws.Dispose(); }
         }
         if (_ownsAgent) Agent.Dispose();
     }

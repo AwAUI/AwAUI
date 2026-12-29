@@ -92,18 +92,38 @@ public sealed class WebSocketClientTransport : DevToolsTransport
     public override bool SupportsBlobs => true;
 
     public override Task SendAsync(ReadOnlyMemory<byte> message) =>
-        SendFramesAsync(new[] { (message, WebSocketMessageType.Text) });
+        SendSingleFrameAsync(message, WebSocketMessageType.Text);
 
     public override Task SendBlobAsync(ReadOnlyMemory<byte> data) =>
-        SendFramesAsync(new[] { (data, WebSocketMessageType.Binary) });
+        SendSingleFrameAsync(data, WebSocketMessageType.Binary);
 
     public override Task SendWithBlobsAsync(ReadOnlyMemory<byte> message, IReadOnlyList<ReadOnlyMemory<byte>> blobs)
     {
         if (blobs is null) throw new ArgumentNullException(nameof(blobs));
+        if (blobs.Count == 0) return SendSingleFrameAsync(message, WebSocketMessageType.Text);
         var frames = new (ReadOnlyMemory<byte>, WebSocketMessageType)[blobs.Count + 1];
         frames[0] = (message, WebSocketMessageType.Text);
         for (int i = 0; i < blobs.Count; i++) frames[i + 1] = (blobs[i], WebSocketMessageType.Binary);
         return SendFramesAsync(frames);
+    }
+
+    async Task SendSingleFrameAsync(ReadOnlyMemory<byte> data, WebSocketMessageType type)
+    {
+        if (!IsConnected) return;
+        await _sendLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (!IsConnected) return;
+            await _socket.SendAsync(data, type, endOfMessage: true, _cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception) when (Volatile.Read(ref _state) != 1 || _socket.State != WebSocketState.Open)
+        {
+            // 发送途中连接已断开：与「没有对端」同样处理（接收循环负责报告断开）
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
     }
 
     async Task SendFramesAsync((ReadOnlyMemory<byte> Data, WebSocketMessageType Type)[] frames)
@@ -116,8 +136,7 @@ public sealed class WebSocketClientTransport : DevToolsTransport
             foreach (var (data, type) in frames)
             {
                 if (!IsConnected) return;
-                var segment = MemoryMarshal.TryGetArray(data, out var s) ? s : new ArraySegment<byte>(data.ToArray());
-                await _socket.SendAsync(segment, type, endOfMessage: true, _cts.Token).ConfigureAwait(false);
+                await _socket.SendAsync(data, type, endOfMessage: true, _cts.Token).ConfigureAwait(false);
             }
         }
         catch (Exception) when (Volatile.Read(ref _state) != 1 || _socket.State != WebSocketState.Open)
@@ -138,27 +157,33 @@ public sealed class WebSocketClientTransport : DevToolsTransport
         {
             while (_socket.State == WebSocketState.Open)
             {
-                var r = await _socket.ReceiveAsync(new ArraySegment<byte>(chunk), _cts.Token).ConfigureAwait(false);
+                var r = await _socket.ReceiveAsync(chunk.AsMemory(), _cts.Token).ConfigureAwait(false);
                 if (r.MessageType == WebSocketMessageType.Close)
                 {
-                    RemoteCloseCode = r.CloseStatus is { } status ? (int)status : null;
-                    try { await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None).ConfigureAwait(false); }
-                    catch (Exception) { /* 对端已经关闭 */ }
+                    RemoteCloseCode = _socket.CloseStatus is { } status ? (int)status : null;
+                    await TryCloseLockedAsync(closeOutputOnly: true, WebSocketCloseStatus.NormalClosure, "").ConfigureAwait(false);
                     break;
                 }
                 if (message.Length + r.Count > _options.MaxMessageSize)
                 {
-                    try { await _socket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "Message too big", CancellationToken.None).ConfigureAwait(false); }
-                    catch (Exception) { /* 关闭失败也视为断开 */ }
+                    await TryCloseLockedAsync(closeOutputOnly: false, WebSocketCloseStatus.MessageTooBig, "Message too big").ConfigureAwait(false);
                     break;
+                }
+                if (message.Length == 0 && r.EndOfMessage)
+                {
+                    // 单片消息快速路径：跳过 MemoryStream 写入与二次拷贝
+                    byte[] data = r.Count == 0 ? Array.Empty<byte>() : chunk.AsSpan(0, r.Count).ToArray();
+                    if (r.MessageType == WebSocketMessageType.Text) OnReceived(data);
+                    else OnBlobReceived(data);
+                    continue;
                 }
                 message.Write(chunk, 0, r.Count);
                 if (!r.EndOfMessage) continue;
-                var data = message.ToArray();
+                var assembled = message.ToArray();
                 message.SetLength(0);
                 if (message.Capacity > 1024 * 1024) message = new MemoryStream();
-                if (r.MessageType == WebSocketMessageType.Text) OnReceived(data);
-                else OnBlobReceived(data);
+                if (r.MessageType == WebSocketMessageType.Text) OnReceived(assembled);
+                else OnBlobReceived(assembled);
             }
         }
         catch (Exception)
@@ -166,6 +191,26 @@ public sealed class WebSocketClientTransport : DevToolsTransport
             // 网络错误、取消：作为断开处理
         }
         MarkDisconnected();
+    }
+
+    async Task TryCloseLockedAsync(bool closeOutputOnly, WebSocketCloseStatus status, string description)
+    {
+        bool acquired = false;
+        try
+        {
+            acquired = await _sendLock.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            if (!acquired) return;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            if (closeOutputOnly)
+                await _socket.CloseOutputAsync(status, description, timeout.Token).ConfigureAwait(false);
+            else
+                await _socket.CloseAsync(status, description, timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception) { /* 关闭失败也视为断开 */ }
+        finally
+        {
+            if (acquired) _sendLock.Release();
+        }
     }
 
     void MarkDisconnected()
@@ -194,8 +239,8 @@ public sealed class WebSocketClientTransport : DevToolsTransport
         }
         if (_receiveLoop is { } loop)
         {
-            var done = await Task.WhenAny(loop, Task.Delay(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
-            if (done != loop) _cts.Cancel();
+            try { await loop.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
+            catch (TimeoutException) { _cts.Cancel(); }
         }
         MarkDisconnected();
     }

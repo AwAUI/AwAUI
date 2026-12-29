@@ -124,6 +124,7 @@ public static class StoreDevTools
 {
     static readonly object s_gate = new();
     static readonly List<WeakReference<ReactiveStore>> s_active = new();
+    static int s_opsSincePrune;
 
     /// <summary>任意 <see cref="ReactiveStore"/> 初始化完成时触发。</summary>
     public static event Action<ReactiveStore>? StoreCreated;
@@ -137,37 +138,57 @@ public static class StoreDevTools
     /// <summary>任意 <see cref="ReactiveStore"/> 执行 <c>RunAction</c> / <c>RunActionAsync</c> 各阶段时触发。</summary>
     public static event Action<StoreActionEvent>? ActionExecuted;
 
-    internal static bool HasStateChangedListeners => StateChanged is not null;
+    internal static bool HasStateChangedListeners => UIDevToolsOptions.IsDiagnosticsEnabled && StateChanged is not null;
 
-    internal static bool HasActionListeners => ActionExecuted is not null;
+    internal static bool HasActionListeners => UIDevToolsOptions.IsDiagnosticsEnabled && ActionExecuted is not null;
 
     internal static void NotifyCreated(ReactiveStore store)
     {
+        if (!UIDevToolsOptions.IsDiagnosticsEnabled) return;
         lock (s_gate)
         {
-            PruneLocked(store);
+            MaybePruneLocked(store);
             s_active.Add(new WeakReference<ReactiveStore>(store));
         }
-        StoreCreated?.Invoke(store);
+        InvokeSafe(StoreCreated, store);
     }
 
     internal static void NotifyDisposed(ReactiveStore store)
     {
+        if (!UIDevToolsOptions.IsDiagnosticsEnabled) return;
         lock (s_gate)
         {
-            PruneLocked(store);
+            RemoveStoreLocked(store);
+            MaybePruneLocked(null);
         }
-        StoreDisposed?.Invoke(store);
+        InvokeSafe(StoreDisposed, store);
     }
 
     internal static void NotifyStateChanged(in StoreStateChange change)
     {
-        StateChanged?.Invoke(change);
+        if (!UIDevToolsOptions.IsDiagnosticsEnabled) return;
+        if (StateChanged is { } handler)
+        {
+            try { handler(change); }
+            catch (Exception) { /* 诊断监听异常不得破坏 Store 运行 */ }
+        }
     }
 
     internal static void NotifyActionExecuted(in StoreActionEvent actionEvent)
     {
-        ActionExecuted?.Invoke(actionEvent);
+        if (!UIDevToolsOptions.IsDiagnosticsEnabled) return;
+        if (ActionExecuted is { } handler)
+        {
+            try { handler(actionEvent); }
+            catch (Exception) { /* 诊断监听异常不得破坏 Store 运行 */ }
+        }
+    }
+
+    static void InvokeSafe(Action<ReactiveStore>? handler, ReactiveStore store)
+    {
+        if (handler is null) return;
+        try { handler(store); }
+        catch (Exception) { /* 诊断监听异常不得破坏 Store 生命周期 */ }
     }
 
     /// <summary>返回当前存活（已初始化且未销毁）的全部 <see cref="ReactiveStore"/> 实例快照。</summary>
@@ -205,8 +226,28 @@ public static class StoreDevTools
         return snapshots;
     }
 
-    static void PruneLocked(ReactiveStore? exclude)
+    static void RemoveStoreLocked(ReactiveStore store)
     {
+        for (int i = s_active.Count - 1; i >= 0; i--)
+        {
+            if (s_active[i].TryGetTarget(out var target) && ReferenceEquals(target, store))
+            {
+                s_active.RemoveAt(i);
+                return;
+            }
+        }
+    }
+
+    static void MaybePruneLocked(ReactiveStore? exclude)
+    {
+        int threshold = Math.Max(32, s_active.Count / 2);
+        if (exclude is null && ++s_opsSincePrune < threshold) return;
+        if (exclude is not null && ++s_opsSincePrune < threshold)
+        {
+            RemoveStoreLocked(exclude);
+            return;
+        }
+        s_opsSincePrune = 0;
         for (int i = s_active.Count - 1; i >= 0; i--)
         {
             if (!s_active[i].TryGetTarget(out var target) || target.IsDisposed || ReferenceEquals(target, exclude))

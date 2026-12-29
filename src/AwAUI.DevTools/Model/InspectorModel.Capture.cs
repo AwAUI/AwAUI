@@ -135,14 +135,15 @@ internal sealed partial class InspectorModel
 
     public async void CopyForAgent()
     {
-        if (AgentClipboard is null) return;
+        if (_disposed || AgentClipboard is null) return;
         var panel = ActivePanel;
         bool copied;
         try { copied = await AgentClipboard.SetTextAsync(AgentReport()).ConfigureAwait(false); }
         catch (Exception) { copied = false; }
+        if (_disposed) return;
         _dispatcher.Post(() =>
         {
-            if (panel != ActivePanel) return;
+            if (_disposed || panel != ActivePanel) return;
             AgentCopyLabel = copied ? "Copied for Agent" : "Copy failed";
             ChromeRevision.Value++;
         });
@@ -232,6 +233,8 @@ internal sealed partial class InspectorModel
                 sb.Append("visibility: visible;");
             }
             nextText = sb.ToString();
+            // 服务端拒绝以 '/' 结尾的声明块（包括注释闭合 "*/"），与 StyleBlock.BuildText 保持一致
+            if (nextText.EndsWith("*/", StringComparison.Ordinal)) nextText += ";";
         }
         else
         {
@@ -241,10 +244,20 @@ internal sealed partial class InspectorModel
         if (currentlyHidden) _hiddenNodes.Remove(el.Id);
         else _hiddenNodes.Add(el.Id);
 
-        var target = new JsonObject { ["nodeId"] = el.Id };
+        long targetNodeId = el.Id;
+        var target = new JsonObject { ["nodeId"] = targetNodeId };
         Call("Css.setStyleText", new JsonObject { ["target"] = target, ["text"] = nextText }, r =>
         {
-            StylesError = r.IsError ? "Visibility toggle rejected: " + r.ErrorMessage : null;
+            if (r.IsError)
+            {
+                if (currentlyHidden) _hiddenNodes.Add(targetNodeId);
+                else _hiddenNodes.Remove(targetNodeId);
+                StylesError = "Visibility toggle rejected: " + r.ErrorMessage;
+            }
+            else
+            {
+                StylesError = null;
+            }
             RefreshStyles();
         });
         BumpStyles();
@@ -295,15 +308,16 @@ internal sealed partial class InspectorModel
     public async void CopySelectedSelector()
     {
         var el = EffectiveSelectedElement();
-        if (el is null || AgentClipboard is null) return;
+        if (_disposed || el is null || AgentClipboard is null) return;
         string selector = BuildSelector(el);
         long nodeId = el.Id;
         bool copied;
         try { copied = await AgentClipboard.SetTextAsync(selector).ConfigureAwait(false); }
         catch (Exception) { copied = false; }
+        if (_disposed) return;
         _dispatcher.Post(() =>
         {
-            if (EffectiveSelectedElement()?.Id != nodeId) return;
+            if (_disposed || EffectiveSelectedElement()?.Id != nodeId) return;
             SelectorCopyLabel = copied ? "Copied!" : "Copy failed";
             BumpStyles();
         });
@@ -312,13 +326,14 @@ internal sealed partial class InspectorModel
     /// <summary>复制源码位置（<c>File.awaui:42</c>）到剪贴板。</summary>
     public async void CopySourceLocation(string location)
     {
-        if (string.IsNullOrWhiteSpace(location) || AgentClipboard is null) return;
+        if (_disposed || string.IsNullOrWhiteSpace(location) || AgentClipboard is null) return;
         bool copied;
         try { copied = await AgentClipboard.SetTextAsync(location).ConfigureAwait(false); }
         catch (Exception) { copied = false; }
-        if (!copied) return;
+        if (!copied || _disposed) return;
         _dispatcher.Post(() =>
         {
+            if (_disposed) return;
             LastCopiedSource = location;
             BumpStyles();
             ComponentsRevision.Value++;

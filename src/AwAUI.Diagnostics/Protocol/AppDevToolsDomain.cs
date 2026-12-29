@@ -74,14 +74,11 @@ public sealed class AppDevToolsDomain : DevToolsDomain
 
     static bool FixedTimeEquals(string a, string b)
     {
-        int diff = a.Length ^ b.Length;
-        int n = System.Math.Max(a.Length, b.Length);
-        for (int i = 0; i < n; i++)
-        {
-            char x = i < a.Length ? a[i] : '\0';
-            char y = i < b.Length ? b[i] : '\0';
-            diff |= x ^ y;
-        }
-        return diff == 0;
+        // 用定长 SHA-256 摘要 + CryptographicOperations.FixedTimeEquals，消除长度差异的时序侧信道
+        System.Span<byte> hashA = stackalloc byte[32];
+        System.Span<byte> hashB = stackalloc byte[32];
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(a), hashA);
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(b), hashB);
+        return System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(hashA, hashB);
     }
 }

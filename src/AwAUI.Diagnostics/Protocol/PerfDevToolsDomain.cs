@@ -380,7 +380,19 @@ public sealed class PerfDevToolsDomain : DevToolsDomain
                 if (s.RealtimeOwner == session) { s.Realtime = false; s.RealtimeOwner = null; }
                 if (s.RecordingOwner == session) { s.Recording = false; s.RecordingOwner = null; }
                 if (!s.Realtime && !s.Recording) s.RecordingBuffer.Clear();
-                if (!IsEnabled) s.ClearHistory();
+            }
+        }
+    }
+
+    protected override void OnDisabled()
+    {
+        lock (_gate)
+        {
+            foreach (var kv in _states)
+            {
+                var s = kv.Value;
+                s.RecordingBuffer.Clear();
+                s.ClearHistory();
             }
         }
     }

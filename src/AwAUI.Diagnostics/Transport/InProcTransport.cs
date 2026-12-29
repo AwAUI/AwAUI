@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace AwAUI.Diagnostics.Transport;
@@ -30,6 +31,7 @@ public sealed class InProcTransport : DevToolsTransport
 
     readonly Queue<Delivery> _inbox = new();
     bool _delivering;
+    int _disconnectedFired;
 
     readonly struct Delivery
     {
@@ -57,10 +59,10 @@ public sealed class InProcTransport : DevToolsTransport
     public override bool SupportsBlobs => true;
 
     public override Task SendAsync(ReadOnlyMemory<byte> message) =>
-        Post(new[] { new Delivery(message.ToArray(), false) });
+        PostSingle(new Delivery(message.ToArray(), false));
 
     public override Task SendBlobAsync(ReadOnlyMemory<byte> data) =>
-        Post(new[] { new Delivery(data.ToArray(), true) });
+        PostSingle(new Delivery(data.ToArray(), true));
 
     public override Task SendWithBlobsAsync(ReadOnlyMemory<byte> message, IReadOnlyList<ReadOnlyMemory<byte>> blobs)
     {
@@ -69,6 +71,18 @@ public sealed class InProcTransport : DevToolsTransport
         items[0] = new Delivery(message.ToArray(), false);
         for (int i = 0; i < blobs.Count; i++) items[i + 1] = new Delivery(blobs[i].ToArray(), true);
         return Post(items);
+    }
+
+    Task PostSingle(Delivery item)
+    {
+        InProcTransport? peer;
+        lock (_gate)
+        {
+            if (_disposed) return Task.FromException(new ObjectDisposedException(nameof(InProcTransport)));
+            peer = _peer;
+        }
+        peer?.EnqueueSingle(item);
+        return Task.CompletedTask;
     }
 
     Task Post(Delivery[] items)
@@ -85,6 +99,17 @@ public sealed class InProcTransport : DevToolsTransport
 
     /// <summary>一个线程一次最多代为投递的条数；之后把剩余的投递交给线程池，发送方不会被别的线程持续发来的消息拖住。</summary>
     const int MaxBatch = 256;
+
+    void EnqueueSingle(Delivery item)
+    {
+        lock (_inbox)
+        {
+            _inbox.Enqueue(item);
+            if (_delivering) return;
+            _delivering = true;
+        }
+        Drain();
+    }
 
     void Enqueue(Delivery[] items)
     {
@@ -141,8 +166,14 @@ public sealed class InProcTransport : DevToolsTransport
         if (peer != null)
         {
             lock (peer._gate) peer._peer = null;
-            peer.OnDisconnected();
+            peer.FireDisconnectedOnce();
         }
-        OnDisconnected();
+        FireDisconnectedOnce();
+    }
+
+    void FireDisconnectedOnce()
+    {
+        if (Interlocked.Exchange(ref _disconnectedFired, 1) == 0)
+            OnDisconnected();
     }
 }

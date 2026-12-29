@@ -136,8 +136,8 @@ public sealed class DevToolsPanel : IDisposable
             _agentSession = agentSession,
             _agent = devTools.Agent,
         };
-        app.FrameCompleted += panel.OnAppFrame;
         app.Closed += panel.OnAppClosed;
+        devTools.InspectModeChanged += panel.OnInspectModeChanged;
         if (options.ToggleOnShortcut) devTools.TogglePanelRequested += panel.OnTogglePanelRequested;
         s_attached.Add(app, panel);
         if (options.OpenOnAttach ?? AppLaunchOptions.OpenDevToolsRequested) panel.Open();
@@ -268,12 +268,11 @@ public sealed class DevToolsPanel : IDisposable
     }
 
     /// <summary>
-    /// 应用每帧之后：应用<b>进入</b>拾取模式（F12）时打开面板（同浏览器：F12 打开 DevTools 并开始检查元素）。
+    /// 应用进入拾取模式（F12）时按事件打开面板（无需每帧轮询）。
     /// 只看「未拾取 → 拾取」的边沿：拾取中关掉面板不会让它立刻重新打开。
     /// </summary>
-    void OnAppFrame(UIHost app)
+    void OnInspectModeChanged(InspectMode mode)
     {
-        var mode = app.DevTools?.InspectMode ?? InspectMode.None;
         bool entered = mode == InspectMode.Pick && _lastAppMode != InspectMode.Pick;
         _lastAppMode = mode;
         if (!entered || _disposed || _session is not null || !_options.OpenOnInspect) return;
@@ -295,10 +294,13 @@ public sealed class DevToolsPanel : IDisposable
         if (_app is not null)
         {
             if (s_attached.TryGetValue(_app, out var attached) && ReferenceEquals(attached, this)) s_attached.Remove(_app);
-            _app.FrameCompleted -= OnAppFrame;
             _app.Closed -= OnAppClosed;
-            if (_options.ToggleOnShortcut && _app.DevTools is { } devTools)
-                devTools.TogglePanelRequested -= OnTogglePanelRequested;
+            if (_app.DevTools is { } devTools)
+            {
+                devTools.InspectModeChanged -= OnInspectModeChanged;
+                if (_options.ToggleOnShortcut)
+                    devTools.TogglePanelRequested -= OnTogglePanelRequested;
+            }
         }
         Client.Dispose();
         if (_ownsTransport)
@@ -372,22 +374,22 @@ internal sealed class PanelSession
             case PhysicalKey.Escape when Model.Picking:
                 Model.TogglePick();
                 return true;
-            case PhysicalKey.ArrowUp:
+            case PhysicalKey.ArrowUp when Model.ActivePanel == PanelTab.Elements:
                 Model.MoveSelection(-1);
                 return true;
-            case PhysicalKey.ArrowDown:
+            case PhysicalKey.ArrowDown when Model.ActivePanel == PanelTab.Elements:
                 Model.MoveSelection(1);
                 return true;
-            case PhysicalKey.ArrowLeft:
+            case PhysicalKey.ArrowLeft when Model.ActivePanel == PanelTab.Elements:
                 Model.CollapseOrAscend();
                 return true;
-            case PhysicalKey.ArrowRight:
+            case PhysicalKey.ArrowRight when Model.ActivePanel == PanelTab.Elements:
                 Model.ExpandOrDescend();
                 return true;
-            case PhysicalKey.PageUp:
+            case PhysicalKey.PageUp when Model.ActivePanel == PanelTab.Elements:
                 Model.ScrollTreeBy(-Model.TreeViewportHeight);
                 return true;
-            case PhysicalKey.PageDown:
+            case PhysicalKey.PageDown when Model.ActivePanel == PanelTab.Elements:
                 Model.ScrollTreeBy(Model.TreeViewportHeight);
                 return true;
             default:

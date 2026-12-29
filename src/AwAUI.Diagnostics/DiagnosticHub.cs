@@ -70,7 +70,7 @@ public static class DiagnosticHub
     public static void Write<TEvent>(DiagnosticCategory category, in TEvent e) where TEvent : struct
     {
         if (!IsEnabled(category)) return;
-        var handlers = Subscribers<TEvent>.Handlers;
+        var handlers = Volatile.Read(ref Subscribers<TEvent>.Handlers);
         for (int i = 0; i < handlers.Length; i++)
         {
             try { handlers[i](in e); }
@@ -79,7 +79,7 @@ public static class DiagnosticHub
     }
 
     /// <summary>某种事件当前是否有订阅者。</summary>
-    public static bool HasSubscribers<TEvent>() where TEvent : struct => Subscribers<TEvent>.Handlers.Length != 0;
+    public static bool HasSubscribers<TEvent>() where TEvent : struct => Volatile.Read(ref Subscribers<TEvent>.Handlers).Length != 0;
 
     // 每种事件类型一张写时复制的订阅表（静态泛型类，无反射）
     static class Subscribers<TEvent> where TEvent : struct

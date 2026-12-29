@@ -39,8 +39,19 @@ internal sealed class ElementOverlayHost : OverlayHost
         _input.ActivePointersChanged += OnActivePointersChanged;
     }
 
-    /// <summary>停止跟踪输入管理器（DevTools 释放时调用）。</summary>
-    internal void Dispose() => _input.ActivePointersChanged -= OnActivePointersChanged;
+    /// <summary>停止跟踪输入管理器并释放缓存引用（DevTools 释放时调用）。</summary>
+    internal void Dispose()
+    {
+        _input.ActivePointersChanged -= OnActivePointersChanged;
+        _highlight = null;
+        _pickHover = null;
+        _rulerLabels.Clear();
+        _label = null;
+        _labelText = null;
+    }
+
+    internal event Action<InspectMode>? ModeChanged;
+    internal event Action? ShowOptionsChanged;
 
     void OnActivePointersChanged()
     {
@@ -53,8 +64,16 @@ internal sealed class ElementOverlayHost : OverlayHost
 
     public InspectMode Mode => _mode;
 
-    /// <summary>当前高亮的元素（拾取悬停优先）。</summary>
-    public Element? Highlighted => _mode == InspectMode.Pick && _pickHover is not null ? _pickHover : _highlight;
+    /// <summary>当前高亮的元素（拾取悬停优先）；若已被卸载则顺手解除强引用。</summary>
+    public Element? Highlighted
+    {
+        get
+        {
+            if (_pickHover is { IsAttached: false }) _pickHover = null;
+            if (_highlight is { IsAttached: false }) _highlight = null;
+            return _mode == InspectMode.Pick && _pickHover is not null ? _pickHover : _highlight;
+        }
+    }
 
     public bool HasContent => (Highlighted is { IsAttached: true }) || HasShowOptions;
 
@@ -96,6 +115,7 @@ internal sealed class ElementOverlayHost : OverlayHost
         _mode = mode;
         _pickHover = null;
         Changed();
+        ModeChanged?.Invoke(mode);
     }
 
     /// <summary>当前的持续显示选项（标尺、命中目标、触摸点、布局网格）。</summary>
@@ -108,6 +128,7 @@ internal sealed class ElementOverlayHost : OverlayHost
     {
         _showOptions = options ?? throw new ArgumentNullException(nameof(options));
         Changed();
+        ShowOptionsChanged?.Invoke();
     }
 
     /// <summary>拾取模式下指针悬停在 <paramref name="e"/> 上。</summary>

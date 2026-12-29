@@ -187,7 +187,7 @@ internal static class PanelStyles
         }
         .dt-search-clear:hover { background-color: var(--dt-surface-2); color: var(--dt-text); }
         .dt-search-results {
-          position: absolute; left: 8px; right: 8px; top: 32px; max-height: 280px; overflow: hidden; z-index: 20;
+          position: absolute; left: 8px; right: 8px; top: 32px; max-height: 280px; overflow-y: auto; overflow-x: hidden; z-index: 20;
           border: 1px solid var(--dt-border); border-radius: 7px; background-color: var(--dt-bg);
           box-shadow: var(--dt-shadow);
         }
@@ -217,12 +217,12 @@ internal static class PanelStyles
           border-top: 5px solid var(--dt-text-muted); border-left: 4px solid transparent; border-right: 4px solid transparent;
         }
         .dt-label { font-family: monospace; font-size: 12px; white-space: pre; color: var(--dt-text); }
-        .t-tag { color: var(--dt-syn-tag); }
-        .t-attr { color: var(--dt-syn-attr); }
-        .t-val { color: var(--dt-syn-val); }
-        .t-text { color: var(--dt-text); }
-        .t-dim { color: var(--dt-text-muted); }
-        .t-comp { color: var(--dt-syn-comp); }
+        .dt .t-tag { color: var(--dt-syn-tag); }
+        .dt .t-attr { color: var(--dt-syn-attr); }
+        .dt .t-val { color: var(--dt-syn-val); }
+        .dt .t-text { color: var(--dt-text); }
+        .dt .t-dim { color: var(--dt-text-muted); }
+        .dt .t-comp { color: var(--dt-syn-comp); }
         .dt-empty { padding: 16px; color: var(--dt-text-muted); }
 
         .dt-scrollbar { position: absolute; top: 0; right: 0; bottom: 0; width: 10px; background-color: var(--dt-scroll-track); }

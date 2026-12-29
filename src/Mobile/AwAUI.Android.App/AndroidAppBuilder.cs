@@ -95,7 +95,10 @@ public sealed class AndroidAppBuilder : AppBuilder<AndroidAppBuilder>
 
     /// <summary>模拟器与真机都经 adb 把电脑的端口转发到设备回环地址。</summary>
     protected override string? DescribeRemoteDevToolsForwarding(int port) =>
-        "on the computer run `" + RemoteDevToolsForwarding.Adb(port) + "`, then connect " + RemoteDevToolsForwarding.Endpoint(port);
+        DescribeRemoteDevToolsForwarding(port, RemoteDevToolsForwarding.DefaultPath);
+
+    protected override string? DescribeRemoteDevToolsForwarding(int port, string path) =>
+        "on the computer run `" + RemoteDevToolsForwarding.Adb(port) + "`, then connect " + RemoteDevToolsForwarding.Endpoint(port, path);
 
     sealed class Session(IDisposable session, RenderBackend? renderer) : IDisposable
     {

@@ -58,7 +58,8 @@ internal sealed class ElementResourceInspector : ResourceInspector
     {
         var images = new List<Bitmap>();
         var seen = new HashSet<Bitmap>();
-        Collect(_pipeline.Frame, images, seen);
+        var seenLists = new HashSet<DisplayList>();
+        Collect(_pipeline.Frame, images, seen, seenLists);
         var result = new List<ResourceImageInfo>(images.Count);
         foreach (var bitmap in images)
         {
@@ -71,18 +72,19 @@ internal sealed class ElementResourceInspector : ResourceInspector
         return result;
     }
 
-    static void Collect(DisplayList list, List<Bitmap> images, HashSet<Bitmap> seen)
+    static void Collect(DisplayList list, List<Bitmap>? images, HashSet<Bitmap> seen, HashSet<DisplayList> seenLists)
     {
+        if (!seenLists.Add(list)) return;
         var resources = list.Resources;
         for (int i = 0; i < resources.Count; i++)
         {
             switch (resources[i])
             {
                 case Bitmap bitmap when seen.Add(bitmap):
-                    images.Add(bitmap);
+                    images?.Add(bitmap);
                     break;
                 case DisplayList child:
-                    Collect(child, images, seen);
+                    Collect(child, images, seen, seenLists);
                     break;
             }
         }
@@ -99,14 +101,16 @@ internal sealed class ElementResourceInspector : ResourceInspector
     public override ResourceAtlasInfo GetAtlas(string kind, int page) =>
         throw new NotSupportedException("Glyph atlas pages are not exposed by the UI runtime.");
 
-    public override ResourceMemoryInfo GetMemory()
+    public override ResourceMemoryInfo GetMemory() => GetMemoryCore(null, null);
+
+    ResourceMemoryInfo GetMemoryCore(Dictionary<string, int>? tagCounts, Dictionary<string, int>? componentTypeCounts)
     {
-        var images = new List<Bitmap>();
         var seenBitmaps = new HashSet<Bitmap>();
-        Collect(_pipeline.Frame, images, seenBitmaps);
+        var seenLists = new HashSet<DisplayList>();
+        Collect(_pipeline.Frame, null, seenBitmaps, seenLists);
         long bitmapDecodedBytes = 0;
-        for (int i = 0; i < images.Count; i++)
-            bitmapDecodedBytes += (long)images[i].Width * images[i].Height * 4;
+        foreach (var bmp in seenBitmaps)
+            bitmapDecodedBytes += (long)bmp.Width * bmp.Height * 4;
 
         long displayListBytes = _pipeline.Frame.CommandBytes.Length;
         var breakdown = new Dictionary<string, long>(StringComparer.Ordinal) { ["displayList"] = displayListBytes };
@@ -118,7 +122,7 @@ internal sealed class ElementResourceInspector : ResourceInspector
         long? retainedBytes = null;
         if (_root is not null)
         {
-            CountLiveTree(_root.RootElement, out int elements, out int components, null, null);
+            CountLiveTree(_root.RootElement, out int elements, out int components, tagCounts, componentTypeCounts);
             elementCount = elements;
             componentCount = components;
             var cache = _root.ImagesOrNull;
@@ -149,7 +153,7 @@ internal sealed class ElementResourceInspector : ResourceInspector
             DisplayListBytes = displayListBytes,
             ElementCount = elementCount,
             ComponentCount = componentCount,
-            BitmapCount = images.Count,
+            BitmapCount = seenBitmaps.Count,
             BitmapDecodedBytes = bitmapDecodedBytes,
             RetainedImageCount = retainedCount,
             RetainedImageBytes = retainedBytes,
@@ -161,13 +165,9 @@ internal sealed class ElementResourceInspector : ResourceInspector
 
     public override MemorySnapshot TakeMemorySnapshot(long id, string? label = null)
     {
-        var memory = GetMemory();
         var tagCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var compCounts = new Dictionary<string, int>(StringComparer.Ordinal);
-        int elementCount = memory.ElementCount ?? 0;
-        int componentCount = memory.ComponentCount ?? 0;
-        if (_root is not null)
-            CountLiveTree(_root.RootElement, out elementCount, out componentCount, tagCounts, compCounts);
+        var memory = GetMemoryCore(tagCounts, compCounts);
 
         return new MemorySnapshot(id, label ?? string.Empty)
         {
@@ -181,8 +181,8 @@ internal sealed class ElementResourceInspector : ResourceInspector
             Gen2Collections = memory.Gen2Collections,
             AllocatedBytes = memory.AllocatedBytes,
             AllocationRateBytesPerSec = memory.AllocationRateBytesPerSec,
-            ElementCount = elementCount,
-            ComponentCount = componentCount,
+            ElementCount = memory.ElementCount ?? 0,
+            ComponentCount = memory.ComponentCount ?? 0,
             BitmapCount = memory.BitmapCount ?? 0,
             BitmapDecodedBytes = memory.BitmapDecodedBytes ?? 0,
             RetainedImageCount = memory.RetainedImageCount ?? 0,
@@ -192,7 +192,7 @@ internal sealed class ElementResourceInspector : ResourceInspector
         };
     }
 
-    /// <summary>迭代遍历元素树（避免极深树栈溢出）统计存活 Element 与 Component 及其类型分布。</summary>
+    /// <summary>迭代遍历元素树（避免极深树栈溢出）统计存活 Element 与 Component 及其类型分布；跳过 DevTools 自身停靠面板子树。</summary>
     static void CountLiveTree(
         Element root,
         out int elementCount,
@@ -207,6 +207,7 @@ internal sealed class ElementResourceInspector : ResourceInspector
         while (stack.Count > 0)
         {
             var e = stack.Pop();
+            if (UIDevTools.IsInternalSelf(e)) continue;
             elementCount++;
             if (tagCounts is not null)
             {

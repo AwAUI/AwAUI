@@ -105,7 +105,7 @@ internal sealed class ElementComponentInspector : ComponentInspector
         while (stack.Count > 0)
         {
             var element = stack.Pop();
-            if (UIDevTools.IsInternalElement(element)) continue;
+            if (UIDevTools.IsInternalSelf(element)) continue;
             if (element.Owner is { } owner)
             {
                 Add(owner);

@@ -26,14 +26,16 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
     readonly ElementInspectableTree _tree;
     readonly RenderPipeline _pipeline;
     readonly RenderBackend _backend;
+    readonly Func<Color>? _getClearColor;
     readonly List<string> _degradations = new();
     bool _disposed;
 
-    public ElementRenderInspector(ElementInspectableTree tree, RenderPipeline pipeline, RenderBackend backend)
+    public ElementRenderInspector(ElementInspectableTree tree, RenderPipeline pipeline, RenderBackend backend, Func<Color>? getClearColor = null)
     {
         _tree = tree ?? throw new ArgumentNullException(nameof(tree));
         _pipeline = pipeline ?? throw new ArgumentNullException(nameof(pipeline));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
+        _getClearColor = getClearColor;
         _backend.Degraded += OnDegraded;
     }
 
@@ -148,6 +150,7 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
             case DrawOp.DrawPolyline:
             {
                 var points = reader.GetPoints();
+                if (points.IsEmpty) return null;
                 float l = points[0].X, t = points[0].Y, r = l, b = t;
                 foreach (var p in points)
                 {
@@ -247,7 +250,7 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
         var full = PixelSize.FromSize(viewport, s);
         if (full.IsEmpty) return null;
         using var target = _backend.CreateOffscreenTarget(full, s);
-        target.Render(list, new RenderOptions(Color.White));
+        target.Render(list, new RenderOptions(_getClearColor?.Invoke() ?? Color.White, visualSlots: _pipeline.VisualSlots));
         var fullRect = new PixelRect(0, 0, full.Width, full.Height);
         var rect = fullRect;
         if (crop is { } c && c.IsFinite)
@@ -274,7 +277,7 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
         return new RenderStatsInfo
         {
             Layers = 1,
-            TextureBytes = null,
+            TextureBytes = _backend.GetCacheMetrics()?.TotalTextureBytes,
             AtlasPages = null,
             DrawCalls = _pipeline.Frame.CommandCount,
             Batches = null,

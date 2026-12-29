@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.IO;
 using System.Net.WebSockets;
 using System.Text;
@@ -65,10 +66,11 @@ public sealed class RemoteDevToolsHotReloadClient : IDisposable
 
             return await ConnectCoreAsync(ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            DisposeSocketCore();
-            return new RemoteHotReloadStatus(false, EndpointKey, false, false, Error: ex.Message);
+            await DisposeSocketCoreAsync().ConfigureAwait(false);
+            string msg = ex is OperationCanceledException ? "Remote DevTools handshake timed out." : ex.Message;
+            return new RemoteHotReloadStatus(false, EndpointKey, false, false, Error: msg);
         }
         finally
         {
@@ -183,16 +185,17 @@ public sealed class RemoteDevToolsHotReloadClient : IDisposable
                 }
                 catch (Exception ex) when (attempt == 0 && ex is WebSocketException or IOException)
                 {
-                    DisposeSocketCore();
+                    await DisposeSocketCoreAsync().ConfigureAwait(false);
                 }
             }
 
             return new RemoteHotReloadPatchReply(false, 0, "Remote DevTools connection lost.");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            DisposeSocketCore();
-            return new RemoteHotReloadPatchReply(false, 0, ex.Message);
+            await DisposeSocketCoreAsync().ConfigureAwait(false);
+            string msg = ex is OperationCanceledException ? "Remote DevTools request timed out." : ex.Message;
+            return new RemoteHotReloadPatchReply(false, 0, msg);
         }
         finally
         {
@@ -319,41 +322,68 @@ public sealed class RemoteDevToolsHotReloadClient : IDisposable
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(DefaultTimeout);
-        await socket.SendAsync(sendMs.ToArray(), WebSocketMessageType.Text, endOfMessage: true, timeoutCts.Token).ConfigureAwait(false);
+        await socket.SendAsync(sendMs.GetBuffer().AsMemory(0, (int)sendMs.Length), WebSocketMessageType.Text, endOfMessage: true, timeoutCts.Token).ConfigureAwait(false);
 
-        var buffer = new byte[64 * 1024];
-        using var recvMs = new MemoryStream();
-        while (true)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
         {
-            recvMs.SetLength(0);
-            WebSocketReceiveResult result;
-            do
+            using var recvMs = new MemoryStream();
+            while (true)
             {
-                result = await socket.ReceiveAsync(buffer, timeoutCts.Token).ConfigureAwait(false);
-                if (result.MessageType == WebSocketMessageType.Close)
-                    throw new IOException("Remote DevTools endpoint closed the WebSocket connection.");
-                if (recvMs.Length + result.Count > MaxReplyBytes)
-                    throw new IOException("Remote DevTools reply exceeded 16 MiB.");
-                recvMs.Write(buffer, 0, result.Count);
+                recvMs.SetLength(0);
+                WebSocketReceiveResult result;
+                do
+                {
+                    result = await socket.ReceiveAsync(buffer, timeoutCts.Token).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                        throw new IOException("Remote DevTools endpoint closed the WebSocket connection.");
+                    if (recvMs.Length + result.Count > MaxReplyBytes)
+                        throw new IOException("Remote DevTools reply exceeded 16 MiB.");
+                    recvMs.Write(buffer, 0, result.Count);
+                }
+                while (!result.EndOfMessage);
+
+                if (result.MessageType != WebSocketMessageType.Text || recvMs.Length == 0)
+                    continue;
+
+                recvMs.Position = 0;
+                JsonDocument doc = await JsonDocument.ParseAsync(recvMs, cancellationToken: timeoutCts.Token).ConfigureAwait(false);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty("id", out JsonElement idEl)
+                    && idEl.ValueKind == JsonValueKind.Number
+                    && idEl.TryGetInt32(out int replyId)
+                    && replyId == id)
+                {
+                    return doc;
+                }
+
+                // Ignore unsolicited notifications/events while waiting for our RPC reply.
+                doc.Dispose();
             }
-            while (!result.EndOfMessage);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
 
-            if (result.MessageType != WebSocketMessageType.Text || recvMs.Length == 0)
-                continue;
-
-            recvMs.Position = 0;
-            JsonDocument doc = await JsonDocument.ParseAsync(recvMs, cancellationToken: timeoutCts.Token).ConfigureAwait(false);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object
-                && doc.RootElement.TryGetProperty("id", out JsonElement idEl)
-                && idEl.ValueKind == JsonValueKind.Number
-                && idEl.TryGetInt32(out int replyId)
-                && replyId == id)
+    async Task DisposeSocketCoreAsync()
+    {
+        ClientWebSocket? s = _socket;
+        _socket = null;
+        if (s is not null)
+        {
+            try
             {
-                return doc;
+                if (s.State == WebSocketState.Open)
+                {
+                    using var closeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+                    await s.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "closing", closeCts.Token).ConfigureAwait(false);
+                }
             }
-
-            // Ignore unsolicited notifications/events while waiting for our RPC reply.
-            doc.Dispose();
+            catch { }
+            try { s.Dispose(); }
+            catch { }
         }
     }
 
@@ -363,11 +393,7 @@ public sealed class RemoteDevToolsHotReloadClient : IDisposable
         _socket = null;
         if (s is not null)
         {
-            try
-            {
-                if (s.State == WebSocketState.Open)
-                    s.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "closing", CancellationToken.None).Wait(TimeSpan.FromMilliseconds(200));
-            }
+            try { s.Abort(); }
             catch { }
             try { s.Dispose(); }
             catch { }

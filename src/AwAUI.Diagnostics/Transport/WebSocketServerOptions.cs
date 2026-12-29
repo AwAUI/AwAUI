@@ -24,6 +24,9 @@ public sealed class WebSocketServerOptions
     /// <summary>握手请求头的最大字节数。</summary>
     public int MaxHandshakeSize { get; set; } = 16 * 1024;
 
+    /// <summary>允许同时处于 HTTP 握手阶段的挂起连接上限，防止连接洪水耗尽句柄与缓冲区。默认 16。</summary>
+    public int MaxPendingHandshakes { get; set; } = 16;
+
     /// <summary>握手必须在此时间内完成。</summary>
     public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
 

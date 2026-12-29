@@ -50,6 +50,8 @@ internal sealed partial class InspectorModel
         });
     }
 
+    static readonly string[] s_constraintNames = { "minWidth", "maxWidth", "minHeight", "maxHeight" };
+
     public List<string> LayoutReasons()
     {
         var rows = new List<string>();
@@ -73,7 +75,7 @@ internal sealed partial class InspectorModel
         }
         if (_layoutDetails?["constraints"] is JsonObject limits)
         {
-            foreach (string name in new[] { "minWidth", "maxWidth", "minHeight", "maxHeight" })
+            foreach (string name in s_constraintNames)
                 if (PerfFrameEntry.ReadNullableDouble(limits[name]) is { } limit && double.IsFinite(limit) && limit < 1e8 && (limit > 0 || name.StartsWith("max", StringComparison.Ordinal)))
                 {
                     double actual = name.EndsWith("Width", StringComparison.Ordinal) ? box.Width : box.Height;

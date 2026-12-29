@@ -521,6 +521,7 @@ internal sealed class TreeView : Component
     protected override Node Build()
     {
         _ = _m.TreeRevision.Value;
+        _ = _m.TreeScrollRevision.Value;
         _m.ApplyPendingTreeClamp();
         var rows = _m.Tree.Rows;
         const float rh = InspectorModel.RowHeight;
@@ -636,6 +637,16 @@ internal sealed class TreeView : Component
 
     internal static string Clip(string s, int max)
     {
+        // 快速路径：短文本且不含控制字符时零分配直接返回原字符串
+        if (s.Length <= max)
+        {
+            bool clean = true;
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (char.IsControl(s[i])) { clean = false; break; }
+            }
+            if (clean) return s;
+        }
         // 控制字符（换行等）显示成空格，避免一行变多行
         var sb = new StringBuilder(Math.Min(s.Length, max + 1));
         foreach (char c in s)
@@ -1213,7 +1224,6 @@ internal sealed class EditBox : Component
                     e.PreventDefault();
                     _suppressBlurCommit = true;
                     ApplySuggestion(name);
-                    _suppressBlurCommit = false;
                 },
                 Children = [new UIText { Children = [name] }],
             };
@@ -1970,7 +1980,7 @@ internal sealed class PerformanceView : Component
         if (_m.ReviewingRecording) content.Add(RecordingNavigation());
         content.Add(FrameChartSection());
         if (_m.DisplayFrame is { } selected && (_m.PinnedFrame != null || _m.LinkEvents))
-            content.Add(new RelatedTimeline(_m, selected));
+            content.Add(new RelatedTimeline(_m, selected) { Key = selected.FrameId });
         content.Add(PhaseBreakdownSection());
 
         return new Div

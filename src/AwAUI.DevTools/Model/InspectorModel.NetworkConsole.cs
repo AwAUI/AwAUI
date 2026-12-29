@@ -310,7 +310,8 @@ internal sealed partial class InspectorModel
 
     void EnsureSelectedNetworkBodyLoaded()
     {
-        if (!Connected || !_networkEnabled) return;
+        // 允许在暂停抓包后继续查看已捕获请求的 body（服务端 getRequestBody/getResponseBody 不强制 requiresEnable）
+        if (!Connected || !_hasNetworkDomain) return;
         var req = SelectedNetworkRequest;
         if (req is null) return;
 
@@ -322,12 +323,16 @@ internal sealed partial class InspectorModel
             {
                 if (!_networkById.TryGetValue(id, out var target)) return;
                 target.RequestBodyLoading = false;
-                target.RequestBodyLoaded = true;
                 if (!r.IsError)
                 {
+                    target.RequestBodyLoaded = true;
                     target.RequestBodyText = r.ResultObject.GetStringOrDefault("body");
                     target.RequestBodyTruncated = r.ResultObject["truncated"] is JsonBoolean tb && tb.GetBoolean();
                     target.RequestBodyContentType = r.ResultObject.GetStringOrDefault("contentType");
+                }
+                else
+                {
+                    NetworkError = DescribeProtocolError("Loading request body", r);
                 }
                 BumpNetwork();
             });
@@ -340,13 +345,17 @@ internal sealed partial class InspectorModel
             {
                 if (!_networkById.TryGetValue(id, out var target)) return;
                 target.ResponseBodyLoading = false;
-                target.ResponseBodyLoaded = true;
                 if (!r.IsError)
                 {
+                    target.ResponseBodyLoaded = true;
                     target.ResponseBodyText = r.ResultObject.GetStringOrDefault("body");
                     target.ResponseBodyBase64 = r.ResultObject["base64Encoded"] is JsonBoolean bb && bb.GetBoolean();
                     target.ResponseBodyTruncated = r.ResultObject["truncated"] is JsonBoolean tb && tb.GetBoolean();
                     target.ResponseBodyContentType = r.ResultObject.GetStringOrDefault("contentType");
+                }
+                else
+                {
+                    NetworkError = DescribeProtocolError("Loading response body", r);
                 }
                 BumpNetwork();
             });
@@ -604,10 +613,13 @@ internal sealed partial class InspectorModel
         BumpConsole();
     }
 
+    /// <summary>Console 命令输入框草稿版本（与 ConsoleRevision 分离，避免每次敲字重建全部 500 行日志）。</summary>
+    public readonly State<int> ConsolePromptRevision = new(0);
+
     public void SetConsoleCommandDraft(string? draft)
     {
         ConsoleCommandDraft = draft ?? "";
-        BumpConsole();
+        ConsolePromptRevision.Value++;
     }
 
     public void ClearConsole()
@@ -623,6 +635,7 @@ internal sealed partial class InspectorModel
     {
         string input = (raw ?? ConsoleCommandDraft).Trim();
         ConsoleCommandDraft = "";
+        ConsolePromptRevision.Value++;
         if (input.Length == 0)
         {
             BumpConsole();
@@ -718,11 +731,25 @@ internal sealed partial class InspectorModel
         _consoleEnabling = false;
     }
 
+    void ResetNetworkAndConsoleForTargetSwitch()
+    {
+        ResetNetworkAndConsoleOnDisconnect();
+        _networkRequests.Clear();
+        _networkById.Clear();
+        SelectedNetworkId = null;
+        NetworkError = null;
+        NetworkScrollTop = 0;
+        _networkDataVersion++;
+        _consoleEntries.Clear();
+        ConsoleError = null;
+        _consoleDataVersion++;
+    }
+
     void DisposeNetworkAndConsole()
     {
-        if (_networkEnabled)
+        if (_networkEnabled || _networkEnabling)
             _client.Call("Network.disable", null, TargetId, null);
-        if (_consoleEnabled)
+        if (_consoleEnabled || _consoleEnabling)
             _client.Call("Console.disable", null, TargetId, null);
     }
 }

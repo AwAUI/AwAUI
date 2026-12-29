@@ -250,6 +250,8 @@ public partial class PerfAndMemoryPanelTests
         Assert.False(agent.Css.IsEnabled);
 
         // 高频连续推 40 帧：全部帧都计入 PerfTotalFrames，但 PerfRevision 被节流，远低于 40 次重建
+        // 调宽窗口至 500ms，避免宿主机/CI 高负载下无头软件光栅化单帧耗时 >66ms 导致墙钟节流不触发
+        model.PerfUiThrottleIntervalMs = 500;
         int revBefore = model.PerfRevision.Value;
         long totalBefore = model.PerfTotalFrames;
         for (int i = 0; i < 40; i++)

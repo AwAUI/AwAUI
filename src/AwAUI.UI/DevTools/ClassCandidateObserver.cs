@@ -18,8 +18,10 @@ internal sealed class ClassCandidateObserver : ElementTreeObserver
     readonly Action<IReadOnlyList<string>>? _added;
     readonly Action<IReadOnlyList<string>>? _removed;
 
-    // 上一次报告时树上的类名集合；帧末与新的集合做差
-    readonly HashSet<string> _live = new(StringComparer.Ordinal);
+    // 上一次报告时树上的类名集合与本帧复用缓冲；帧末交换做差，避免每帧分配新集合与递归栈溢出
+    HashSet<string> _live = new(StringComparer.Ordinal);
+    HashSet<string> _scratch = new(StringComparer.Ordinal);
+    readonly Stack<Element> _walk = new();
     bool _dirty = true;
 
     public ClassCandidateObserver(UIRoot root, Action<IReadOnlyList<string>>? added,
@@ -43,7 +45,8 @@ internal sealed class ClassCandidateObserver : ElementTreeObserver
         if (!_dirty) return;
         _dirty = false;
 
-        var current = new HashSet<string>(StringComparer.Ordinal);
+        var current = _scratch;
+        current.Clear();
         Collect(_root.RootElement, current);
 
         List<string>? added = null;
@@ -53,20 +56,32 @@ internal sealed class ClassCandidateObserver : ElementTreeObserver
         foreach (var c in _live)
             if (!current.Contains(c)) (removed ??= new List<string>()).Add(c);
 
-        _live.Clear();
-        _live.UnionWith(current);
+        (_live, _scratch) = (current, _live);
+        _scratch.Clear();
 
         if (removed is { Count: > 0 }) _removed?.Invoke(removed);
         if (added is { Count: > 0 }) _added?.Invoke(added);
     }
 
-    static void Collect(Element? element, HashSet<string> into)
+    void Collect(Element? root, HashSet<string> into)
     {
-        if (element is null) return;
-        var text = element.GetAttribute("class");
-        if (!string.IsNullOrEmpty(text))
-            foreach (var token in text!.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-                into.Add(token);
-        foreach (var child in element.ElementChildren) Collect(child, into);
+        if (root is null) return;
+        var stack = _walk;
+        stack.Clear();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var e = stack.Pop();
+            if (UIDevTools.IsInternalSelf(e)) continue;
+            var classes = e.ClassArray;
+            for (int i = 0; i < classes.Length; i++)
+                if (classes[i].Length > 0) into.Add(classes[i]);
+            var ch = e._children;
+            for (int i = ch.Count - 1; i >= 0; i--)
+            {
+                var child = ch[i];
+                if (!child.IsTextNode) stack.Push(child);
+            }
+        }
     }
 }

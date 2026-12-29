@@ -49,10 +49,14 @@ public sealed class DevToolsResponse
     /// <summary>失败是否因为连接断开（或客户端已释放）。</summary>
     public bool IsDisconnected => IsError && ErrorCode == DevToolsClient.DisconnectedErrorCode;
 
+    /// <summary>响应附带的二进制旁路数据（例如截图、回放 PNG 或录制 JSON）；没有时为空列表。</summary>
+    public IReadOnlyList<DevToolsBlob> Blobs { get; private set; } = Array.Empty<DevToolsBlob>();
+
     /// <summary>结果对象；失败或结果不是对象时为空对象。</summary>
     public JsonObject ResultObject => Result as JsonObject ?? new JsonObject();
 
-    internal static DevToolsResponse Success(JsonValue result) => new() { Result = result };
+    internal static DevToolsResponse Success(JsonValue result, IReadOnlyList<DevToolsBlob>? blobs = null) =>
+        new() { Result = result, Blobs = blobs ?? Array.Empty<DevToolsBlob>() };
 
     internal static DevToolsResponse Failure(int code, string message, JsonValue? data = null) =>
         new() { ErrorCode = code, ErrorMessage = message, ErrorData = data };
@@ -110,7 +114,9 @@ public sealed class DevToolsClient : IDisposable
     readonly DevToolsClientOptions _options;
     readonly object _gate = new();
     readonly Dictionary<long, Action<DevToolsResponse>> _pending = new();
+    readonly Queue<PendingBlobResponse> _pendingBlobs = new();
     readonly Action<ReadOnlyMemory<byte>> _onReceived;
+    readonly Action<ReadOnlyMemory<byte>> _onBlobReceived;
     readonly Action _onDisconnected;
     readonly Action _onConnected;
     long _nextId;
@@ -118,14 +124,32 @@ public sealed class DevToolsClient : IDisposable
     bool _disposed;
     bool _down;
 
+    sealed class PendingBlobResponse
+    {
+        public PendingBlobResponse(Action<DevToolsResponse> callback, JsonValue result, (string Id, string MimeType)[] meta)
+        {
+            Callback = callback;
+            Result = result;
+            Meta = meta;
+            Collected = new DevToolsBlob[meta.Length];
+        }
+        public readonly Action<DevToolsResponse> Callback;
+        public readonly JsonValue Result;
+        public readonly (string Id, string MimeType)[] Meta;
+        public readonly DevToolsBlob[] Collected;
+        public int Count;
+    }
+
     public DevToolsClient(DevToolsTransport transport, DevToolsClientOptions? options = null)
     {
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _options = options ?? new DevToolsClientOptions();
         _onReceived = OnReceived;
+        _onBlobReceived = OnBlobReceived;
         _onDisconnected = OnTransportDisconnected;
         _onConnected = OnTransportConnected;
         transport.Received += _onReceived;
+        transport.BlobReceived += _onBlobReceived;
         transport.Disconnected += _onDisconnected;
         transport.Connected += _onConnected;
     }
@@ -159,11 +183,15 @@ public sealed class DevToolsClient : IDisposable
         if (transport is null) throw new ArgumentNullException(nameof(transport));
         DevToolsTransport old;
         bool connected;
+        List<Action<DevToolsResponse>>? toFail;
         lock (_gate)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(DevToolsClient));
+            // 在锁内原子捕获并清空旧传输上的挂起请求，避免与新传输的并发 Call 竞态
+            toFail = TakeAllPendingLocked();
             old = _transport;
             old.Received -= _onReceived;
+            old.BlobReceived -= _onBlobReceived;
             old.Disconnected -= _onDisconnected;
             old.Connected -= _onConnected;
 
@@ -171,10 +199,11 @@ public sealed class DevToolsClient : IDisposable
             connected = transport.IsConnected;
             _down = !connected;
             transport.Received += _onReceived;
+            transport.BlobReceived += _onBlobReceived;
             transport.Disconnected += _onDisconnected;
             transport.Connected += _onConnected;
         }
-        FailAll("Transport replaced.");
+        DeliverFailures(toFail, "Transport replaced.");
         if (connected) Deliver(() => Reconnected?.Invoke());
         return old;
     }
@@ -182,10 +211,14 @@ public sealed class DevToolsClient : IDisposable
     /// <summary>
     /// 发送请求，结果交给 <paramref name="callback"/>（在调度器上，恰好调用一次；可以为 null 表示不关心结果）。
     /// </summary>
-    public void Call(string method, JsonObject? parameters, string? target, Action<DevToolsResponse>? callback)
+    public void Call(string method, JsonObject? parameters, string? target, Action<DevToolsResponse>? callback) =>
+        _ = CallCore(method, parameters, target, callback);
+
+    long CallCore(string method, JsonObject? parameters, string? target, Action<DevToolsResponse>? callback)
     {
         if (method is null) throw new ArgumentNullException(nameof(method));
         long id = 0;
+        DevToolsTransport? transport = null;
         DevToolsResponse? rejected = null;
         lock (_gate)
         {
@@ -201,6 +234,7 @@ public sealed class DevToolsClient : IDisposable
             else
             {
                 id = ++_nextId;
+                transport = _transport;
                 _pending.Add(id, callback ?? (_ => { }));
             }
         }
@@ -208,7 +242,7 @@ public sealed class DevToolsClient : IDisposable
         {
             // 在锁外回调（没有调度器时回调同步运行，不能在持有客户端的锁时运行用户代码）
             Deliver(() => callback?.Invoke(rejected));
-            return;
+            return 0;
         }
         var req = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method };
         if (parameters is not null) req["params"] = parameters;
@@ -216,34 +250,70 @@ public sealed class DevToolsClient : IDisposable
         Task task;
         try
         {
-            task = _transport.SendAsync(req.ToUtf8Bytes());
+            task = transport!.SendAsync(req.ToUtf8Bytes());
         }
         catch (Exception ex)
         {
             FailPending(id, ex.Message);
-            return;
+            return id;
         }
         if (task.IsCompleted)
         {
             if (task.IsFaulted || task.IsCanceled) FailPending(id, task.Exception?.GetBaseException().Message ?? "Send canceled.");
-            return;
+            return id;
         }
         task.ContinueWith(t =>
         {
             if (t.IsFaulted || t.IsCanceled) FailPending(id, t.Exception?.GetBaseException().Message ?? "Send canceled.");
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return id;
     }
 
     /// <summary>发送请求并等待结果；错误响应抛 <see cref="DevToolsProtocolException"/>。</summary>
     /// <remarks>设置了调度器时，任务在调度器执行投递之后才完成（例如无窗口测试需要泵送调度器）。</remarks>
-    public Task<JsonValue> CallAsync(string method, JsonObject? parameters = null, string? target = null)
+    public Task<JsonValue> CallAsync(string method, JsonObject? parameters = null, string? target = null, CancellationToken cancellationToken = default)
     {
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<JsonValue>(cancellationToken);
         var tcs = new TaskCompletionSource<JsonValue>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Call(method, parameters, target, r =>
+        CancellationTokenRegistration reg = default;
+        long id = CallCore(method, parameters, target, r =>
         {
+            reg.Dispose();
             if (r.IsError) tcs.TrySetException(r.ToException());
             else tcs.TrySetResult(r.Result!);
         });
+        if (id > 0 && cancellationToken.CanBeCanceled)
+        {
+            reg = cancellationToken.Register(() =>
+            {
+                lock (_gate) _pending.Remove(id);
+                tcs.TrySetCanceled(cancellationToken);
+            });
+        }
+        return tcs.Task;
+    }
+
+    /// <summary>发送请求并等待完整响应（含附带的二进制 <see cref="DevToolsResponse.Blobs"/>）。</summary>
+    public Task<DevToolsResponse> CallResponseAsync(string method, JsonObject? parameters = null, string? target = null, CancellationToken cancellationToken = default)
+    {
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromCanceled<DevToolsResponse>(cancellationToken);
+        var tcs = new TaskCompletionSource<DevToolsResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenRegistration reg = default;
+        long id = CallCore(method, parameters, target, r =>
+        {
+            reg.Dispose();
+            tcs.TrySetResult(r);
+        });
+        if (id > 0 && cancellationToken.CanBeCanceled)
+        {
+            reg = cancellationToken.Register(() =>
+            {
+                lock (_gate) _pending.Remove(id);
+                tcs.TrySetCanceled(cancellationToken);
+            });
+        }
         return tcs.Task;
     }
 
@@ -308,6 +378,26 @@ public sealed class DevToolsClient : IDisposable
         }
         else if (msg["result"] is { } result)
         {
+            if (msg["blobs"] is JsonArray blobMeta && blobMeta.Count > 0)
+            {
+                var meta = new (string Id, string MimeType)[blobMeta.Count];
+                for (int i = 0; i < blobMeta.Count; i++)
+                {
+                    if (blobMeta[i] is JsonObject bo)
+                        meta[i] = (bo.GetStringOrDefault("blobId") ?? "", bo.GetStringOrDefault("mimeType") ?? "application/octet-stream");
+                    else
+                        meta[i] = ("", "application/octet-stream");
+                }
+                bool disposed;
+                lock (_gate)
+                {
+                    disposed = _disposed || _down;
+                    if (!disposed) _pendingBlobs.Enqueue(new PendingBlobResponse(callback, result, meta));
+                }
+                if (disposed)
+                    Deliver(() => callback(DevToolsResponse.Failure(DisconnectedErrorCode, "Disconnected.")));
+                return;
+            }
             response = DevToolsResponse.Success(result);
         }
         else
@@ -317,9 +407,38 @@ public sealed class DevToolsClient : IDisposable
         Deliver(() => callback(response));
     }
 
+    void OnBlobReceived(ReadOnlyMemory<byte> data)
+    {
+        PendingBlobResponse? completed = null;
+        lock (_gate)
+        {
+            if (_pendingBlobs.Count == 0)
+            {
+                Interlocked.Increment(ref _dropped);
+                return;
+            }
+            var head = _pendingBlobs.Peek();
+            var m = head.Meta[head.Count];
+            head.Collected[head.Count++] = new DevToolsBlob(m.Id, data.ToArray(), m.MimeType);
+            if (head.Count == head.Meta.Length)
+                completed = _pendingBlobs.Dequeue();
+        }
+        if (completed is not null)
+        {
+            var resp = DevToolsResponse.Success(completed.Result, completed.Collected);
+            Deliver(() => completed.Callback(resp));
+        }
+    }
+
     void OnTransportConnected()
     {
-        lock (_gate) _down = false;
+        bool wasDown;
+        lock (_gate)
+        {
+            wasDown = _down;
+            _down = false;
+        }
+        if (wasDown) Deliver(() => Reconnected?.Invoke());
     }
 
     void OnTransportDisconnected()
@@ -341,17 +460,28 @@ public sealed class DevToolsClient : IDisposable
         Deliver(() => callback(r));
     }
 
-    void FailAll(string message)
+    List<Action<DevToolsResponse>>? TakeAllPendingLocked()
     {
-        List<Action<DevToolsResponse>> callbacks;
-        lock (_gate)
-        {
-            if (_pending.Count == 0) return;
-            callbacks = new List<Action<DevToolsResponse>>(_pending.Values);
-            _pending.Clear();
-        }
+        if (_pending.Count == 0 && _pendingBlobs.Count == 0) return null;
+        var callbacks = new List<Action<DevToolsResponse>>(_pending.Count + _pendingBlobs.Count);
+        callbacks.AddRange(_pending.Values);
+        _pending.Clear();
+        while (_pendingBlobs.Count > 0) callbacks.Add(_pendingBlobs.Dequeue().Callback);
+        return callbacks;
+    }
+
+    void DeliverFailures(List<Action<DevToolsResponse>>? callbacks, string message)
+    {
+        if (callbacks is null || callbacks.Count == 0) return;
         var r = DevToolsResponse.Failure(DisconnectedErrorCode, message);
         foreach (var cb in callbacks) Deliver(() => cb(r));
+    }
+
+    void FailAll(string message)
+    {
+        List<Action<DevToolsResponse>>? callbacks;
+        lock (_gate) callbacks = TakeAllPendingLocked();
+        DeliverFailures(callbacks, message);
     }
 
     /// <summary>在调度器上（没有调度器时直接）执行回调；回调抛出的异常被吞掉，不影响后续消息。</summary>
@@ -372,15 +502,18 @@ public sealed class DevToolsClient : IDisposable
     public void Dispose()
     {
         DevToolsTransport transport;
+        List<Action<DevToolsResponse>>? toFail;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
             transport = _transport;
+            toFail = TakeAllPendingLocked();
         }
         transport.Received -= _onReceived;
+        transport.BlobReceived -= _onBlobReceived;
         transport.Disconnected -= _onDisconnected;
         transport.Connected -= _onConnected;
-        FailAll("The client is disposed.");
+        DeliverFailures(toFail, "The client is disposed.");
     }
 }

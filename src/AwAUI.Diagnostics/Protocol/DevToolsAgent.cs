@@ -79,10 +79,12 @@ public sealed class DevToolsAgent : IDisposable
 
     readonly Dictionary<string, MethodEntry> _methods = new(StringComparer.Ordinal);
     readonly List<DevToolsDomain> _domains = new();
+    DevToolsDomain[] _domainsSnapshot = Array.Empty<DevToolsDomain>();
     readonly List<DevToolsTarget> _targets = new();
     readonly object _gate = new();
     readonly List<PendingEvent> _pending = new();
     readonly Dictionary<string, int> _pendingIndex = new(StringComparer.Ordinal);
+    int _pendingCount;
     DevToolsSession[] _sessions = Array.Empty<DevToolsSession>();
     long _blobCounter;
     bool _disposed;
@@ -171,6 +173,7 @@ public sealed class DevToolsAgent : IDisposable
             _methods[domain.Name + ".disable"] = new MethodEntry(domain, ctx => DisableDomain(ctx, domain), null, false, 0, false);
             domain.Agent = this;
             _domains.Add(domain);
+            Volatile.Write(ref _domainsSnapshot, _domains.ToArray());
         }
     }
 
@@ -212,8 +215,37 @@ public sealed class DevToolsAgent : IDisposable
         Overlay.ForgetTarget(removed);
         Perf.ForgetTarget(removed);
         Resources.ForgetTarget(removed);
+        PurgePendingForTarget(removed.Id);
         SendEvent(App, null, "targetRemoved", new JsonObject { ["targetId"] = removed.Id }, null);
         return true;
+    }
+
+    void PurgePendingForTarget(string targetId)
+    {
+        if (Volatile.Read(ref _pendingCount) == 0) return;
+        lock (_pending)
+        {
+            if (_pending.Count == 0) return;
+            bool changed = false;
+            for (int i = _pending.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(_pending[i].Target, targetId, StringComparison.Ordinal))
+                {
+                    _pending.RemoveAt(i);
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                _pendingIndex.Clear();
+                for (int i = 0; i < _pending.Count; i++)
+                {
+                    var e = _pending[i];
+                    _pendingIndex[e.FullKey] = i;
+                }
+                Volatile.Write(ref _pendingCount, _pending.Count);
+            }
+        }
     }
 
     /// <summary>目标的检查接缝被替换。</summary>
@@ -270,7 +302,13 @@ public sealed class DevToolsAgent : IDisposable
             Volatile.Write(ref _sessions, n);
         }
         session.OnReceivedHandler = m => OnReceived(session, m);
-        session.OnConnectionChanged = () => Run(() => ResetSession(session));
+        session.OnConnectionChanged = () =>
+        {
+            // 同步撤销授权与事件推送资格，避免异步 ResetSession 在 UI 线程运行前把旧会话的后台事件发给新连接
+            session.IsAuthorized = Options.PairingToken is null;
+            session.ClearLive();
+            Run(() => ResetSession(session));
+        };
         transport.Received += session.OnReceivedHandler;
         transport.Connected += session.OnConnectionChanged;
         transport.Disconnected += session.OnConnectionChanged;
@@ -657,10 +695,11 @@ public sealed class DevToolsAgent : IDisposable
 
     readonly struct PendingEvent
     {
-        public PendingEvent(DevToolsDomain domain, string name, JsonValue? parameters, string? target)
+        public PendingEvent(string fullKey, DevToolsDomain domain, string name, JsonValue? parameters, string? target)
         {
-            Domain = domain; Name = name; Params = parameters; Target = target;
+            FullKey = fullKey; Domain = domain; Name = name; Params = parameters; Target = target;
         }
+        public readonly string FullKey;
         public readonly DevToolsDomain Domain;
         public readonly string Name;
         public readonly JsonValue? Params;
@@ -672,12 +711,13 @@ public sealed class DevToolsAgent : IDisposable
         string fullKey = domain.Name + "\n" + eventName + "\n" + key;
         lock (_pending)
         {
-            var e = new PendingEvent(domain, eventName, parameters, target);
+            var e = new PendingEvent(fullKey, domain, eventName, parameters, target);
             if (_pendingIndex.TryGetValue(fullKey, out int i)) _pending[i] = e;
             else
             {
                 _pendingIndex.Add(fullKey, _pending.Count);
                 _pending.Add(e);
+                Volatile.Write(ref _pendingCount, _pending.Count);
             }
         }
     }
@@ -688,11 +728,14 @@ public sealed class DevToolsAgent : IDisposable
     /// </summary>
     public void FlushFrame()
     {
-        DevToolsDomain[] domains;
-        lock (_gate) domains = _domains.ToArray();
-        foreach (var d in domains)
-            if (d.IsEnabled) SafeCall(d.FrameCore);
+        var sessions = Volatile.Read(ref _sessions);
+        if (sessions.Length == 0 && Volatile.Read(ref _pendingCount) == 0) return;
 
+        var domains = Volatile.Read(ref _domainsSnapshot);
+        for (int i = 0; i < domains.Length; i++)
+            if (domains[i].IsEnabled) SafeCall(domains[i].FrameCore);
+
+        if (Volatile.Read(ref _pendingCount) == 0) return;
         PendingEvent[] batch;
         lock (_pending)
         {
@@ -700,8 +743,9 @@ public sealed class DevToolsAgent : IDisposable
             batch = _pending.ToArray();
             _pending.Clear();
             _pendingIndex.Clear();
+            Volatile.Write(ref _pendingCount, 0);
         }
-        foreach (var e in batch) SendEvent(e.Domain, null, e.Name, e.Params, e.Target);
+        for (int i = 0; i < batch.Length; i++) SendEvent(batch[i].Domain, null, batch[i].Name, batch[i].Params, batch[i].Target);
     }
 
     public void Dispose()
@@ -713,6 +757,12 @@ public sealed class DevToolsAgent : IDisposable
             _disposed = true;
             sessions = _sessions;
             _sessions = Array.Empty<DevToolsSession>();
+        }
+        lock (_pending)
+        {
+            _pending.Clear();
+            _pendingIndex.Clear();
+            Volatile.Write(ref _pendingCount, 0);
         }
         foreach (var s in sessions)
         {

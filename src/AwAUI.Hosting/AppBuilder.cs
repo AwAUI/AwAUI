@@ -386,7 +386,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         var devTools = host.EnableDevTools(options);
         if (_announceRemoteDevTools && devTools.WebSocketEndpoint is { } endpoint)
         {
-            string? forwarding = DescribeRemoteDevToolsForwarding(endpoint.Port);
+            string? forwarding = DescribeRemoteDevToolsForwarding(endpoint.Port, endpoint.AbsolutePath);
             Console.WriteLine("AwAUI DevTools: remote inspection listening on " + endpoint + (forwarding is null ? "" : " — " + forwarding));
         }
     }
@@ -396,6 +396,10 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     /// 默认 null（桌面直接连接本机端口）；移动端构建器返回各自的端口转发说明（见 <see cref="RemoteDevToolsForwarding"/>）。
     /// </summary>
     protected virtual string? DescribeRemoteDevToolsForwarding(int port) => null;
+
+    /// <summary>带自定义路径的远程检查转发说明；默认回落到 <see cref="DescribeRemoteDevToolsForwarding(int)"/>。</summary>
+    protected virtual string? DescribeRemoteDevToolsForwarding(int port, string path) =>
+        DescribeRemoteDevToolsForwarding(port);
 
     /// <summary>宿主创建完成后的额外配置（例如挂接主题或帧事件），可多次调用按顺序执行。</summary>
     public TSelf ConfigureHost(Action<UIHost> configure)

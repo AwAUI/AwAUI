@@ -45,6 +45,7 @@ internal sealed class ElementStyleInspector : StyleInspector
         _root = root;
         _pipeline = pipeline;
         _tree = tree;
+        _tree.InlineOverrideTracked = TrackOverride;
         _onComputedStyleChanged = OnComputedStyleChanged;
         pipeline.StyleSheetAdded += OnSheetAdded;
         pipeline.StyleSheetRemoved += OnSheetRemoved;
@@ -70,10 +71,18 @@ internal sealed class ElementStyleInspector : StyleInspector
     {
         if (_disposed) return;
         _disposed = true;
+        if (ReferenceEquals(_tree.InlineOverrideTracked, (Action<Element>)TrackOverride))
+            _tree.InlineOverrideTracked = null;
         _pipeline.StyleSheetAdded -= OnSheetAdded;
         _pipeline.StyleSheetRemoved -= OnSheetRemoved;
         _pipeline.StyleSheetReplaced -= OnSheetReplaced;
         if (ReferenceEquals(_pipeline.ComputedStyleChanged, _onComputedStyleChanged)) _pipeline.ComputedStyleChanged = null;
+        _overridden.Clear();
+        _originals.Clear();
+        _sheets.Clear();
+        _sheetIds.Clear();
+        _ruleTables.Clear();
+        _devToolsSheet = null;
     }
 
     // ------------------------------------------------------------ 样式表 id
@@ -274,6 +283,47 @@ internal sealed class ElementStyleInspector : StyleInspector
         return list;
     }
 
+    static Dictionary<(int Start, int End), Status> InlineStatusMap(StyleMatchRecord? record)
+    {
+        var map = new Dictionary<(int Start, int End), Status>();
+        if (record is null) return map;
+        foreach (var d in record.Declarations)
+        {
+            if (!d.Rule.IsInline) continue;
+            var s = d.Status switch
+            {
+                DeclarationStatus.Active => StyleDeclarationStatus.Active,
+                DeclarationStatus.Overridden => StyleDeclarationStatus.Overridden,
+                DeclarationStatus.Invalid => StyleDeclarationStatus.Invalid,
+                _ => StyleDeclarationStatus.Unsupported,
+            };
+            var key = (d.Declaration.Range.Start.Offset, d.Declaration.Range.End.Offset);
+            if (map.TryGetValue(key, out var prev))
+            {
+                if (prev.Value == StyleDeclarationStatus.Active || s == StyleDeclarationStatus.Overridden) continue;
+            }
+            map[key] = new Status(s, d.Reason);
+        }
+        return map;
+    }
+
+    static List<StyleDeclarationInfo> BuildInlineDeclarations(IReadOnlyList<CssDeclaration> decls, string blockText,
+        Dictionary<(int Start, int End), Status> inlineStatuses)
+    {
+        var list = new List<StyleDeclarationInfo>(decls.Count);
+        foreach (var d in decls)
+        {
+            var key = (d.Range.Start.Offset, d.Range.End.Offset);
+            var st = inlineStatuses.TryGetValue(key, out var s) ? s : ParseStatus(d);
+            var info = new StyleDeclarationInfo(d.Name, d.ValueText) { Important = d.Important, Status = st.Value, Reason = st.Reason };
+            int a = d.Range.Start.Offset, b = d.Range.End.Offset;
+            if (a >= 0 && b >= a && b <= blockText.Length) info.Range = (a, b);
+            list.Add(info);
+        }
+        AddDisabled(blockText, list);
+        return list;
+    }
+
     /// <summary>扫描块文本中的注释，内容恰好是一条声明的报告为 <see cref="StyleDeclarationInfo.Disabled"/>。线性时间。</summary>
     static void AddDisabled(string text, List<StyleDeclarationInfo> list)
     {
@@ -284,8 +334,14 @@ internal sealed class ElementStyleInspector : StyleInspector
             char c = text[i];
             if (c is '"' or '\'')
             {
-                int close = text.IndexOf(c, i + 1);
-                i = close < 0 ? text.Length : close + 1;
+                int p = i + 1;
+                while (p < text.Length)
+                {
+                    if (text[p] == '\\' && p + 1 < text.Length) { p += 2; continue; }
+                    if (text[p] == c) { p++; break; }
+                    p++;
+                }
+                i = p;
                 continue;
             }
             if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
@@ -355,23 +411,27 @@ internal sealed class ElementStyleInspector : StyleInspector
 
     // ------------------------------------------------------------ 读取
 
-    /// <summary>对元素做一次带记录的级联（不改变元素的样式）。</summary>
-    StyleMatchRecord Record(Element e, PseudoElementKind pseudo = PseudoElementKind.None)
+    /// <summary>对元素做一次带记录的级联（不改变元素的样式），并返回解析出的计算样式。</summary>
+    (ComputedStyle? Style, StyleMatchRecord Record) RecordWithStyle(Element e, PseudoElementKind pseudo = PseudoElementKind.None)
     {
         var record = new StyleMatchRecord();
         var view = RenderBox.Get(e).GetView(_pipeline);
         var parentStyle = pseudo == PseudoElementKind.None ? e.Parent?.ComputedStyle : e.ComputedStyle ?? ComputedStyle.Initial;
+        ComputedStyle? style = null;
         try
         {
-            if (pseudo == PseudoElementKind.None) _pipeline.StyleEngine.Resolve(view, parentStyle, record);
-            else _pipeline.StyleEngine.Resolve(view, parentStyle, pseudo, record);
+            style = pseudo == PseudoElementKind.None
+                ? _pipeline.StyleEngine.Resolve(view, parentStyle, record)
+                : _pipeline.StyleEngine.Resolve(view, parentStyle, pseudo, record);
         }
         catch (InsufficientExecutionStackException)
         {
             // 极深的树上选择器匹配可能耗尽栈：返回已收集的部分
         }
-        return record;
+        return (style, record);
     }
+
+    StyleMatchRecord Record(Element e, PseudoElementKind pseudo = PseudoElementKind.None) => RecordWithStyle(e, pseudo).Record;
 
     public override MatchedStylesInfo? GetMatchedRules(long nodeId)
     {
@@ -382,19 +442,22 @@ internal sealed class ElementStyleInspector : StyleInspector
 
         var record = Record(e);
         var statuses = StatusMap(record);
+        Dictionary<(int Start, int End), Status>? inlineStatuses = null;
         foreach (var mr in record.MatchedRules)
         {
             if (mr.IsInline)
             {
                 var text = ElementInspectableTree.EffectiveInlineStyle(e) ?? "";
-                result.Inline.AddRange(BuildDeclarations(CssInlineStyle.ParseDeclarations(text), text, 0, statuses));
+                inlineStatuses ??= InlineStatusMap(record);
+                result.Inline.AddRange(BuildInlineDeclarations(CssInlineStyle.ParseDeclarations(text), text, inlineStatuses));
             }
             else if (mr.Rule is not null && mr.StyleSheet is not null) result.Matched.Add(Match(mr, statuses));
         }
         if (result.Inline.Count == 0 && ElementInspectableTree.EffectiveInlineStyle(e) is { Length: > 0 } inlineText)
         {
             // 内联样式只有注释或无效声明时级联记录里没有它：仍然列出（含被注释掉的声明）
-            result.Inline.AddRange(BuildDeclarations(CssInlineStyle.ParseDeclarations(inlineText), inlineText, 0, statuses));
+            inlineStatuses ??= InlineStatusMap(record);
+            result.Inline.AddRange(BuildInlineDeclarations(CssInlineStyle.ParseDeclarations(inlineText), inlineText, inlineStatuses));
         }
 
         // 继承：从近到远的祖先中含可继承属性的规则
@@ -469,46 +532,79 @@ internal sealed class ElementStyleInspector : StyleInspector
         s_sortedIds = ids;
     }
 
+    sealed class WinnerIndex
+    {
+        public readonly Dictionary<CssPropertyId, DeclarationMatch> Properties = new();
+        public readonly Dictionary<string, DeclarationMatch> CustomProperties = new(StringComparer.Ordinal);
+
+        public static WinnerIndex From(StyleMatchRecord record)
+        {
+            var index = new WinnerIndex();
+            foreach (var d in record.Declarations)
+            {
+                if (d.Status != DeclarationStatus.Active) continue;
+                if (d.PropertyId is { } pid)
+                    index.Properties.TryAdd(pid, d);
+                else
+                    index.CustomProperties.TryAdd(d.PropertyName, d);
+            }
+            return index;
+        }
+    }
+
     public override IReadOnlyList<ComputedStyleProperty>? GetComputedStyle(long nodeId)
     {
         var e = _tree.Find(nodeId);
         if (e is null) return _tree.ContainsNode(nodeId) ? Array.Empty<ComputedStyleProperty>() : null;
         if (e.IsTextNode) return Array.Empty<ComputedStyleProperty>();
         EnsureSorted();
-        var record = Record(e);
-        var style = e.ComputedStyle ?? _pipeline.StyleEngine.Resolve(RenderBox.Get(e).GetView(_pipeline), e.Parent?.ComputedStyle);
-        var ancestorRecords = new List<StyleMatchRecord?>();
+        var (resolvedStyle, record) = RecordWithStyle(e);
+        var style = e.ComputedStyle ?? resolvedStyle ?? ComputedStyle.Initial;
+        var winners = WinnerIndex.From(record);
+        var ancestorWinners = new List<WinnerIndex?>();
         var list = new List<ComputedStyleProperty>(s_sortedIds!.Length + style.CustomProperties.Count);
         for (int i = 0; i < s_sortedIds.Length; i++)
         {
             var id = s_sortedIds[i];
             var p = new ComputedStyleProperty(s_sortedNames![i], style.GetPropertyValueText(id));
-            var winner = record.GetWinner(id);
+            winners.Properties.TryGetValue(id, out var winner);
             if (winner is null && CssProperties.Get(id).Inherited)
-                (winner, p.FromNodeId) = InheritedWinner(e, ancestorRecords, r => r.GetWinner(id));
+                (winner, p.FromNodeId) = InheritedPropertyWinner(e, ancestorWinners, id);
             Describe(p, winner);
             list.Add(p);
         }
         foreach (var kv in style.CustomProperties.Enumerate())
         {
             var p = new ComputedStyleProperty(kv.Key, kv.Value.ToString());
-            var winner = record.GetWinner(kv.Key);
-            if (winner is null) (winner, p.FromNodeId) = InheritedWinner(e, ancestorRecords, r => r.GetWinner(kv.Key));
+            winners.CustomProperties.TryGetValue(kv.Key, out var winner);
+            if (winner is null) (winner, p.FromNodeId) = InheritedCustomWinner(e, ancestorWinners, kv.Key);
             Describe(p, winner);
             list.Add(p);
         }
         return list;
     }
 
-    /// <summary>继承来的值：最近的、自身有胜出声明的祖先（祖先的匹配记录按需计算并缓存，最多回溯 <see cref="MaxInheritedAncestors"/> 层）。</summary>
-    (DeclarationMatch?, long) InheritedWinner(Element e, List<StyleMatchRecord?> cache, Func<StyleMatchRecord, DeclarationMatch?> pick)
+    /// <summary>继承来的标准属性胜出声明（祖先索引按需构建并缓存，O(1) 查找、无闭包分配）。</summary>
+    (DeclarationMatch?, long) InheritedPropertyWinner(Element e, List<WinnerIndex?> cache, CssPropertyId id)
     {
         int depth = 0;
         for (var a = e.Parent; a is not null && depth < MaxInheritedAncestors; a = a.Parent, depth++)
         {
             while (cache.Count <= depth) cache.Add(null);
-            var rec = cache[depth] ??= Record(a);
-            if (pick(rec) is { } w) return (w, a.UniqueId);
+            var idx = cache[depth] ??= WinnerIndex.From(Record(a));
+            if (idx.Properties.TryGetValue(id, out var w)) return (w, a.UniqueId);
+        }
+        return (null, 0);
+    }
+
+    (DeclarationMatch?, long) InheritedCustomWinner(Element e, List<WinnerIndex?> cache, string name)
+    {
+        int depth = 0;
+        for (var a = e.Parent; a is not null && depth < MaxInheritedAncestors; a = a.Parent, depth++)
+        {
+            while (cache.Count <= depth) cache.Add(null);
+            var idx = cache[depth] ??= WinnerIndex.From(Record(a));
+            if (idx.CustomProperties.TryGetValue(name, out var w)) return (w, a.UniqueId);
         }
         return (null, 0);
     }
@@ -532,8 +628,8 @@ internal sealed class ElementStyleInspector : StyleInspector
     List<StyleDeclarationInfo> InlineDeclarations(Element e)
     {
         var text = ElementInspectableTree.EffectiveInlineStyle(e) ?? "";
-        var statuses = StatusMap(Record(e));
-        return BuildDeclarations(CssInlineStyle.ParseDeclarations(text), text, 0, statuses);
+        var inlineStatuses = InlineStatusMap(Record(e));
+        return BuildInlineDeclarations(CssInlineStyle.ParseDeclarations(text), text, inlineStatuses);
     }
 
     public override IReadOnlyList<StyleSheetInfo> GetStyleSheets()

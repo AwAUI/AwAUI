@@ -9,6 +9,7 @@ public sealed class DevToolsSession
     readonly HashSet<DevToolsDomain> _enabled = new();
     // 已启用且 enable 的响应已发出的 Domain：只有它们接收事件（「事件在启用它们的响应之后」）
     readonly HashSet<DevToolsDomain> _live = new();
+    volatile bool _isAuthorized;
     internal System.Action<System.ReadOnlyMemory<byte>>? OnReceivedHandler;
     internal System.Action? OnConnectionChanged;
 
@@ -25,7 +26,7 @@ public sealed class DevToolsSession
     /// <summary>是否已通过 App.hello 完成握手。</summary>
     public bool HasHandshake { get; internal set; }
     /// <summary>是否已授权（未配置配对令牌时始终为 true）。</summary>
-    public bool IsAuthorized { get; internal set; }
+    public bool IsAuthorized { get => _isAuthorized; internal set => _isAuthorized = value; }
     /// <summary>App.hello 中客户端自报的名字。</summary>
     public string? ClientName { get; internal set; }
     /// <summary>协商出的协议版本（握手前为 Agent 自身的版本）。</summary>
@@ -68,6 +69,12 @@ public sealed class DevToolsSession
     {
         lock (_enabled)
             if (_enabled.Contains(domain)) _live.Add(domain);
+    }
+
+    /// <summary>同步清空活跃事件接收集合（连接变化时立即阻止旧会话事件发往新连接）。</summary>
+    internal void ClearLive()
+    {
+        lock (_enabled) _live.Clear();
     }
 
     internal DevToolsDomain[] TakeAllEnabled()

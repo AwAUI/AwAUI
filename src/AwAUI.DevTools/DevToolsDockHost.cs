@@ -153,6 +153,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
         app.AddStyleSheet(s_dockedSheet ??= StyleSheet.Parse(PanelStyles.DockedCss, "AwAUI.DevTools docked"));
         app.FrameCompleted += OnAppFrame;
         app.Closed += OnAppClosed;
+        devTools.InspectModeChanged += OnInspectModeChanged;
         if (_options.ToggleOnShortcut) devTools.TogglePanelRequested += OnTogglePanelRequested;
 
         _adaptive = _options.AdaptiveLayout;
@@ -161,11 +162,17 @@ public sealed class DevToolsDockHost : Component, IDisposable
     }
 
     public DevToolsDockHost(Node content, DevToolsClient client, IDispatcher dispatcher, DevToolsDockOptions? options = null)
+        : this(content, client, dispatcher, options, ownsTransport: false)
+    {
+    }
+
+    DevToolsDockHost(Node content, DevToolsClient client, IDispatcher dispatcher, DevToolsDockOptions? options, bool ownsTransport)
     {
         _content = content ?? throw new ArgumentNullException(nameof(content));
         Client = client ?? throw new ArgumentNullException(nameof(client));
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
         _options = options ?? new DevToolsDockOptions();
+        _ownsTransport = ownsTransport;
         _targetId = _options.TargetId;
         Position = _options.Position;
         _horizontalSize = ClampSize(_options.InitialSize);
@@ -261,7 +268,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
         if (transport is null) throw new ArgumentNullException(nameof(transport));
         if (dispatcher is null) throw new ArgumentNullException(nameof(dispatcher));
         var client = new DevToolsClient(transport, new DevToolsClientOptions { Dispatcher = dispatcher });
-        return new DevToolsDockHost(content, client, dispatcher, options);
+        return new DevToolsDockHost(content, client, dispatcher, options, ownsTransport: true);
     }
 
     /// <summary>停靠面板的样式表（若未使用接受 <see cref="UIHost"/> 的构造函数，需将该样式表加到宿主上）。</summary>
@@ -342,8 +349,18 @@ public sealed class DevToolsDockHost : Component, IDisposable
         }
         if (_undockedPanel is null)
         {
-            var panelOpts = target.PanelOptions ?? new DevToolsPanelOptions { OpenOnInspect = false };
-            panelOpts.OpenOnInspect = false;
+            var src = target.PanelOptions;
+            var panelOpts = new DevToolsPanelOptions
+            {
+                Mode = DevToolsPanelMode.Window,
+                Title = src?.Title ?? "AwAUI DevTools",
+                Size = src?.Size ?? new Size(980, 640),
+                OpenOnInspect = false,
+                ToggleOnShortcut = false, // 由停靠宿主统一响应快捷键，避免弹出后双触发
+                OpenOnAttach = false,
+                TargetId = src?.TargetId ?? _targetId,
+                PairingToken = src?.PairingToken ?? _options.PairingToken,
+            };
             _undockedPanel = DevToolsPanel.Attach(_app, target.Platform, target.Backend, target.TextEngine, panelOpts);
             _undockedPanel.RedockRequested = Redock;
         }
@@ -454,6 +471,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
         _ = _revision.Value;
         var appNode = new Div
         {
+            Key = "app",
             Id = "dt-dock-app",
             Class = "dt-dock-app",
             Children = [_content],
@@ -471,7 +489,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
             };
         }
 
-        _ = _model.ChromeRevision.Value;
+        _ = _model.ThemeRevision.Value;
         bool horizontal = Position is DockPosition.Left or DockPosition.Right;
         string hostClass = (horizontal ? "dt-dock-host row" : "dt-dock-host column") + (_model.DarkTheme ? " dt-dark" : "")
             + (_options.TouchFriendly ? " dt-touch" : "");
@@ -482,6 +500,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
 
         var splitterNode = new Div
         {
+            Key = "splitter",
             Id = "dt-dock-splitter",
             Class = splitterClass,
             OnPointerDown = OnSplitterDown,
@@ -495,6 +514,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
         var dockActions = new DockChromeActions(() => Position, SetPosition, Close, undockAction);
         var panelNode = new Div
         {
+            Key = "panel",
             Id = "dt-dock-panel",
             Class = "dt-dock-panel",
             Style = sizeStyle,
@@ -522,6 +542,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
     {
         var launcher = new Button
         {
+            Key = "launcher",
             Id = "dt-launcher",
             Class = _options.TouchFriendly ? "dt-launcher dt-launcher-touch" : "dt-launcher",
             AriaLabel = "Open DevTools",
@@ -585,8 +606,10 @@ public sealed class DevToolsDockHost : Component, IDisposable
                     _revision.Value++;
             }
         }
+    }
 
-        var mode = host.DevTools?.InspectMode ?? InspectMode.None;
+    void OnInspectModeChanged(InspectMode mode)
+    {
         bool entered = mode == InspectMode.Pick && _lastAppMode != InspectMode.Pick;
         _lastAppMode = mode;
         if (entered && !_disposed && _model is null && !IsUndocked && _options.OpenOnInspect)
@@ -651,22 +674,22 @@ public sealed class DevToolsDockHost : Component, IDisposable
             case PhysicalKey.Escape when model.Picking:
                 model.TogglePick();
                 return true;
-            case PhysicalKey.ArrowUp:
+            case PhysicalKey.ArrowUp when model.ActivePanel == PanelTab.Elements:
                 model.MoveSelection(-1);
                 return true;
-            case PhysicalKey.ArrowDown:
+            case PhysicalKey.ArrowDown when model.ActivePanel == PanelTab.Elements:
                 model.MoveSelection(1);
                 return true;
-            case PhysicalKey.ArrowLeft:
+            case PhysicalKey.ArrowLeft when model.ActivePanel == PanelTab.Elements:
                 model.CollapseOrAscend();
                 return true;
-            case PhysicalKey.ArrowRight:
+            case PhysicalKey.ArrowRight when model.ActivePanel == PanelTab.Elements:
                 model.ExpandOrDescend();
                 return true;
-            case PhysicalKey.PageUp:
+            case PhysicalKey.PageUp when model.ActivePanel == PanelTab.Elements:
                 model.ScrollTreeBy(-model.TreeViewportHeight);
                 return true;
-            case PhysicalKey.PageDown:
+            case PhysicalKey.PageDown when model.ActivePanel == PanelTab.Elements:
                 model.ScrollTreeBy(model.TreeViewportHeight);
                 return true;
             default:
@@ -685,8 +708,12 @@ public sealed class DevToolsDockHost : Component, IDisposable
         {
             _app.FrameCompleted -= OnAppFrame;
             _app.Closed -= OnAppClosed;
-            if (_options.ToggleOnShortcut && _app.DevTools is { } devTools)
-                devTools.TogglePanelRequested -= OnTogglePanelRequested;
+            if (_app.DevTools is { } devTools)
+            {
+                devTools.InspectModeChanged -= OnInspectModeChanged;
+                if (_options.ToggleOnShortcut)
+                    devTools.TogglePanelRequested -= OnTogglePanelRequested;
+            }
         }
         Client.Dispose();
         if (_ownsTransport)

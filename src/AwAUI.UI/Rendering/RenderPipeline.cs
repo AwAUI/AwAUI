@@ -162,6 +162,13 @@ public sealed partial class RenderPipeline : FramePipeline
     /// <summary>CSS 级联引擎（只读访问；增删样式表请用 <see cref="AddStyleSheet(StyleSheet, CascadeOrigin)"/>，以便重算样式）。</summary>
     public StyleEngine StyleEngine => _engine;
 
+    /// <summary>DevTools 挂载或关闭 Layout/Overlay 域时按需开关 flex / grid 轨道记录。</summary>
+    internal void SetRecordUsedTracks(bool enabled, UIRoot root)
+    {
+        if (enabled) EnableUsedTracks(root);
+        else _layoutEngine.RecordUsedTracks = false;
+    }
+
     /// <summary>DevTools 挂载时开启 flex / grid 轨道记录，并对已存在树补标一次布局以产出轨道信息。</summary>
     internal void EnableUsedTracks(UIRoot root)
     {

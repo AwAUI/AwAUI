@@ -42,7 +42,7 @@ internal sealed class SearchResult
 /// <summary>事件日志的一条（延迟格式化 JSON 参数，避免未打开日志面板时的每事件序列化开销 / #291）。</summary>
 internal sealed class LogEntry
 {
-    readonly JsonObject? _rawParams;
+    JsonObject? _rawParams;
     string? _detail;
 
     public LogEntry(long seq, string method, string detail)
@@ -71,6 +71,8 @@ internal sealed class LogEntry
                 string detail = _rawParams?.ToJsonString() ?? string.Empty;
                 if (detail.Length > 160) detail = detail.Substring(0, 157) + "…";
                 _detail = detail;
+                // 格式化后立即释放原始 JsonObject AST，避免在日志环里长期滞留大子树
+                _rawParams = null;
             }
             return _detail;
         }
@@ -157,7 +159,7 @@ internal sealed partial class InspectorModel : IDisposable
     int _perfBurstFrames;
     bool _perfUiDirty;
     System.Threading.Timer? _perfUiTimer;
-    bool _disposed;
+    volatile bool _disposed;
 
     /// <summary>高刷场景下性能面板 UI 刷新最小间隔（ms，约 15Hz，避免 144Hz 下每帧全量重建面板拖慢主窗口 / #291）。</summary>
     internal long PerfUiThrottleIntervalMs { get; set; } = 66;
@@ -178,8 +180,11 @@ internal sealed partial class InspectorModel : IDisposable
 
     public readonly TreeMirror Tree = new();
 
-    /// <summary>树视图（行、选中、滚动）的版本。</summary>
+    /// <summary>树视图（行、选中）的版本。</summary>
     public readonly State<int> TreeRevision = new(0);
+
+    /// <summary>树视图滚动位置的版本（与 TreeRevision 分离，避免滚动左侧树时重建 ComponentsView 与 StatusBar）。</summary>
+    public readonly State<int> TreeScrollRevision = new(0);
 
     /// <summary>右侧样式 / 计算值 / 盒模型的版本。</summary>
     public readonly State<int> StylesRevision = new(0);
@@ -463,12 +468,29 @@ internal sealed partial class InspectorModel : IDisposable
         });
     }
 
-    /// <summary>切换到另一个调试目标（多窗口场景），重新加载元素树与样式。</summary>
+    /// <summary>切换到另一个调试目标（多窗口场景），先关闭旧目标域再重新加载元素树与样式。</summary>
     public void SwitchTarget(string targetId)
     {
         if (string.IsNullOrEmpty(targetId) || targetId == TargetId || !Connected) return;
+        string? prevTarget = TargetId;
         if (Picking) SetPicking(false);
         Call("Overlay.hideHighlight", null, null);
+        // 清理旧目标上已启用的域，防止旧窗口继续背负样式/性能/资源/网络监听开销
+        if (prevTarget is not null)
+        {
+            _client.Call("Overlay.disable", null, prevTarget, null);
+            if (_cssEnabled) _client.Call("Css.disable", null, prevTarget, null);
+            _client.Call("Tree.disable", null, prevTarget, null);
+            if (_componentsEnabled) _client.Call("Components.disable", null, prevTarget, null);
+            if (_perfEnabled || _perfEnabling)
+            {
+                if (PerfRealtime) _client.Call("Perf.getRealtime", new JsonObject { ["enabled"] = false }, prevTarget, null);
+                _client.Call("Perf.disable", null, prevTarget, null);
+            }
+            if (_resourcesEnabled || _resourcesEnabling)
+                _client.Call("Resources.disable", null, prevTarget, null);
+            DisposeNetworkAndConsole();
+        }
         TargetId = targetId;
         Selected = null;
         HoveredId = 0;
@@ -482,6 +504,30 @@ internal sealed partial class InspectorModel : IDisposable
         ClearStyles();
         Loaded = false;
         _cssEnabled = false;
+        _componentsEnabled = false;
+        _perfEnabled = false;
+        _perfEnabling = false;
+        PerfRealtime = false;
+        PerfRecording = false;
+        _perfHistory.Clear();
+        _perfReadyActions.Clear();
+        PerfLastFrame = null;
+        PinnedFrame = null;
+        ReviewingRecording = false;
+        RecordedFrames = Array.Empty<PerfFrameEntry>();
+        LastRecording = null;
+        _resourcesEnabled = false;
+        _resourcesEnabling = false;
+        _resourcesReadyActions.Clear();
+        Memory = null;
+        MemorySnapshots.Clear();
+        MemoryTrendSuspects.Clear();
+        MemoryDiff = null;
+        ResetNetworkAndConsoleForTargetSwitch();
+        SearchQuery = "";
+        SearchResults = null;
+        SearchError = null;
+        Searching = false;
         Call("Tree.enable", null, null);
         Call("Overlay.enable", null, null);
         SyncCssDomain();
@@ -489,6 +535,10 @@ internal sealed partial class InspectorModel : IDisposable
             Call("Components.enable", null, ce => { if (!ce.IsError) _componentsEnabled = true; });
         LoadStyleSheets();
         LoadDocument();
+        if (ActivePanel == PanelTab.Performance) ActivatePerformancePanel();
+        else if (ActivePanel == PanelTab.Memory) ActivateMemoryPanel();
+        else if (ActivePanel == PanelTab.Network) ActivateNetworkPanel();
+        else if (ActivePanel == PanelTab.Console) ActivateConsolePanel();
         SelectionChanged?.Invoke(null);
         ChromeRevision.Value++;
     }
@@ -953,6 +1003,7 @@ internal sealed partial class InspectorModel : IDisposable
         _perfReadyActions.Clear();
         _resourcesReadyActions.Clear();
         _cssEnabled = false;
+        _componentsEnabled = false;
         LinkEvents = false;
         ResetNetworkAndConsoleOnDisconnect();
         // 协议层在断开时已经撤销强制伪状态，面板只需复位开关
@@ -1801,7 +1852,7 @@ internal sealed partial class InspectorModel : IDisposable
             Call("Perf.clearHistory", null, null);
     }
 
-    static long NowMonotonicMs() => System.Diagnostics.Stopwatch.GetTimestamp() * 1000L / System.Diagnostics.Stopwatch.Frequency;
+    static long NowMonotonicMs() => Environment.TickCount64;
 
     void OnPerfFrame(JsonObject parameters)
     {
@@ -1818,19 +1869,21 @@ internal sealed partial class InspectorModel : IDisposable
         long nowMs = NowMonotonicMs();
         long throttleMs = PerfUiThrottleIntervalMs;
         bool inWarmup = _perfBurstFrames < PerfThrottleWarmupFrames;
-        if (throttleMs <= 0 || _lastPerfUiTimestampMs == 0 || inWarmup || (nowMs - _lastPerfUiTimestampMs) >= throttleMs)
+        long elapsed = nowMs - _lastPerfUiTimestampMs;
+        if (throttleMs <= 0 || _lastPerfUiTimestampMs == 0 || inWarmup || elapsed >= throttleMs)
         {
-            if (nowMs - _lastPerfUiTimestampMs < throttleMs) _perfBurstFrames++;
+            if (elapsed < throttleMs) _perfBurstFrames++;
             else _perfBurstFrames = 1;
             _lastPerfUiTimestampMs = nowMs;
             _perfUiDirty = false;
             RecomputePerfWindow();
             BumpPerf();
         }
-        else
+        else if (!_perfUiDirty)
         {
+            // 仅在首次标记脏时排程定时器，避免 144Hz 下每帧 Timer.Change 争抢 TimerQueue 锁与推迟尾部刷新
             _perfUiDirty = true;
-            SchedulePerfUiFlush(throttleMs);
+            SchedulePerfUiFlush(Math.Max(1, throttleMs - elapsed));
         }
     }
 
@@ -2266,7 +2319,7 @@ internal sealed partial class InspectorModel : IDisposable
         float t = Math.Max(0, Math.Min(MaxTreeScroll, float.IsNaN(top) ? 0 : top));
         if (Math.Abs(t - TreeScrollTop) < 0.01f) return;
         TreeScrollTop = t;
-        BumpTree();
+        TreeScrollRevision.Value++;
     }
 
     bool _clampPending;
@@ -2295,6 +2348,7 @@ internal sealed partial class InspectorModel : IDisposable
 
     public void SetSideMetrics(float viewport, float content)
     {
+        bool viewportChanged = Math.Abs(viewport - _sideViewport) > 0.5f;
         _sideViewport = viewport;
         _sideContent = content;
         float max = Math.Max(0, content - viewport);
@@ -2302,6 +2356,11 @@ internal sealed partial class InspectorModel : IDisposable
         {
             SideScrollTop = max;
             BumpActiveSide();
+        }
+        else if (viewportChanged && ActivePanel == PanelTab.Network)
+        {
+            // 虚拟化 Network 表依赖视口高度计算可见行数：窗口拉高后立即补绘新露出的行
+            BumpNetwork();
         }
     }
 
@@ -2531,17 +2590,20 @@ internal sealed partial class InspectorModel : IDisposable
             _client.Call("Overlay.disable", null, TargetId, null);
             if (_cssEnabled) _client.Call("Css.disable", null, TargetId, null);
             _client.Call("Tree.disable", null, TargetId, null);
-            if (_perfEnabled)
+            if (_componentsEnabled) _client.Call("Components.disable", null, TargetId, null);
+            if (_perfEnabled || _perfEnabling)
             {
                 if (PerfRealtime) _client.Call("Perf.getRealtime", new JsonObject { ["enabled"] = false }, TargetId, null);
                 _client.Call("Perf.disable", null, TargetId, null);
             }
-            if (_resourcesEnabled)
+            if (_resourcesEnabled || _resourcesEnabling)
                 _client.Call("Resources.disable", null, TargetId, null);
             DisposeNetworkAndConsole();
+            _client.Call("App.disable", null, TargetId, null);
         }
         _disposed = true;
         _cssEnabled = false;
+        _componentsEnabled = false;
         _perfUiTimer?.Dispose();
         _perfUiTimer = null;
         _client.EventReceived -= OnEvent;

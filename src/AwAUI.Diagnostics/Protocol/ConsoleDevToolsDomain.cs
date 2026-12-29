@@ -104,14 +104,23 @@ public sealed class ConsoleDevToolsDomain : DevToolsDomain
 
     // ---- 日志 ----
 
+    const int MaxOutboxSize = 4096;
+
     /// <summary>记录一条日志。任意线程可调用。</summary>
     public void Log(LogLevel level, string message, Exception? exception = null, string? sourceFile = null, int sourceLine = 0, long componentId = 0)
     {
+        if (_ring.Length == 0)
+        {
+            lock (_gate)
+            {
+                if (_watermarks.Count == 0) return;
+            }
+        }
         var entry = new JsonObject
         {
             ["level"] = LevelName(level),
             ["message"] = message ?? string.Empty,
-            ["timestamp"] = (DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds,
+            ["timestamp"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
         };
         if (sourceFile != null)
             entry["source"] = new JsonObject { ["file"] = sourceFile, ["line"] = sourceLine, ["column"] = 0 };

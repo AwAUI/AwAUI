@@ -13,8 +13,12 @@ internal static class WebSocketHandshake
     /// <summary>Sec-WebSocket-Accept = Base64(SHA-1(key + GUID))。</summary>
     public static string ComputeAccept(string key)
     {
-        using var sha1 = SHA1.Create();
-        byte[] hash = sha1.ComputeHash(Encoding.ASCII.GetBytes(key + Guid));
+        int totalLen = key.Length + Guid.Length;
+        Span<byte> input = totalLen <= 128 ? stackalloc byte[totalLen] : new byte[totalLen];
+        Encoding.ASCII.GetBytes(key, input);
+        Encoding.ASCII.GetBytes(Guid, input.Slice(key.Length));
+        Span<byte> hash = stackalloc byte[20];
+        SHA1.HashData(input, hash);
         return Convert.ToBase64String(hash);
     }
 
@@ -61,7 +65,7 @@ internal static class WebSocketHandshake
     {
         if (req is null) return new RejectedResult(400, "Malformed HTTP request");
         if (req.Method != "GET") return new RejectedResult(405, "Method Not Allowed");
-        if (!req.Version.StartsWith("HTTP/1.", StringComparison.Ordinal) || req.Version == "HTTP/1.0")
+        if (!IsValidHttp11OrLater(req.Version))
             return new RejectedResult(400, "HTTP/1.1 or later is required");
         if (options.Path != null)
         {
@@ -79,6 +83,20 @@ internal static class WebSocketHandshake
         var validator = options.OriginValidator ?? WebSocketServerOptions.IsLocalOrigin;
         if (!validator(req.Header("Origin"))) return new RejectedResult(403, "Origin not allowed");
         return new AcceptedResult(key);
+    }
+
+    static bool IsValidHttp11OrLater(string version)
+    {
+        if (!version.StartsWith("HTTP/1.", StringComparison.Ordinal) || version.Length < 8) return false;
+        int minor = 0;
+        for (int i = 7; i < version.Length; i++)
+        {
+            char c = version[i];
+            if (c is < '0' or > '9') return false;
+            minor = minor * 10 + (c - '0');
+            if (minor > 99) break;
+        }
+        return minor >= 1;
     }
 
     static bool IsValidKey(string key)

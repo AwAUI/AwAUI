@@ -38,9 +38,10 @@ internal static class Utf8Util
         return need + 1;
     }
 
-    /// <summary>返回第一个无效字节的位置；全部合法时返回 -1。</summary>
+    /// <summary>返回第一个无效字节的位置；全部合法时返回 -1（合法输入走 .NET SIMD 快速路径）。</summary>
     public static int IndexOfInvalid(ReadOnlySpan<byte> s)
     {
+        if (System.Text.Unicode.Utf8.IsValid(s)) return -1;
         int i = 0;
         while (i < s.Length)
         {

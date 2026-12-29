@@ -4,7 +4,9 @@ using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
+using System.Text.Unicode;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Diagnostics.Json;
@@ -28,6 +30,7 @@ internal sealed class WebSocketConnection
     readonly WebSocketServerOptions _options;
     readonly byte[] _rbuf = new byte[16 * 1024];
     int _rpos, _rlen;
+    byte[]? _sendScratch;
 
     readonly object _sendGate = new();
     readonly Queue<SendItem> _queue = new();
@@ -37,7 +40,9 @@ internal sealed class WebSocketConnection
     bool _pumping;
     bool _closeSent;
     bool _aborted;
+    int _remoteCloseCode;       // 0 表示未收到
     long _lastActivity = Stopwatch.GetTimestamp();
+    readonly CancellationTokenSource _cts = new();
     readonly TaskCompletionSource<bool> _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public WebSocketConnection(TcpClient client, WebSocketServerOptions options)
@@ -59,7 +64,15 @@ internal sealed class WebSocketConnection
     internal long QueuedBytes { get { lock (_sendGate) return _queuedBytes; } }
 
     /// <summary>对端发来的关闭码（未收到为 null）。</summary>
-    public int? RemoteCloseCode { get; private set; }
+    public int? RemoteCloseCode
+    {
+        get
+        {
+            int code = Volatile.Read(ref _remoteCloseCode);
+            return code == 0 ? null : code;
+        }
+        private set => Volatile.Write(ref _remoteCloseCode, value ?? 0);
+    }
 
     // ---- 握手 ----
 
@@ -179,17 +192,17 @@ internal sealed class WebSocketConnection
             if (opcode != OpContinuation && messageOpcode != 0) { await FailAsync(1002, "Expected a continuation frame").ConfigureAwait(false); return; }
             if ((ulong)messageLength + len > (ulong)_options.MaxMessageSize) { await FailAsync(1009, "Message too big").ConfigureAwait(false); return; }
 
-            int total = messageLength + (int)len;
+            int frameLen = (int)len;
+            int total = messageLength + frameLen;
             if (opcode != OpContinuation)
             {
                 messageOpcode = opcode;
-                message = new byte[fin ? total : Math.Max(total, 256)];
+                // 限制初始预分配，避免未收到负载字节前被伪造的大帧头触发 LOH 分配
+                int initialCap = fin ? Math.Min(total, 64 * 1024) : Math.Min(Math.Max(total, 256), 64 * 1024);
+                message = new byte[initialCap];
             }
-            else if (message!.Length < total)
-            {
-                Array.Resize(ref message, (int)Math.Min(_options.MaxMessageSize, Math.Max(total, (long)message.Length * 2)));
-            }
-            if (!await ReadPayloadAsync(message, messageLength, (int)len, mask).ConfigureAwait(false)) return;
+            message = await ReadPayloadGrowingAsync(message!, messageLength, frameLen, mask).ConfigureAwait(false);
+            if (message is null) return;
             messageLength = total;
 
             if (!fin) continue;
@@ -198,7 +211,7 @@ internal sealed class WebSocketConnection
             message = null; messageLength = 0; messageOpcode = 0;
             if (op == OpText)
             {
-                if (Utf8Util.IndexOfInvalid(complete) >= 0) { await FailAsync(1007, "Invalid UTF-8 in text message").ConfigureAwait(false); return; }
+                if (!Utf8.IsValid(complete)) { await FailAsync(1007, "Invalid UTF-8 in text message").ConfigureAwait(false); return; }
                 Deliver(TextReceived, complete);
             }
             else Deliver(BinaryReceived, complete);
@@ -238,6 +251,38 @@ internal sealed class WebSocketConnection
         return true;
     }
 
+    /// <summary>按实际到达的数据渐进扩容并去掩码（避免收到 14 字节帧头即分配 16 MiB）。</summary>
+    async Task<byte[]?> ReadPayloadGrowingAsync(byte[] dst, int offset, int count, byte[] mask)
+    {
+        int done = 0;
+        int buffered = Math.Min(count, _rlen - _rpos);
+        if (buffered > 0)
+        {
+            EnsureCapacity(ref dst, offset + buffered, offset + count);
+            Buffer.BlockCopy(_rbuf, _rpos, dst, offset, buffered);
+            _rpos += buffered;
+            done = buffered;
+        }
+        while (done < count)
+        {
+            int target = Math.Min(count - done, Math.Max(64 * 1024, dst.Length - (offset + done)));
+            EnsureCapacity(ref dst, offset + done + target, offset + count);
+            int n = await _stream.ReadAsync(dst.AsMemory(offset + done, Math.Min(count - done, dst.Length - (offset + done))), _cts.Token).ConfigureAwait(false);
+            if (n <= 0) return null;
+            done += n;
+            Volatile.Write(ref _lastActivity, Stopwatch.GetTimestamp());
+        }
+        Unmask(dst.AsSpan(offset, count), mask);
+        return dst;
+    }
+
+    void EnsureCapacity(ref byte[] dst, int needed, int maxNeeded)
+    {
+        if (dst.Length >= needed) return;
+        long next = Math.Max(needed, Math.Min((long)maxNeeded, Math.Max(256L, (long)dst.Length * 2)));
+        Array.Resize(ref dst, (int)Math.Min(_options.MaxMessageSize, next));
+    }
+
     /// <summary>读取 <paramref name="count"/> 字节负载到 dst 并去掩码（掩码索引从帧负载起点算起）。</summary>
     async Task<bool> ReadPayloadAsync(byte[] dst, int offset, int count, byte[] mask)
     {
@@ -251,13 +296,51 @@ internal sealed class WebSocketConnection
         }
         while (done < count)
         {
-            int n = await _stream.ReadAsync(dst, offset + done, count - done).ConfigureAwait(false);
+            int n = await _stream.ReadAsync(dst.AsMemory(offset + done, count - done), _cts.Token).ConfigureAwait(false);
             if (n <= 0) return false;
             done += n;
             Volatile.Write(ref _lastActivity, Stopwatch.GetTimestamp());
         }
-        for (int i = 0; i < count; i++) dst[offset + i] ^= mask[i & 3];
+        Unmask(dst.AsSpan(offset, count), mask);
         return true;
+    }
+
+    static void Unmask(Span<byte> data, byte[] mask)
+    {
+        int i = 0;
+        int len = data.Length;
+        uint mask32 = MemoryMarshal.Read<uint>(mask);
+        if (Vector256.IsHardwareAccelerated && len >= 32)
+        {
+            var vMask = Vector256.Create(mask32).AsByte();
+            ref byte r = ref MemoryMarshal.GetReference(data);
+            for (; i <= len - 32; i += 32)
+            {
+                var v = Vector256.LoadUnsafe(ref r, (nuint)i);
+                (v ^ vMask).StoreUnsafe(ref r, (nuint)i);
+            }
+        }
+        else if (Vector128.IsHardwareAccelerated && len >= 16)
+        {
+            var vMask = Vector128.Create(mask32).AsByte();
+            ref byte r = ref MemoryMarshal.GetReference(data);
+            for (; i <= len - 16; i += 16)
+            {
+                var v = Vector128.LoadUnsafe(ref r, (nuint)i);
+                (v ^ vMask).StoreUnsafe(ref r, (nuint)i);
+            }
+        }
+        if (len - i >= 8)
+        {
+            ulong mask64 = ((ulong)mask32 << 32) | mask32;
+            ref byte r = ref MemoryMarshal.GetReference(data);
+            for (; i <= len - 8; i += 8)
+            {
+                ulong v = System.Runtime.CompilerServices.Unsafe.ReadUnaligned<ulong>(ref System.Runtime.CompilerServices.Unsafe.Add(ref r, i));
+                System.Runtime.CompilerServices.Unsafe.WriteUnaligned(ref System.Runtime.CompilerServices.Unsafe.Add(ref r, i), v ^ mask64);
+            }
+        }
+        for (; i < len; i++) data[i] ^= mask[i & 3];
     }
 
     async Task HandleCloseAsync(byte[] payload)
@@ -268,7 +351,7 @@ internal sealed class WebSocketConnection
         {
             code = (payload[0] << 8) | payload[1];
             if (!IsValidCloseCode(code)) { await FailAsync(1002, "Invalid close code").ConfigureAwait(false); return; }
-            if (Utf8Util.IndexOfInvalid(new ReadOnlySpan<byte>(payload, 2, payload.Length - 2)) >= 0)
+            if (!Utf8.IsValid(new ReadOnlySpan<byte>(payload, 2, payload.Length - 2)))
             {
                 await FailAsync(1007, "Invalid UTF-8 in close reason").ConfigureAwait(false);
                 return;
@@ -296,18 +379,16 @@ internal sealed class WebSocketConnection
 
     async Task LingerAsync()
     {
-        var deadline = Task.Delay(_options.CloseTimeout);
+        using var lingerCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        lingerCts.CancelAfter(_options.CloseTimeout);
         var buffer = new byte[4096];
-        while (true)
+        try
         {
-            var read = _stream.ReadAsync(buffer, 0, buffer.Length);
-            if (await Task.WhenAny(read, deadline).ConfigureAwait(false) != read)
-            {
-                _ = read.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                return;
-            }
-            if (await read.ConfigureAwait(false) <= 0) return;
+            while (await _stream.ReadAsync(buffer.AsMemory(), lingerCts.Token).ConfigureAwait(false) > 0) { }
         }
+        catch (OperationCanceledException) { }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
     }
 
     /// <summary>构造关闭帧负载：状态码 + 原因（截断到 123 字节，且不切断多字节 UTF-8 序列）。</summary>
@@ -354,9 +435,10 @@ internal sealed class WebSocketConnection
             long pingSince = 0;     // 尚未得到回应的最早一个 Ping 的入队时间；0 表示没有
             long silentTicks = 0;   // 自 pingSince 起记入的对端沉默时间
             long last = Stopwatch.GetTimestamp();
-            while (!_finished.Task.IsCompleted)
+            while (!_finished.Task.IsCompleted && !_cts.IsCancellationRequested)
             {
-                await Task.WhenAny(Task.Delay(interval), _finished.Task).ConfigureAwait(false);
+                try { await Task.Delay(interval, _cts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
                 if (_finished.Task.IsCompleted) return;
                 long now = Stopwatch.GetTimestamp();
                 long slept = now - last;
@@ -454,7 +536,7 @@ internal sealed class WebSocketConnection
         {
             foreach (var d in dropped) d.Done.TrySetResult(false);
             // 对端不读：关闭帧多半也送不出去，超时后强制断开
-            _ = Task.Delay(_options.CloseTimeout).ContinueWith(_ => Abort(), TaskScheduler.Default);
+            ScheduleAbortAfterCloseTimeout();
         }
         if (start) _ = Task.Run(PumpAsync);
         return dropped != null ? s_false : last.Done.Task;
@@ -557,7 +639,19 @@ internal sealed class WebSocketConnection
     {
         // 已收到对端的关闭帧（我们是在回应）→ 立即关闭 TCP；否则等对端回应，超时后强制关闭
         if (RemoteCloseCode != null) { Abort(); return; }
-        _ = Task.Delay(_options.CloseTimeout).ContinueWith(_ => Abort(), TaskScheduler.Default);
+        ScheduleAbortAfterCloseTimeout();
+    }
+
+    void ScheduleAbortAfterCloseTimeout()
+    {
+        var token = _cts.Token;
+        if (token.IsCancellationRequested) return;
+        _ = Task.Delay(_options.CloseTimeout, token).ContinueWith(
+            static (_, state) => ((WebSocketConnection)state!).Abort(),
+            this,
+            CancellationToken.None,
+            TaskContinuationOptions.NotOnCanceled | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
     }
 
     async Task WriteFrameAsync(byte opcode, ReadOnlyMemory<byte> payload)
@@ -565,7 +659,11 @@ internal sealed class WebSocketConnection
         int len = payload.Length;
         int headerLen = len < 126 ? 2 : len <= 0xFFFF ? 4 : 10;
         bool single = len <= 64 * 1024;
-        byte[] frame = new byte[single ? headerLen + len : headerLen];
+        int frameLen = single ? headerLen + len : headerLen;
+        // PumpAsync 严格单线程执行：复用连接内发送缓冲，避免每帧分配 byte[]
+        byte[] frame = _sendScratch is { Length: >= 10 } buf && buf.Length >= frameLen
+            ? buf
+            : (_sendScratch = new byte[Math.Max(frameLen, 4096)]);
         frame[0] = (byte)(0x80 | opcode);
         if (len < 126) frame[1] = (byte)len;
         else if (len <= 0xFFFF)
@@ -583,24 +681,20 @@ internal sealed class WebSocketConnection
         if (single)
         {
             payload.Span.CopyTo(new Span<byte>(frame, headerLen, len));
-            await _stream.WriteAsync(frame, 0, frame.Length).ConfigureAwait(false);
+            await _stream.WriteAsync(frame.AsMemory(0, frameLen), _cts.Token).ConfigureAwait(false);
             return;
         }
-        await _stream.WriteAsync(frame, 0, frame.Length).ConfigureAwait(false);
-        if (MemoryMarshal.TryGetArray(payload, out ArraySegment<byte> seg))
-            await _stream.WriteAsync(seg.Array!, seg.Offset, seg.Count).ConfigureAwait(false);
-        else
-        {
-            var copy = payload.ToArray();
-            await _stream.WriteAsync(copy, 0, copy.Length).ConfigureAwait(false);
-        }
+        await _stream.WriteAsync(frame.AsMemory(0, headerLen), _cts.Token).ConfigureAwait(false);
+        await _stream.WriteAsync(payload, _cts.Token).ConfigureAwait(false);
     }
 
     /// <summary>服务端发起关闭：发送关闭帧，等待对端回应（或超时）后断开。</summary>
     public async Task CloseAsync(int code, string reason)
     {
         await EnqueueAsync(OpClose, ClosePayload(code, reason)).ConfigureAwait(false);
-        await Task.WhenAny(_finished.Task, Task.Delay(_options.CloseTimeout)).ConfigureAwait(false);
+        try { await _finished.Task.WaitAsync(_options.CloseTimeout, _cts.Token).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+        catch (OperationCanceledException) { }
         Abort();
     }
 
@@ -617,6 +711,8 @@ internal sealed class WebSocketConnection
             foreach (var d in dropped) _queuedBytes -= d.Cost;
             _queuedPong = _queuedPing = null;
         }
+        try { _cts.Cancel(); }
+        catch (ObjectDisposedException) { }
         foreach (var d in dropped) d.Done.TrySetResult(false);
         try { _client.Close(); }
         catch (Exception) { }

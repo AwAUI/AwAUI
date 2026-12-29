@@ -85,7 +85,7 @@ internal sealed class ConsoleView : Component
                         },
                     ],
                 },
-                CommandPrompt(),
+                new ConsoleCommandPrompt(_m),
             ],
         };
     }
@@ -149,21 +149,34 @@ internal sealed class ConsoleView : Component
         };
     }
 
-    Node CommandPrompt() => new Div
+}
+
+/// <summary>独立命令输入组件：仅订阅 <see cref="InspectorModel.ConsolePromptRevision"/>，敲字不重建日志列表。</summary>
+internal sealed class ConsoleCommandPrompt : Component
+{
+    readonly InspectorModel _m;
+
+    public ConsoleCommandPrompt(InspectorModel m) => _m = m;
+
+    protected override Node Build()
     {
-        Class = "dt-console-prompt",
-        Children =
-        [
-            new UIText { Class = "dt-console-caret", Children = ["›"] },
-            new Input
-            {
-                Id = "dt-console-input",
-                Class = "dt-console-input",
-                Value = _m.ConsoleCommandDraft,
-                Placeholder = "Run Console command (type 'help' to list)…",
-                OnInput = e => _m.SetConsoleCommandDraft(e.Value),
-                OnSubmit = e => _m.SubmitConsoleCommand(e.Value),
-            },
-        ],
-    };
+        _ = _m.ConsolePromptRevision.Value;
+        return new Div
+        {
+            Class = "dt-console-prompt",
+            Children =
+            [
+                new UIText { Class = "dt-console-caret", Children = ["›"] },
+                new Input
+                {
+                    Id = "dt-console-input",
+                    Class = "dt-console-input",
+                    Value = _m.ConsoleCommandDraft,
+                    Placeholder = "Run Console command (type 'help' to list)…",
+                    OnInput = e => _m.SetConsoleCommandDraft(e.Value),
+                    OnSubmit = e => _m.SubmitConsoleCommand(e.Value),
+                },
+            ],
+        };
+    }
 }

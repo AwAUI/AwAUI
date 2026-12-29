@@ -22,7 +22,9 @@ public abstract class DevToolsDomain
     readonly DiagnosticCategory[] _categories;
     readonly List<IDisposable> _probeTokens = new();
     readonly object _gate = new();
+    readonly object _lifecycleGate = new();
     int _enabledSessions;
+    bool _lifecycleActive;
 
     protected DevToolsDomain(string name, params DiagnosticCategory[] probeCategories)
     {
@@ -101,8 +103,7 @@ public abstract class DevToolsDomain
             if (_enabledSessions++ != 0) return;
             foreach (var c in _categories) _probeTokens.Add(DiagnosticHub.Enable(c));
         }
-        OnEnabled();
-        EnabledChanged?.Invoke(true);
+        SyncLifecycle();
     }
 
     internal void SessionDisabled(DevToolsSession session)
@@ -114,8 +115,30 @@ public abstract class DevToolsDomain
             foreach (var t in _probeTokens) t.Dispose();
             _probeTokens.Clear();
         }
-        OnDisabled();
-        EnabledChanged?.Invoke(false);
+        SyncLifecycle();
+    }
+
+    void SyncLifecycle()
+    {
+        lock (_lifecycleGate)
+        {
+            while (true)
+            {
+                bool want = IsEnabled;
+                if (want == _lifecycleActive) return;
+                _lifecycleActive = want;
+                if (want)
+                {
+                    OnEnabled();
+                    EnabledChanged?.Invoke(true);
+                }
+                else
+                {
+                    OnDisabled();
+                    EnabledChanged?.Invoke(false);
+                }
+            }
+        }
     }
 }
 
