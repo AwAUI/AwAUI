@@ -805,4 +805,43 @@ public class TextEditingTests
         inputFixture.Window.TypeText("å");
         Assert.Equal("å", inputFixture.Input().Value);
     }
+
+    [Fact]
+    public void Pointer_down_on_already_focused_editable_input_requests_ime_show_without_duplicating_initial_focus()
+    {
+        var root = new UIRoot();
+        var ime = new ShowCountingTextInputMethod();
+        root.Input.TextInputMethod = ime;
+        root.Mount(new Div
+        {
+            Children =
+            [
+                new Input { Id = "edit" },
+                new Input { Id = "ro", ReadOnly = true },
+            ],
+        });
+
+        var edit = root.RootElement.ById("edit");
+        var ro = root.RootElement.ById("ro");
+
+        // Initial click focuses the input and calls Show once (via AttachClient)
+        root.Input.Click(edit);
+        Assert.Equal(1, ime.ShowCount);
+
+        // Second click on the already-focused editable input re-invokes Show so detached IME / dismissed soft keyboard reconnects
+        root.Input.Click(edit);
+        Assert.Equal(2, ime.ShowCount);
+
+        // Clicking a read-only input never invokes Show
+        root.Input.Click(ro);
+        root.Input.Click(ro);
+        Assert.Equal(2, ime.ShowCount);
+    }
+
+    sealed class ShowCountingTextInputMethod : TextInputMethod
+    {
+        public int ShowCount { get; private set; }
+        protected override void OnClientChanged(ITextInputClient? oldClient, ITextInputClient? newClient) { }
+        public override void Show() => ShowCount++;
+    }
 }

@@ -711,11 +711,12 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         }
     }
 
-    /// <summary>更新窗口输入焦点。</summary>
+    /// <summary>更新窗口或嵌入 XComponent 的键盘输入焦点。</summary>
     public void NotifyFocusChanged(bool focused)
     {
         if (_disposed) return;
         Events?.OnFocusChanged(focused);
+        _textInput.OnHostFocusChanged(focused);
     }
 
     /// <summary>派发系统内存压力通知（对应 <c>AbilityStage.onMemoryLevel</c>）。</summary>
@@ -1683,6 +1684,37 @@ public sealed class OhosTextInput : TextInputMethod
         HideContextMenu();
         RefreshSnapshot();
         _hostBridge.HideSoftKeyboard();
+    }
+
+    /// <summary>
+    /// 宿主窗口或嵌入 <c>XComponent</c> 失去 / 重获焦点时同步系统 IME 会话：
+    /// 失焦时解绑当前代理并推进会话代数（保留托管焦点元素，不清空选区）；
+    /// 重新获焦时若当前焦点仍为可编辑客户端，立即重新请求宿主附着输入法，避免跨 ArkUI 原生控件切回后
+    /// 原生代理仍停留在 <c>IME_ERR_DETACHED</c>。
+    /// </summary>
+    internal void OnHostFocusChanged(bool focused)
+    {
+        if (!_dispatcher.CheckAccess())
+        {
+            _dispatcher.Post(() => OnHostFocusChanged(focused));
+            return;
+        }
+
+        if (!focused)
+        {
+            Interlocked.Increment(ref _sessionId);
+            HideContextMenu();
+            RefreshSnapshot();
+            if (Client is not null)
+                _hostBridge.HideSoftKeyboard();
+            return;
+        }
+
+        var client = Client;
+        if (client is null) return;
+        var options = client.Options;
+        if (options.IsReadOnly || options.InputMode == TextInputMode.None) return;
+        Show();
     }
 
     /// <summary>提交输入法文本（对应 <c>inputMethod.on('insertText')</c>）。</summary>

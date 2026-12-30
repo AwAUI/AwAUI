@@ -245,6 +245,14 @@ struct Index {
         .height('100%')
         .focusable(true)
         .defaultFocus(true)
+        .focusOnTouch(true)
+        .onFocus(() => {
+          this.syncSurfaceScreenOrigin();
+          awaui.notifyFocusChanged(true);
+        })
+        .onBlur(() => {
+          awaui.notifyFocusChanged(false);
+        })
         .onAreaChange(() => {
           this.syncSurfaceScreenOrigin();
         })

@@ -106,6 +106,8 @@ export const notifyConfigChanged: (prefersDark: boolean, fontScale: number, pref
 export const notifyDeviceType: (deviceType: number) => void;
 export const notifyWindowState: (state: number) => void;
 export const notifyWindowActivated: (activated: boolean) => void;
+/** 通知渲染区（XComponent）获得或失去键盘焦点（同窗混合 ArkUI 控件时在 XComponent.onFocus / onBlur 调用以同步 IME 会话）。 */
+export const notifyFocusChanged: (focused: boolean) => void;
 export const notifyCloseRequested: () => boolean;
 export const notifyActivationUri: (uri: string) => void;
 export const notifyTitleButtonRect: (leftPx: number, topPx: number, widthPx: number, heightPx: number) => void;

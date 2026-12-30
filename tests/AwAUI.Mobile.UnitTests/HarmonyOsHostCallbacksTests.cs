@@ -120,6 +120,14 @@ public unsafe class HarmonyOsHostCallbacksTests
         // share 依赖 HMS @hms.collaboration.systemShare：在 d.ts 声明为可选，且 NAPI 按是否注册 share 决定 g_callbacks.Share
         Assert.Contains("  share?: (title: string, text: string, uri: string, filePath: string) => void;", handlersInterface);
         Assert.Contains("g_callbacks.Share = HasJsHandler(env, args[0], \"share\") ? HostShare : nullptr;", cpp);
+
+        // #322：焦点变化桥接（XComponent.onFocus / onBlur -> notifyFocusChanged）与 NDK IME 断连恢复（IME_ERR_DETACHED）
+        string indexEts = File.ReadAllText(Path.Combine(HostShell, "ets", "Index.ets")).ReplaceLineEndings("\n");
+        Assert.Contains("notifyFocusChanged", napi);
+        Assert.Contains("awaui.notifyFocusChanged(true);", indexEts);
+        Assert.Contains("awaui.notifyFocusChanged(false);", indexEts);
+        Assert.Contains("IME_ERR_DETACHED", cpp);
+        Assert.Contains("DiscardDetachedNativeIme();", cpp);
     }
 
     [Fact]

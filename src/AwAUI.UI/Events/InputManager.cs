@@ -338,6 +338,7 @@ public sealed partial class InputManager
                     if (proceed)
                     {
                         var focusable = FindFocusable(target);
+                        bool alreadyFocused = focusable is not null && ReferenceEquals(_root.FocusManager.FocusedElement, focusable);
                         if (focusable is not null)
                         {
                             _focusingFromPointer = true;
@@ -354,7 +355,7 @@ public sealed partial class InputManager
                         if (focusable is InputElement input && ReferenceEquals(_root.FocusManager.FocusedElement, input))
                         {
                             _root.Selection.Clear();
-                            TextPointerDown(input, raw);
+                            TextPointerDown(input, raw, alreadyFocused);
                         }
                         else if (target.IsFocusable || draggableSource is not null)
                         {

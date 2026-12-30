@@ -56,7 +56,7 @@ C# 侧：宿主把回调表 `OhosHostCallbacks*`（`Interop/OhosHostCallbacks.cs
   - `@ohos.display` 多物理显示器同步（`display.getAllDisplays()` + `display.on('add' | 'remove' | 'change')` → `awaui.notifyDisplaysChanged`）
   - `NativeViewHost` 槽位生命周期与布局批处理（`attachNativeView` / `commitNativeViewLayouts` / `focusNativeView` / `blurNativeView` / `detachNativeView` → `AppStorage.setOrCreate('nativeViewSlots', ...)`）
   - 设备形态、系统配置、Deep Link、多窗事件、指针样式、IME 回退、浮动文本编辑菜单、`DocumentViewPicker`、`systemShare` 与 UDMF 跨应用拖放
-- `ets/Index.ets`：全屏 `XComponent` 托管页面，响应透明背景与毛玻璃材质、UDMF 拖放提取、`@StorageProp('nativeViewSlots')` 原生子视图定位裁剪覆盖容器以及 `@StorageProp('textEditMenu')` 浮动编辑菜单。
+- `ets/Index.ets`：全屏 `XComponent` 托管页面，响应透明背景与毛玻璃材质、UDMF 拖放提取、`@StorageProp('nativeViewSlots')` 原生子视图定位裁剪覆盖容器以及 `@StorageProp('textEditMenu')` 浮动编辑菜单；同时在 `XComponent` 上绑定 `.focusOnTouch(true)`、`.onFocus(() => { this.syncSurfaceScreenOrigin(); awaui.notifyFocusChanged(true); })` 与 `.onBlur(() => awaui.notifyFocusChanged(false))`。在同窗混合 ArkUI 控件（例如原生 `TextInput` 与 AwAUI `XComponent` 并排）时，宿主页面必须保留这些回调，以便画布失焦时解绑 IME、切回时重新附着输入法（避免 `OH_InputMethodProxy` 处于 `IME_ERR_DETACHED`）。
 
 ## 菜单栏、托盘与系统通知
 

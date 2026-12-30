@@ -14,6 +14,9 @@ public class HarmonyOsRenderingAndImeTests
     {
         public int VSyncRequestCount { get; private set; }
         public int WakeupCount => Volatile.Read(ref _wakeupCount);
+        public int ShowKeyboardCount { get; private set; }
+        public int HideKeyboardCount { get; private set; }
+        public OhosSoftKeyboardConfig? LastKeyboardConfig { get; private set; }
         public string? ClipboardText { get; set; }
         public TaskCompletionSource<string?>? PendingClipboardRead { get; set; }
         public TaskCompletionSource<bool>? PendingClipboardWrite { get; set; }
@@ -21,6 +24,12 @@ public class HarmonyOsRenderingAndImeTests
 
         public override void RequestWakeup() => Interlocked.Increment(ref _wakeupCount);
         public override void RequestVSync() => VSyncRequestCount++;
+        public override void ShowSoftKeyboard(OhosSoftKeyboardConfig config)
+        {
+            ShowKeyboardCount++;
+            LastKeyboardConfig = config;
+        }
+        public override void HideSoftKeyboard() => HideKeyboardCount++;
         public override Task<string?> GetClipboardTextAsync() =>
             PendingClipboardRead?.Task ?? Task.FromResult(ClipboardText);
         public override Task<bool> SetClipboardTextAsync(string text)
@@ -992,5 +1001,79 @@ public class HarmonyOsRenderingAndImeTests
         Assert.Equal(expectedY, screenRect.Y, precision: 3);
         Assert.Equal(expectedW, screenRect.Width, precision: 3);
         Assert.Equal(expectedH, screenRect.Height, precision: 3);
+    }
+
+    // ---------- 8. Issue #322: Surface focus return & same-input pointer-down IME reconnect ----------
+
+    [Fact]
+    public unsafe void Issue322_surface_focus_loss_and_return_detaches_and_reattaches_ime_for_same_input()
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+        var root = new UIRoot(platform.Dispatcher);
+        root.Input.TextInputMethod = window.TextInput;
+
+        root.Mount(new Div
+        {
+            Children =
+            [
+                new Input { Id = "A" },
+                new Input { Id = "B" },
+                new Input { Id = "RO", ReadOnly = true },
+            ],
+        });
+
+        var container = root.RootElement.Children[0];
+        var inputA = Assert.IsType<InputElement>(container.Children[0]);
+        var inputRO = Assert.IsType<InputElement>(container.Children[2]);
+        Assert.True(root.FocusManager.Focus(inputA));
+        int showsAfterInitialFocus = bridge.ShowKeyboardCount;
+        Assert.True(showsAfterInitialFocus >= 1);
+        Assert.Equal(0, bridge.HideKeyboardCount);
+
+        OhosNativeHost.Attach(platform);
+        try
+        {
+            delegate* unmanaged[Cdecl]<byte, void> fnFocusChanged = &OhosNativeHost.FocusChanged;
+
+            // Worker thread queues an edit just before surface loses focus to a sibling ArkUI TextInput
+            Assert.True(RunOnWorkerThread(() => window.OhosTextInput.CommitText("stale")));
+
+            // XComponent.onBlur -> awaui_ohos_focus_changed(0): keeps managed focus on A, detaches IME, drops stale worker commit
+            fnFocusChanged(0);
+            Assert.True(inputA.IsFocused);
+            Assert.Same(inputA, root.FocusManager.FocusedElement);
+            Assert.Equal(1, bridge.HideKeyboardCount);
+            platform.DrainDispatcher();
+            Assert.Equal(string.Empty, inputA.Value);
+
+            // XComponent.onFocus -> awaui_ohos_focus_changed(1): re-attaches IME even though managed focus stayed on A
+            fnFocusChanged(1);
+            Assert.Equal(showsAfterInitialFocus + 1, bridge.ShowKeyboardCount);
+
+            // Fresh IME preview & commit after focus return succeeds on UI drain
+            Assert.True(RunOnWorkerThread(() => window.OhosTextInput.SetComposingText("ce", 1)));
+            Assert.True(RunOnWorkerThread(() => window.OhosTextInput.CommitText("测", 1)));
+            platform.DrainDispatcher();
+            Assert.Equal("测", inputA.Value);
+
+            // Clicking directly back on already-focused inputA also calls ShowSoftKeyboard so native AttachNativeIme
+            // can detect IME_ERR_DETACHED and re-attach even if a custom host did not wire onFocus/onBlur.
+            root.Input.Click(inputA, new Point(10, 10));
+            Assert.Equal(showsAfterInitialFocus + 2, bridge.ShowKeyboardCount);
+
+            // ReadOnly input must NOT call ShowSoftKeyboard on focus return or re-click
+            Assert.True(root.FocusManager.Focus(inputRO));
+            int showCountBeforeRO = bridge.ShowKeyboardCount;
+            fnFocusChanged(0);
+            fnFocusChanged(1);
+            root.Input.Click(inputRO, new Point(10, 10));
+            Assert.Equal(showCountBeforeRO, bridge.ShowKeyboardCount);
+        }
+        finally
+        {
+            OhosNativeHost.Detach(platform);
+        }
     }
 }

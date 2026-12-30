@@ -751,9 +751,13 @@ public sealed partial class InputManager
 
     // ------------------------------------------------------------ 指针
 
-    void TextPointerDown(InputElement input, in RawPointerEvent raw)
+    void TextPointerDown(InputElement input, in RawPointerEvent raw, bool alreadyFocused)
     {
         if (raw.Device == PointerType.Mouse && raw.ChangedButton != PointerButtons.Left) return;
+        // 再次点击已持焦的可编辑输入框（例如软键盘被收起或跨原生控件切回同一输入框）：
+        // FocusManager.Focus 对同一元素会提前返回，这里通知输入法桥重新确保会话已附着/显示。
+        if (alreadyFocused && !input.ReadOnly && !input.IsDisabled && ReferenceEquals(_activeClient?.Element, input))
+            _textInput?.Show();
         if (input.IsComposing) FinishComposition(input, commit: true, notifyPlatform: true);
         if (!input.IsAttached) return;
         input.History.BreakCoalescing(); // 点击定位后新的编辑单独成组
