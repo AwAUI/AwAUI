@@ -410,7 +410,7 @@ public sealed class AwAuiLanguageService
             // Also offer C# locals/members/methods in scope for `@count` / `@HandleClick`!
             if (doc.Project is not null)
             {
-                foreach (var cs in RoslynIntelliSense.GetCSharpCompletions(doc, offset))
+                foreach (var cs in RoslynIntelliSense.GetCSharpCompletions(doc, offset, allowBuildScopeFallback: true))
                     list.Add(cs);
             }
             return list;

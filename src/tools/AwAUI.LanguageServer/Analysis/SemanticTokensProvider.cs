@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using AwAUI.CodeGen;
 using AwAUI.LanguageServer.Workspace;
 using AwAUI.Markup.Compiler;
 using AwAUI.Markup.Compiler.CodeGen;
@@ -251,6 +253,9 @@ internal static class SemanticTokensProvider
                 };
                 if (valType is INamedTypeSymbol valNamed && valNamed.Name is "State" or "Computed")
                     mods |= 8; // modification -> reactive highlight
+                else if (sym is IPropertySymbol && (IComponentSymbolContract.HasReactiveAttribute(sym)
+                    || sym.Locations.Any(l => l.IsInSource && ReactiveMemberProjection.IsGeneratedReactiveTree(l.SourceTree))))
+                    mods |= 8; // modification -> [State]/[Motion]/[Computed] reactive highlight
 
                 AddSpan(source, new TextSpan(awauiStart, awauiLen), tokType.Value, mods, tokens);
             }

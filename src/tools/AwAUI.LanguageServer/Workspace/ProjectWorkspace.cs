@@ -98,6 +98,7 @@ public sealed class ProjectContext
     readonly Dictionary<string, string> _importsByDir = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string> _cssBuffers = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, SyntaxTree> _csTrees = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, (SyntaxTree Tree, string SourceText)> _reactiveTrees = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, (SyntaxTree Tree, string FullTypeKey, string SkeletonText)> _awauiSkeletons = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, string> _componentSourceFiles = new(StringComparer.Ordinal);
     static readonly CSharpParseOptions ParseOptions = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
@@ -258,6 +259,7 @@ public sealed class ProjectContext
                         return false;
                     _importsByDir[dir] = text;
                     _awauiSkeletons.Clear();
+                    _reactiveTrees.Clear();
                     _baseCompilation = null;
                     _discoverableComponents = null;
                     return true;
@@ -284,6 +286,8 @@ public sealed class ProjectContext
                         : _baseCompilation.AddSyntaxTrees(newTree);
                 }
                 _csTrees[full] = newTree;
+                if (_baseCompilation is not null)
+                    SyncReactiveTreesLocked();
                 _discoverableComponents = null;
                 return true;
             }
@@ -317,6 +321,7 @@ public sealed class ProjectContext
                     if (_importsByDir.Remove(dir))
                     {
                         _awauiSkeletons.Clear();
+                        _reactiveTrees.Clear();
                         _baseCompilation = null;
                         _discoverableComponents = null;
                         return true;
@@ -330,7 +335,10 @@ public sealed class ProjectContext
                     {
                         _componentSourceFiles.Remove(oldSkel.FullTypeKey);
                         if (_baseCompilation is not null)
+                        {
                             _baseCompilation = _baseCompilation.RemoveSyntaxTrees(oldSkel.Tree);
+                            SyncReactiveTreesLocked();
+                        }
                         _discoverableComponents = null;
                         removed = true;
                     }
@@ -343,7 +351,10 @@ public sealed class ProjectContext
                 if (_csTrees.Remove(full, out SyntaxTree? oldTree))
                 {
                     if (_baseCompilation is not null)
+                    {
                         _baseCompilation = _baseCompilation.RemoveSyntaxTrees(oldTree);
+                        SyncReactiveTreesLocked();
+                    }
                     _discoverableComponents = null;
                     removed = true;
                 }
@@ -400,6 +411,7 @@ public sealed class ProjectContext
 
         _awauiSkeletons[fullPath] = (newTree, fullTypeKey, skeleton);
         _componentSourceFiles[fullTypeKey] = fullPath;
+        SyncReactiveTreesLocked();
         _discoverableComponents = null;
     }
 
@@ -736,7 +748,57 @@ public sealed class ProjectContext
             allowUnsafe: true);
 
         _baseCompilation = CSharpCompilation.Create(AssemblyName, trees, refs, compOptions);
+        _reactiveTrees.Clear();
+        SyncReactiveTreesLocked();
         return _baseCompilation;
+    }
+
+    void SyncReactiveTreesLocked()
+    {
+        if (_baseCompilation is null)
+            return;
+
+        CSharpCompilation analysisComp = _baseCompilation;
+        if (_reactiveTrees.Count > 0)
+        {
+            analysisComp = analysisComp.RemoveSyntaxTrees(_reactiveTrees.Values.Select(v => v.Tree));
+        }
+
+        Dictionary<string, string> desired = ReactiveMemberProjection.BuildReactiveSources(analysisComp, _csTrees.Values);
+
+        List<string>? toRemove = null;
+        foreach (string key in _reactiveTrees.Keys)
+        {
+            if (!desired.ContainsKey(key))
+                (toRemove ??= new List<string>()).Add(key);
+        }
+
+        if (toRemove is not null)
+        {
+            var removedTrees = new List<SyntaxTree>(toRemove.Count);
+            foreach (string key in toRemove)
+            {
+                removedTrees.Add(_reactiveTrees[key].Tree);
+                _reactiveTrees.Remove(key);
+            }
+            _baseCompilation = _baseCompilation.RemoveSyntaxTrees(removedTrees);
+        }
+
+        foreach (var kv in desired)
+        {
+            bool hasExisting = _reactiveTrees.TryGetValue(kv.Key, out var existing);
+            if (hasExisting && string.Equals(existing.SourceText, kv.Value, StringComparison.Ordinal))
+                continue;
+
+            string syntheticPath = string.IsNullOrEmpty(ProjectDir)
+                ? kv.Key
+                : Path.Combine(ProjectDir, "__AwAUI.Reactive", kv.Key);
+            SyntaxTree newTree = CSharpSyntaxTree.ParseText(kv.Value, ParseOptions, syntheticPath);
+            _baseCompilation = hasExisting
+                ? _baseCompilation.ReplaceSyntaxTree(existing.Tree, newTree)
+                : _baseCompilation.AddSyntaxTrees(newTree);
+            _reactiveTrees[kv.Key] = (newTree, kv.Value);
+        }
     }
 
     string BuildSkeleton(
