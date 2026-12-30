@@ -120,6 +120,18 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     const uint FlagLiveTextQueued = 1u << 24;
     const uint FlagInlineStyleOnlyDirty = 1u << 25;
     const uint FlagInkDirty = 1u << 26;
+    const uint FlagPlainDecoration = 1u << 27;
+    const uint FlagPlainFlow = 1u << 28;
+
+    // 只记当前样式的静态属性。滚动、槽、父盒透视等可变条件仍逐帧检查。
+    internal bool HasPlainFlowStyle => (_flags & FlagPlainFlow) != 0;
+    internal void NotePlainFlowStyle() => _flags |= FlagPlainFlow;
+    internal bool CanPaintPlainFlow => _effects is null && Element._scroll is null && !Element.HasVisualSlotOrOverride
+        && Layout is not ({ TableCellClipped: true } or { CollapsedBorders: not null });
+
+    // 仅缓存不可变样式的形状判断。颜色、可见性与命中测试仍随每次绘制更新。
+    internal bool HasPlainDecoration => (_flags & FlagPlainDecoration) != 0;
+    internal void NotePlainDecoration() => _flags |= FlagPlainDecoration;
 
     /// <summary>几何更新导致本盒或后代墨迹需在局部重排后的 <c>ComputeInk</c> 中刷新（不作废录制缓存）。</summary>
     internal bool InkDirty
@@ -169,7 +181,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
         set
         {
             _style = value;
-            _flags &= ~FlagPendingTranslation;
+            _flags &= ~(FlagPendingTranslation | FlagPlainDecoration | FlagPlainFlow);
             if (_effects is { } fx)
             {
                 fx.PendingTranslation = null;
@@ -197,7 +209,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     {
         Effects.PendingTranslation = transform;
         Effects.Style = null;
-        _flags |= FlagPendingTranslation;
+        _flags = (_flags & ~FlagPlainFlow) | FlagPendingTranslation;
     }
 
     // 仅更新已验证、几何未变的平移叶子。其余特效与参考盒沿用上一次完整绘制的结果。

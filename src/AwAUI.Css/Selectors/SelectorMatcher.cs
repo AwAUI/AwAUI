@@ -372,6 +372,7 @@ public sealed class HasMatchCache
     internal bool BatchActive;
     SiblingWalk? _siblings;
     internal SiblingWalk Siblings => _siblings ??= new();
+    internal SiblingWalk? ExistingSiblings => _siblings;
 
     // 大多数页面没有 :has()。只在第一个可缓存的结果出现时创建字典。
     Dictionary<Key, bool>? _results;

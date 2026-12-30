@@ -290,6 +290,45 @@ public class MetalSharedTextureUploadTests
         AssertTargetRgba(device, target, 255, 0, 0, 255);
     }
 
+    [MetalTheory]
+    [InlineData(GpuTextureFormat.R8Unorm)]
+    [InlineData(GpuTextureFormat.Rgba8Unorm)]
+    public void Compact_atlas_growth_restores_prior_uploads_and_preserves_in_flight_reads(GpuTextureFormat format)
+    {
+        using var device = MetalDevice.Create();
+        using var atlas = new MaskAtlas(device, pageSize: 512, maxPages: 1, format: format);
+        atlas.BeginFrame(1);
+        Assert.True(atlas.TryAllocate(512, 64, out var first));
+        FillSlot(first, 37);
+        first.Commit();
+        long bytes = 0;
+        GpuReadback pending;
+        using (var cl = device.BeginCommands())
+        {
+            atlas.Upload(cl, ref bytes);
+            Assert.Equal(64, first.Page.Texture.Height);
+            pending = cl.ReadTexture(first.Page.Texture, new PixelRect(0, 63, 1, 1));
+            cl.Submit();
+        }
+        atlas.EndFrame();
+
+        atlas.BeginFrame(2);
+        Assert.True(atlas.TryAllocate(512, 1, out var second));
+        Assert.Same(first.Page, second.Page);
+        FillSlot(second, 213);
+        second.Commit();
+        using (var cl = device.BeginCommands())
+        {
+            atlas.Upload(cl, ref bytes);
+            cl.Submit().Wait();
+        }
+        Assert.Equal(37, CopyReadback(pending)[0]);
+        Assert.Equal(512, second.Page.Texture.Height);
+        var pixels = Read(device, second.Page.Texture, new PixelRect(0, 63, 1, 2));
+        Assert.Equal(37, pixels[0]);
+        Assert.Equal(213, pixels[atlas.BytesPerPixel]);
+    }
+
     [MetalFact]
     public void Atlas_page_eviction_preserves_in_flight_frames_without_upload_blits()
     {

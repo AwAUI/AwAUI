@@ -16,7 +16,8 @@ internal sealed class RetainedSignature
     /// <summary>签名的字节上限：超出时放弃缓存（内容过多，比较的收益不再明显）。</summary>
     public const int MaxBytes = 256 << 10;
 
-    byte[] _bytes = new byte[4096];
+    // 普通窗口不会用到全部离屏缓存槽，只给实际记录签名的槽分配缓冲区。
+    byte[] _bytes = Array.Empty<byte>();
     int _length;
     readonly List<object> _references = new();
 
@@ -37,7 +38,8 @@ internal sealed class RetainedSignature
     {
         int size = Unsafe.SizeOf<T>();
         if (_length + size > MaxBytes) return false;
-        if (_length + size > _bytes.Length) Array.Resize(ref _bytes, Math.Min(MaxBytes, Math.Max(_length + size, _bytes.Length * 2)));
+        if (_length + size > _bytes.Length)
+            Array.Resize(ref _bytes, Math.Min(MaxBytes, Math.Max(_length + size, _bytes.Length == 0 ? 4096 : _bytes.Length * 2)));
         Unsafe.WriteUnaligned(ref _bytes[_length], value);
         _length += size;
         return true;

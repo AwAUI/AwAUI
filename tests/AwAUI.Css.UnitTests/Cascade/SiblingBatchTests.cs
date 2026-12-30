@@ -90,12 +90,18 @@ public sealed class SiblingBatchTests
     sealed class Row(Row? parent, Row[] rows, int index) : StyleElement
     {
         public int Reads;
+        public int ClassChecks;
         public Row? Child;
         public override string Tag => "div";
         public override string? Id => null;
         public override IReadOnlyList<string> Classes { get; } = index < 0 ? [] : index == 0 ? ["r", "eligible", "first"] :
             index == rows.Length - 1 ? ["r", "eligible", "end"] :
             index == rows.Length / 2 ? ["r", "eligible", "middle"] : ["r", "eligible"];
+        public override bool HasClass(string name)
+        {
+            ClassChecks++;
+            return base.HasClass(name);
+        }
         public override string? GetAttribute(string name) => null;
         public override StyleElement? Parent => parent;
         public override StyleElement? FirstChild => parent is null ? rows[0] : Child;
@@ -203,6 +209,109 @@ public sealed class SiblingBatchTests
         Assert.True(SelectorMatcher.Matches(parsed, rows[2], PseudoElementKind.None, cache));
         Assert.False(SelectorMatcher.Matches(parsed, rows[3], PseudoElementKind.None, cache));
         Assert.False(SelectorMatcher.Matches(parsed, rows[0], PseudoElementKind.None, cache));
+    }
+
+    [Fact]
+    public void Reverse_filtered_ranks_check_each_member_of_a_dense_prefix_only_once()
+    {
+        var rows = CreateRows(1024, out _);
+        var parsed = SelectorParser.Parse(":nth-child(odd of .eligible)")![0];
+        var cache = new HasMatchCache { BatchActive = true };
+        for (int i = rows.Length - 1; i >= 0; i--)
+            Assert.Equal(i % 2 == 0, SelectorMatcher.Matches(parsed, rows[i], PseudoElementKind.None, cache));
+        Assert.False(cache.Siblings.HasVerifiedPrefix);
+        Assert.Equal(rows.Length, rows.Sum(r => r.ClassChecks));
+        Assert.InRange(rows.Sum(r => r.Reads), rows.Length, 2 * rows.Length);
+    }
+
+    [Fact]
+    public void Verified_prefix_requires_a_retained_slot_and_stops_on_replacement()
+    {
+        var rows = CreateRows(32, out _);
+        var cache = new HasMatchCache { BatchActive = true };
+        var selectors = Enumerable.Range(1, 65)
+            .Select(i => SelectorParser.Parse($":nth-child({i}n+1 of .eligible)")![0]).ToArray();
+        for (int i = 0; i < 63; i++)
+            Assert.True(SelectorMatcher.Matches(selectors[i], rows[0], PseudoElementKind.None, cache));
+
+        var last = selectors[63];
+        Assert.False(SelectorMatcher.Matches(last, rows[28], PseudoElementKind.None, cache));
+        Assert.True(cache.Siblings.HasVerifiedPrefix);
+        int checks = rows[27].ClassChecks;
+        Assert.False(SelectorMatcher.Matches(last, rows[27], PseudoElementKind.None, cache));
+        Assert.Equal(checks, rows[27].ClassChecks);
+        Assert.False(SelectorMatcher.Matches(last, rows[28], PseudoElementKind.None, cache));
+        Assert.False(cache.Siblings.HasVerifiedPrefix);
+
+        // 槽位已满。仍须正确求值，但不能为未保存的查询启用逆序游标。
+        Assert.False(SelectorMatcher.Matches(selectors[64], rows[^1], PseudoElementKind.None, cache));
+        Assert.False(cache.Siblings.HasVerifiedPrefix);
+        Assert.True(SelectorMatcher.Matches(selectors[64], rows[0], PseudoElementKind.None, cache));
+    }
+
+    [Fact]
+    public void Reverse_filtered_ranks_require_the_same_filter_neighbor_and_batch()
+    {
+        var rows = Enumerable.Range(0, 128).Select(_ => new El("div", classes: "eligible")).ToArray();
+        new El("section").Add(rows);
+        var odd = SelectorParser.Parse(":nth-child(odd of .eligible)")![0];
+        var other = SelectorParser.Parse(":nth-child(odd of .other)")![0];
+        var cache = new HasMatchCache { BatchActive = true };
+        bool Match(ComplexSelector selector, int i) =>
+            SelectorMatcher.Matches(selector, rows[i], PseudoElementKind.None, cache);
+
+        Assert.False(Match(odd, 127));
+        Assert.False(Match(other, 126));
+        Assert.True(Match(odd, 126));
+        Assert.True(Match(odd, 124)); // 跳过一行，接着改变方向。
+        Assert.False(Match(odd, 125));
+        cache.Clear();
+        Assert.False(Match(odd, 127));
+        cache.Clear();
+        rows[126].SetClasses("other");
+        Assert.False(Match(odd, 126));
+        Assert.True(Match(odd, 127));
+        Assert.False(Match(odd, 126));
+        Assert.False(Match(odd, 125));
+    }
+
+    [Theory]
+    [InlineData(".eligible")]
+    [InlineData(":not(:hover)")]
+    [InlineData(":is(.eligible, .other)")]
+    public void Reverse_filtered_ranks_do_not_bridge_gaps_or_parent_groups(string filter)
+    {
+        var dense = Enumerable.Range(0, 96).Select(_ => new El("i", classes: "eligible")).ToArray();
+        var sparse = Enumerable.Range(0, 96).Select(_ => new El("i", classes: "eligible")).ToArray();
+        new El("div").Add(dense);
+        new El("div").Add(sparse);
+        var parsed = SelectorParser.Parse($":nth-child(3n+1 of {filter})")![0];
+        var cache = new HasMatchCache { BatchActive = true };
+        foreach (int gap in new[] { 94, 47, 0 })
+        {
+            cache.Clear();
+            for (int i = 0; i < sparse.Length; i++)
+                sparse[i].SetClasses(i == gap ? "" : "eligible").With(i == gap ? PseudoStates.Hover : PseudoStates.None);
+            for (int i = dense.Length - 1; i >= 0; i--)
+            {
+                Assert.Equal(i % 3 == 0, SelectorMatcher.Matches(parsed, dense[i], PseudoElementKind.None, cache));
+                int rank = i > gap ? i : i + 1;
+                Assert.Equal(i != gap && rank % 3 == 1, SelectorMatcher.Matches(parsed, sparse[i], PseudoElementKind.None, cache));
+            }
+        }
+    }
+
+    [Fact]
+    public void A_verified_prefix_cannot_bypass_the_walk_budget_inside_has()
+    {
+        var rows = CreateRows(8, out _);
+        var selector = SelectorParser.Parse(":nth-child(odd of .eligible)")![0];
+        var cache = new HasMatchCache(1, 1) { BatchActive = true };
+        Assert.False(SelectorMatcher.Matches(selector, rows[7], PseudoElementKind.None, cache));
+        var context = new MatchContext { HasCache = cache, HasRelative = selector };
+        Assert.False(selector.Subject.Selectors[0].Matches(rows[6], ref context));
+        Assert.True(context.HasBudgetExceeded);
+        Assert.True(SelectorMatcher.Matches(selector, rows[6], PseudoElementKind.None, cache));
     }
 
     [Theory]

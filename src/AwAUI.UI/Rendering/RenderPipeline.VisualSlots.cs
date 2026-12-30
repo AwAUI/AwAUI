@@ -663,16 +663,103 @@ public sealed partial class RenderPipeline
         }
     }
 
-    /// <summary>动态文本旁路回退到标准管线时，标脏 Layout | Paint 确保正常重新排版与绘制。</summary>
-    static void FallbackDirtyLiveTextToLayoutPaint(List<Element> dirtyLiveText)
+    long _denseTextPaintSerial;
+
+    /// <summary>一个文本变宽或有其他元素换色，不应让同批所有等宽文本重新测量、计算墨迹和失效祖先缓存。</summary>
+    int FallbackDirtyLiveTextToLayoutPaint(List<Element> dirtyLiveText)
     {
+        bool reuse = _incremental && ReuseRootDisplayListBuffer && !_buildLayerTree && !_forceParagraphRebuild
+            && !_effectsSeen && _markers.Count == 0 && _generated.Count == 0
+            && _root is { Selection.HasSelection: false };
+        bool track = reuse && !_damageAll && !SuppressDamageTracking;
+        bool coalesce = dirtyLiveText.Count > MaxDamageRects * 2;
+        Rect damage = default;
+        bool updated = false;
+        int localLayouts = 0;
+        int misses = 0;
+        if (reuse && coalesce) _denseTextPaintSerial = _paintSerial;
         for (int i = 0; i < dirtyLiveText.Count; i++)
         {
             var e = dirtyLiveText[i];
-            e.ClearDirty(ElementDirtyFlags.LiveText);
             if (e.Render is { } b) b.LiveTextQueued = false;
+            if (reuse && misses < 8 && ReferenceEquals(e.Root, _root)
+                && e.DirtyFlags == ElementDirtyFlags.LiveText && e is TextElement text && text.ChildCount == 0
+                && text.Render is { HasBox: true, Layout.IsDirty: false, HasEffects: false, Style: { } style,
+                    Paragraph: { LiveTextSlotId: > 0, HasRareState: false, FixedInlineSize: false, IsEmpty: false } para } box
+                && ReferenceEquals(para.LastBuiltStyle, style))
+            {
+                bool kept = TryKeepLiveTextMetrics(para, text.ContentSpan, out bool widthChanged);
+                if (!kept)
+                {
+                    // 比例字体的数字经常改变宽度。纯文本已整形完毕，单项容器能在原位排好时只需重录，
+                    // 仍由 LayoutPass 统一对齐像素、更新绝对几何与命中，样式变化照常触发重新排版。
+                    if (widthChanged && coalesce && box.Kind == BoxKind.Paragraph
+                        && e.Parent is { ChildCount: 1, Render.Layout: { IsDirty: false } parent }
+                        && ReferenceEquals(box.Layout.Parent, parent)
+                        && (style.Contain & (CssContain.Layout | CssContain.Size)) == 0)
+                    {
+                        if (_layoutEngine.TryRelayoutCleanParent(box.Layout))
+                        {
+                            // 文字的 LiveText 标志已经沿树传播。趁盒还在缓存里直接登记旧墨迹和祖先，
+                            // 免去为同一批叶子再传播 Overlay、遍历失效路径、收集损伤各一次。
+                            DamageBox(box);
+                            InvalidateCache(box);
+                            MarkInkDirty(box);
+                            localLayouts++;
+                            misses = 0;
+                            continue;
+                        }
+                        box.Layout.MarkDirty();
+                    }
+                    goto Relayout;
+                }
+                // 保留 LiveText 到 ClearAllFlags。即使本轮样式重算没有差异，仍须呈现本轮更新并计算损伤。
+                updated = true;
+                misses = 0;
+                if (track)
+                {
+                    var ink = InkInRoot(box);
+                    if (!coalesce) AddDamage(ink);
+                    else if (ink.Width > 0 && ink.Height > 0) damage = Union(damage, ink);
+                }
+                continue;
+            }
+        Relayout:
+            // 连续失配时停止试排，让其余文本只在布局阶段整形一次。
+            misses++;
+            if (!coalesce || !e.IsAttached) e.ClearDirty(ElementDirtyFlags.LiveText);
             if (e.IsAttached) e.MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
         }
+        if (updated) _visualSlots.TouchVersion();
+        if (coalesce && track) AddDamage(damage);
+        return localLayouts;
+    }
+
+    bool TryKeepLiveTextMetrics(TextParagraph para, ReadOnlySpan<char> text, out bool widthChanged)
+    {
+        widthChanged = false;
+        var layout = para.Layout;
+        if (text.IsEmpty || text.Length > 256 || layout.IsShared
+            || layout.Style.WhiteSpace != AwAUI.Text.WhiteSpace.NoWrap
+            || layout.Style.TextIndent != 0 || layout.Style.TextIndentPercent != 0
+            || !string.IsNullOrEmpty(layout.Style.Ellipsis) || layout.LineCount != 1 || layout.DidExceedMaxLines)
+            return false;
+
+        // nowrap 单行的最小、最大固有宽度相同。纯合成预检可能已写过槽和 Width，
+        // 这里用原分段的固有宽度校验，并同步刷新段落的字形和命中数据，供后续重录及选择使用。
+        float intrinsic = layout.MaxIntrinsicWidth, height = layout.Height;
+        float baseline = layout.FirstBaseline, maxWidth = layout.MaxWidth;
+        if (!layout.TryUpdateTextOnlyFastAscii(text)) return false;
+        widthChanged = layout.MaxIntrinsicWidth != intrinsic;
+        if (widthChanged) return false;
+        layout.Layout(maxWidth);
+        if (layout.LineCount != 1 || layout.DidExceedMaxLines || layout.Width != intrinsic
+            || layout.Height != height || layout.FirstBaseline != baseline)
+            return false;
+        var slot = _visualSlots.GetTextSlot(para.LiveTextSlotId);
+        var bounds = slot.LocalBounds.Offset(slot.Origin.X, slot.Origin.Y);
+        return layout.TryWriteLiveTextSlot(para.LiveTextOrigin, slot)
+            && slot.LocalBounds.Offset(slot.Origin.X, slot.Origin.Y).Equals(bounds);
     }
 
     /// <summary>标准绘制帧结束时清理残留的动态文本脏标志。</summary>

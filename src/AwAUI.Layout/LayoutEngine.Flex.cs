@@ -106,6 +106,86 @@ public sealed partial class LayoutEngine
         (buckets[idx] ??= new Stack<FlexLine[]>(4)).Push(a);
     }
 
+    static bool CheckSingleFlexStyles(LayoutNode parent, LayoutNode leaf)
+    {
+        var ps = parent.Style;
+        var s = leaf.Style;
+        if (ps.Display != Display.Flex || ps.FlexDirection != FlexDirection.Row || ps.FlexWrap != FlexWrap.NoWrap
+            || ps.Direction != Direction.Ltr || ps.Width.Kind != DimensionKind.Length || ps.Height.Kind != DimensionKind.Length
+            || !ps.MinWidth.IsAuto || !ps.MinHeight.IsAuto || !ps.MaxWidth.IsAuto || !ps.MaxHeight.IsAuto
+            || ps.OverflowX != Overflow.Visible || ps.OverflowY != Overflow.Visible
+            || ps.AspectRatio is not null || ps.AlignItems is not (AlignItems.Center or AlignItems.FlexStart or AlignItems.FlexEnd)
+            || ps.Padding != default || ps.Border != default
+            || s.Display != Display.Block || s.Position != Position.Static || s.IsReplaced || s.VisibilityCollapse
+            || !s.FlexBasis.IsAuto || s.FlexGrow != 0 || s.AlignSelf != AlignSelf.Auto
+            || s.Margin != default || s.Padding != default || s.Border != default)
+            return false;
+        parent.NoteSingleFlexContainerStyle();
+        leaf.NoteSingleFlexLeafStyle();
+        return true;
+    }
+
+    /// <summary>
+    /// 固定尺寸的单项横向 flex 中，内容宽度改变但仍放得下且高度和基线不变时，只有项目宽度和水平位置会改变。
+    /// 只接受上一轮恰好是 max-content 探测、定宽求高、最终放置的叶子。其他约束留给完整的 flex 算法。
+    /// </summary>
+    internal bool TryRelayoutSingleFlexLeaf(LayoutNode leaf)
+    {
+        // _hasOwnSize 包含宽高、min/max 和 aspect-ratio；_basisFlags 排除百分比与 calc 约束。
+        if (RecordUsedTracks || leaf._isDirty || !leaf._hasFinal || leaf.ChildCount != 0
+            || leaf._cacheCount != 2 || leaf._cacheNext != 0 || leaf._hasOwnSize || leaf._basisFlags != 0
+            || leaf.Measure is not { SupportsFastWidthMeasure: true } measure
+            || leaf.Parent is not { ChildCount: 1, Parent: not null } parent
+            || parent._isDirty || !parent._hasFinal || parent._cacheCount != 0 || parent.Measure is not null
+            || !parent._escValid || parent._escAbs || parent._escFixed
+            || parent._finalInput.Sizing != SizingMode.Inherent
+            || parent._finalInput.RequestBaseline || parent._finalInput.RequestLastBaseline)
+            return false;
+
+        var ps = parent.Style;
+        if (ps.Width.Value != parent._w || ps.Height.Value != parent._h
+            || parent._scrollW != parent._w || parent._scrollH != parent._h
+            || (!(parent.HasSingleFlexContainerStyle && leaf.HasSingleFlexLeafStyle) && !CheckSingleFlexStyles(parent, leaf)))
+            return false;
+
+        ref var intrinsic = ref leaf._cache![0];
+        ref var cross = ref leaf._cache[1];
+        if (!intrinsic.Input.WidthOnly || intrinsic.Input.AvailableWidth.Kind != AvailableSpaceKind.MaxContent
+            || IsDef(intrinsic.Input.KnownWidth) || IsDef(intrinsic.Input.KnownHeight)
+            || intrinsic.Input.RequestBaseline || intrinsic.Input.RequestLastBaseline || leaf._scrollW != leaf._w
+            || intrinsic.Width != leaf._w || cross.Input.WidthOnly || cross.Input.KnownWidth != leaf._w
+            || IsDef(cross.Input.KnownHeight) || cross.Input.RequestBaseline || cross.Input.RequestLastBaseline
+            || cross.Height != leaf._h || leaf._finalInput.KnownWidth != leaf._w || leaf._finalInput.KnownHeight != leaf._h)
+            return false;
+
+        float width = measure.MeasureWidth(leaf, AvailableSpace.MaxContent);
+        if (!(width >= 0 && width < parent._w)) return false;
+        var constraints = new MeasureConstraints(AvailableSpace.Definite(width), AvailableSpace.MaxContent);
+        var size = measure.Measure(leaf, constraints);
+        if (!(size.Width >= 0 && size.Width <= width) || size.Height != leaf._h || leaf._scrollH != leaf._h)
+            return false;
+        float baseline = LeafBaseline(measure.GetBaseline(leaf, new Size(width, size.Height)), default, default);
+        if (!SameFloat(baseline, leaf._baseline)) return false;
+
+        byte justify = MapJustify(ps.JustifyContent, false, out bool safe);
+        Distribute(justify, parent._w - width, 1, safe, false, out float x, out _);
+        if (x + width > parent._w) return false;
+
+        // 验证完成后才提交。两个查询的输出、定宽查询键和最终布局键必须同时更新。
+        leaf._mCount = 0;
+        leaf.StoreMeasured(new LayoutNode.MeasureKey(constraints), size);
+        if (width == leaf._w) return true;
+        intrinsic.Width = width;
+        cross.Input.KnownWidth = cross.Width = width;
+        leaf._finalInput.KnownWidth = width;
+        leaf._x = x;
+        leaf._scrollW = leaf._w = width;
+        parent.NoteSingleLeafWidthChange(leaf);
+        for (var a = parent.Parent; a is not null && !a._subtreeNeedsRound; a = a.Parent)
+            a._subtreeNeedsRound = true;
+        return true;
+    }
+
     /// <summary>Flex 容器布局，按 CSS Flexible Box Layout Level 1 §9 的步骤编号组织。</summary>
     LayoutOutput ComputeFlex(LayoutNode node, in LayoutInput input)
     {

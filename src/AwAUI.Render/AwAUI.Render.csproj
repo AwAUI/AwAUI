@@ -20,6 +20,8 @@
     <ProjectReference Include="../AwAUI.Scene/AwAUI.Scene.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Metal 实现可选的内部 RHI 纯色整帧编码接口，不向应用公开实验性命令。 -->
+    <InternalsVisibleTo Include="AwAUI.Rhi.Metal" />
     <!-- GPU 后端的平台无关单元测试（图集、合批、帧录制）与 Metal 一致性测试在同一个测试项目里 -->
     <InternalsVisibleTo Include="AwAUI.Rhi.D3D11.Tests" />
     <InternalsVisibleTo Include="AwAUI.Rhi.Gles.Tests" />

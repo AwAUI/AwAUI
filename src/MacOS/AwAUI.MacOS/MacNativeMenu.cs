@@ -326,11 +326,16 @@ internal sealed class MacAppMenuBar : NativeMenuBar
 {
     readonly MacMenuBuilder _builder;
     NativeMenu? _menu;
+    bool _installed;
 
     public MacAppMenuBar(MacPlatform platform)
     {
         _builder = new MacMenuBuilder(platform);
-        _builder.SetModel(null, Rebuild);
+    }
+
+    internal void EnsureInstalled()
+    {
+        if (!_installed) Rebuild();
     }
 
     public override NativeMenu? Menu
@@ -343,5 +348,10 @@ internal sealed class MacAppMenuBar : NativeMenuBar
         }
     }
 
-    void Rebuild() => _builder.InstallApplicationMenu();
+    void Rebuild()
+    {
+        _installed = true;
+        try { _builder.InstallApplicationMenu(); }
+        catch { _installed = false; throw; }
+    }
 }

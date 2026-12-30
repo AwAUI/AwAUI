@@ -146,6 +146,71 @@ public sealed partial class TextLayout
         public ShadowOp[] Shadows = Array.Empty<ShadowOp>();
     }
 
+    // A width change often moves a word back to an earlier break. Cache immutable glyph
+    // geometry only. The caller still derives positions, colors and decoration on each
+    // reflow. Limit both the number of retained lines and the total number of glyphs.
+    sealed class ReflowCache(int units)
+    {
+        const int Ways = 4;
+        readonly (int Start, int End, GlyphRun? Run)[] _entries =
+            new (int, int, GlyphRun?)[Ways * Math.Clamp((units + 15) / 16, 8, 32)];
+        readonly int _budget = Math.Min(8192, units * 16);
+        int _glyphs;
+        PaintData? _scratch;
+
+        int Bucket(int start, int end)
+        {
+            uint hash = unchecked((uint)(start * 397 ^ end) * 2654435769u);
+            return (int)(((ulong)hash * (uint)(_entries.Length / Ways)) >> 32) * Ways;
+        }
+
+        public void Remember(PaintData data)
+        {
+            _scratch = data;
+            foreach (ref readonly var op in data.ActiveRuns)
+            {
+                if (op.Rtl || op.LocalX != 0 || op.UnitStart < 0 || op.Run.Count > 256) continue;
+                int start = op.UnitStart, end = op.UnitEnd;
+                int bucket = Bucket(start, end);
+                int index = bucket;
+                while (index < bucket + Ways && _entries[index].Run is not null
+                    && (_entries[index].Start != start || _entries[index].End != end)) index++;
+                if (index == bucket + Ways) index = bucket;
+                ref var entry = ref _entries[index];
+                int count = _glyphs - (entry.Run?.Count ?? 0) + op.Run.Count;
+                if (count > _budget) continue;
+                entry = (start, end, op.Run);
+                _glyphs = count;
+            }
+        }
+
+        public GlyphRun? Find(int start, int end)
+        {
+            int bucket = Bucket(start, end);
+            for (int i = bucket; i < bucket + Ways; i++)
+            {
+                ref var entry = ref _entries[i];
+                if (entry.Start == start && entry.End == end) return entry.Run;
+            }
+            return null;
+        }
+
+        // The operation array is private to this layout. Display lists reference only
+        // the GlyphRuns, which are never overwritten. Do this after all reuse lookups.
+        public PaintData? Reuse(List<GlyphRunOp> runs)
+        {
+            var data = _scratch;
+            _scratch = null;
+            if (data is null || runs.Count > 32) return null;
+            int oldCount = data.ActiveRuns.Length;
+            if (data.Runs.Length < runs.Count) data.Runs = new GlyphRunOp[Math.Max(8, runs.Count)];
+            else if (oldCount > runs.Count) Array.Clear(data.Runs, runs.Count, oldCount - runs.Count);
+            runs.CopyTo(data.Runs);
+            data.RunCount = runs.Count;
+            return data;
+        }
+    }
+
     /// <summary>阴影层中的一项：字形串（<see cref="Run"/> 非空）或装饰线。</summary>
     readonly struct ShadowOp
     {
@@ -604,6 +669,7 @@ public sealed partial class TextLayout
             exPrev.PrevPaintRuns = null;
         }
         int prevHint = 0;
+        var reflow = breaks is null && firstLine == 0 ? _layoutExtras?.Reflow : null;
         try
         {
             int decorationBudget = MaxDecorationPiecesPerLayout;
@@ -700,6 +766,8 @@ public sealed partial class TextLayout
                         else
                         {
                             var reused = TryReuseGlyphRun(prevRuns, ref prevHint, reuseUnitStart, reuseUnitEnd, reuseLocalX, reuseRtl);
+                            if (reused is null && !reuseRtl && reuseLocalX == 0)
+                                reused = reflow?.Find(reuseUnitStart, reuseUnitEnd);
                             if (reused is not null)
                             {
                                 group.Seg = 0;
@@ -826,9 +894,24 @@ public sealed partial class TextLayout
                     f = g;
                 }
             }
+            if (reflow is not null && under.Count == 0 && through.Count == 0 && shadowLayers is null
+                && reflow.Reuse(runs) is { } reusedData) return reusedData;
+            // The previous operation array is private even for rich text. Retain it only
+            // after all lookups and only for a complete repaint, never a segmented mask
+            // or incremental suffix. Clear any unused entries to release their glyphs.
+            GlyphRunOp[] operations;
+            if (firstLine == 0 && prevRuns is not null && runs.Count > 0
+                && runs.Count <= prevRuns.Length && prevRuns.Length <= Math.Max(8, 2 * runs.Count))
+            {
+                operations = prevRuns;
+                runs.CopyTo(operations);
+                if (operations.Length > runs.Count) Array.Clear(operations, runs.Count, operations.Length - runs.Count);
+            }
+            else operations = runs.ToArray();
             var data = new PaintData
             {
-                Runs = runs.Count == 0 ? Array.Empty<GlyphRunOp>() : runs.ToArray(),
+                Runs = operations,
+                RunCount = runs.Count,
                 Under = under.Count == 0 ? Array.Empty<DecorationOp>() : under.ToArray(),
                 Through = through.Count == 0 ? Array.Empty<DecorationOp>() : through.ToArray(),
             };

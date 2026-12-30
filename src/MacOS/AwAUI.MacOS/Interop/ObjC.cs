@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
+using AwAUI.Interop;
 
 namespace AwAUI.MacOS.Interop;
 
@@ -155,64 +155,16 @@ internal static unsafe class ObjC
         return r;
     }
 
-    const int MaxReferenceCacheEntries = 2048;
-    static readonly Dictionary<string, IntPtr> Selectors = new(StringComparer.Ordinal);
-    static readonly Dictionary<string, IntPtr> Classes = new(StringComparer.Ordinal);
-
-    // 双层无锁只读快照：
-    // 1. 按引用查找（ReferenceComparer）：不哈希字符、不加锁。注意 NativeAOT 下冻结字符串字面量的
-    //    string.IsInterned 返回 null，但字面量引用本身进程内恒定，因此不能用 IsInterned 过滤，改用容量上限防动态字符串膨胀。
-    // 2. 按内容查找（Ordinal）：即使传入动态构造的新字符串且引用表已满，已注册过的选择器也无需加锁。
-    static Dictionary<string, IntPtr> s_selectorsByReference = new(ReferenceComparer.Instance);
-    static Dictionary<string, IntPtr> s_selectorsByValue = new(StringComparer.Ordinal);
-    static Dictionary<string, IntPtr> s_classesByReference = new(ReferenceComparer.Instance);
-    static Dictionary<string, IntPtr> s_classesByValue = new(StringComparer.Ordinal);
-
-    public static IntPtr Sel(string name)
+    static readonly ObjCNameCache Selectors = new(static name =>
     {
-        if (Volatile.Read(ref s_selectorsByReference).TryGetValue(name, out var cached)) return cached;
-        if (Volatile.Read(ref s_selectorsByValue).TryGetValue(name, out cached))
-        {
-            TryPublishReference(ref s_selectorsByReference, Selectors, name, cached);
-            return cached;
-        }
-        lock (Selectors)
-        {
-            if (!Selectors.TryGetValue(name, out var s))
-            {
-                fixed (byte* p = Utf8(name)) s = sel_registerName(p);
-                Selectors[name] = s;
-                var nextVal = new Dictionary<string, IntPtr>(s_selectorsByValue, StringComparer.Ordinal) { [name] = s };
-                Volatile.Write(ref s_selectorsByValue, nextVal);
-            }
-            if (s_selectorsByReference.Count < MaxReferenceCacheEntries && !s_selectorsByReference.ContainsKey(name))
-            {
-                var nextRef = new Dictionary<string, IntPtr>(s_selectorsByReference, ReferenceComparer.Instance) { [name] = s };
-                Volatile.Write(ref s_selectorsByReference, nextRef);
-            }
-            return s;
-        }
-    }
-
-    static void TryPublishReference(ref Dictionary<string, IntPtr> snapshot, object sync, string key, IntPtr value)
+        fixed (byte* p = Utf8(name)) return sel_registerName(p);
+    });
+    static readonly ObjCNameCache Classes = new(static name =>
     {
-        if (Volatile.Read(ref snapshot).Count >= MaxReferenceCacheEntries) return;
-        lock (sync)
-        {
-            if (snapshot.Count < MaxReferenceCacheEntries && !snapshot.ContainsKey(key))
-            {
-                var next = new Dictionary<string, IntPtr>(snapshot, ReferenceComparer.Instance) { [key] = value };
-                Volatile.Write(ref snapshot, next);
-            }
-        }
-    }
+        fixed (byte* p = Utf8(name)) return objc_getClass(p);
+    });
 
-    sealed class ReferenceComparer : IEqualityComparer<string>
-    {
-        public static readonly ReferenceComparer Instance = new();
-        public bool Equals(string? x, string? y) => ReferenceEquals(x, y);
-        public int GetHashCode(string obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
-    }
+    public static IntPtr Sel(string name) => Selectors.Get(name);
 
     public static IntPtr Class(string name)
     {
@@ -221,41 +173,8 @@ internal static unsafe class ObjC
         return c;
     }
 
-    /// <summary>查找类；不存在（所在框架未加载或系统版本太旧）时返回 <see cref="IntPtr.Zero"/>，不抛异常。</summary>
-    public static IntPtr TryClass(string name)
-    {
-        if (Volatile.Read(ref s_classesByReference).TryGetValue(name, out var cached)) return cached;
-        if (Volatile.Read(ref s_classesByValue).TryGetValue(name, out cached))
-        {
-            TryPublishReference(ref s_classesByReference, Classes, name, cached);
-            return cached;
-        }
-        lock (Classes)
-        {
-            if (Classes.TryGetValue(name, out var c))
-            {
-                if (s_classesByReference.Count < MaxReferenceCacheEntries && !s_classesByReference.ContainsKey(name))
-                {
-                    var nextRef = new Dictionary<string, IntPtr>(s_classesByReference, ReferenceComparer.Instance) { [name] = c };
-                    Volatile.Write(ref s_classesByReference, nextRef);
-                }
-                return c;
-            }
-            fixed (byte* p = Utf8(name)) c = objc_getClass(p);
-            if (c != IntPtr.Zero)
-            {
-                Classes[name] = c;
-                var nextVal = new Dictionary<string, IntPtr>(s_classesByValue, StringComparer.Ordinal) { [name] = c };
-                Volatile.Write(ref s_classesByValue, nextVal);
-                if (s_classesByReference.Count < MaxReferenceCacheEntries)
-                {
-                    var nextRef = new Dictionary<string, IntPtr>(s_classesByReference, ReferenceComparer.Instance) { [name] = c };
-                    Volatile.Write(ref s_classesByReference, nextRef);
-                }
-            }
-            return c;
-        }
-    }
+    /// <summary>查找类；框架尚未加载或系统版本不支持时返回零，后续调用可以重试。</summary>
+    public static IntPtr TryClass(string name) => Classes.Get(name);
 
     public static IntPtr Retain(IntPtr obj) => obj == IntPtr.Zero ? obj : Send(obj, Sel("retain"));
 
@@ -286,7 +205,6 @@ internal static unsafe class ObjC
             }
         }
         objc_registerClassPair(cls);
-        lock (Classes) Classes[name] = cls;
         return cls;
     }
 

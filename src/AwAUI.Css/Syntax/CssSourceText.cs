@@ -13,31 +13,32 @@ internal sealed class CssSourceText
     readonly int _bom;
     readonly int[]? _removedCr;      // 预处理文本中「其前被删掉一个 CR」的 LF 下标，升序
     readonly int[] _lineStarts;      // 预处理文本中每行起始下标
+    static readonly int[] SingleLine = [0];
     int _lineHint;
 
     public CssSourceText(string original)
     {
         Original = original ?? throw new ArgumentNullException(nameof(original));
         _bom = original.Length > 0 && original[0] == '﻿' ? 1 : 0;
-        var lineStarts = new List<int> { 0 };
-
+        int lines = 1;
         bool needsCopy = false;
         for (int i = _bom; i < original.Length; i++)
         {
             char c = original[i];
+            if (c == '\n') lines++;
             if (c == '\r' || c == '\f' || c == '\0') { needsCopy = true; break; }
         }
 
         if (!needsCopy)
         {
             Text = _bom == 0 ? original : original.Substring(1);
-            int idx = 0;
-            while ((idx = Text.IndexOf('\n', idx)) >= 0)
-                lineStarts.Add(++idx);
-            _lineStarts = lineStarts.ToArray();
+            _lineStarts = lines == 1 ? SingleLine : new int[lines];
+            for (int i = 1; i < lines; i++)
+                _lineStarts[i] = Text.IndexOf('\n', _lineStarts[i - 1]) + 1;
             return;
         }
 
+        var lineStarts = new List<int> { 0 };
         var sb = new StringBuilder(original.Length);
         List<int>? removed = null;
         for (int i = _bom; i < original.Length; i++)

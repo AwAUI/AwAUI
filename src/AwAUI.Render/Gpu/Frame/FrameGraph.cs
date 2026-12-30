@@ -14,11 +14,18 @@ namespace AwAUI.Render.Gpu.Frame;
 /// </summary>
 internal sealed class FrameGraph
 {
-    GpuQuadInstance[] _instances = new GpuQuadInstance[1024];
-    int[] _nextInstance = new int[1024];
+    // 小窗口先用短数组，避免一开始就为每个图分配 176 KiB 的实例。首次溢出直接扩至常规容量。
+    const int InitialCapacity = 64;
+    const int StandardCapacity = 1024;
+    // 大批次以 768 KiB 的实例数据为起点，再按两倍增长，减少跨越 4,096 项时的整批拷贝。
+    const int LargeCapacity = (768 << 10) / GpuQuadInstance.SizeInBytes;
+    GpuQuadInstance[] _instances = new GpuQuadInstance[InitialCapacity];
+    int[] _nextInstance = new int[InitialCapacity];
     GpuQuadInstance[] _reorderedInstances = Array.Empty<GpuQuadInstance>();
     bool _needsReorder;
-    GpuPerspectiveQuadInstance[] _perspectiveInstances = new GpuPerspectiveQuadInstance[64];
+    // 已由录制器证明或逐项检查过的连续纯色前缀。-1 表示已发现不兼容实例。
+    int _solidPrefix;
+    GpuPerspectiveQuadInstance[] _perspectiveInstances = [];
     GpuClipShape[] _clips = new GpuClipShape[16];
 
     // 帧内目标与操作对象池（按帧游标复用，Reset 时清空全部引用避免滞留纹理 / 图集页）
@@ -45,6 +52,9 @@ internal sealed class FrameGraph
     public int InstanceCount { get; private set; }
 
     public ReadOnlySpan<GpuQuadInstance> Instances => new(_instances, 0, InstanceCount);
+
+    /// <summary>仅限连续录制期间使用。超出已有容量时回到逐项追加，避免为裁掉的字形扩容。</summary>
+    public Span<GpuQuadInstance> AvailableInstances => _instances.AsSpan(InstanceCount);
 
     Vector4[] _circleData = [];
     int _circleWords;
@@ -124,7 +134,7 @@ internal sealed class FrameGraph
     public int AddPerspective(in GpuPerspectiveQuadInstance instance)
     {
         if (PerspectiveInstanceCount == _perspectiveInstances.Length)
-            Array.Resize(ref _perspectiveInstances, _perspectiveInstances.Length * 2);
+            Array.Resize(ref _perspectiveInstances, Math.Max(64, _perspectiveInstances.Length * 2));
         int index = PerspectiveInstanceCount++;
         _perspectiveInstances[index] = instance;
         return index;
@@ -173,6 +183,7 @@ internal sealed class FrameGraph
     public void Reset(PixelRect mainRect)
     {
         InstanceCount = 0;
+        _solidPrefix = 0;
         PerspectiveInstanceCount = 0;
         _circleWords = CircleCount = 0;
         ClipShapeCount = 0;
@@ -273,14 +284,17 @@ internal sealed class FrameGraph
         return op;
     }
 
+    void GrowInstances(int required)
+    {
+        int minimum = _instances.Length < 2 * StandardCapacity ? StandardCapacity : LargeCapacity;
+        int capacity = Math.Max(required, Math.Max(minimum, _instances.Length * 2));
+        Array.Resize(ref _instances, capacity);
+        Array.Resize(ref _nextInstance, capacity);
+    }
+
     public int Add(in GpuQuadInstance instance)
     {
-        if (InstanceCount == _instances.Length)
-        {
-            int newLength = _instances.Length * 2;
-            Array.Resize(ref _instances, newLength);
-            Array.Resize(ref _nextInstance, newLength);
-        }
+        if (InstanceCount == _instances.Length) GrowInstances(InstanceCount + 1);
         int index = InstanceCount++;
         _instances[index] = instance;
         _nextInstance[index] = -1;
@@ -292,12 +306,7 @@ internal sealed class FrameGraph
     public Span<GpuQuadInstance> GetInstanceSpan(int count)
     {
         int required = checked(InstanceCount + count);
-        if (required > _instances.Length)
-        {
-            int capacity = Math.Max(required, _instances.Length * 2);
-            Array.Resize(ref _instances, capacity);
-            Array.Resize(ref _nextInstance, capacity);
-        }
+        if (required > _instances.Length) GrowInstances(required);
         return _instances.AsSpan(InstanceCount, count);
     }
 
@@ -313,12 +322,7 @@ internal sealed class FrameGraph
 
     public ref GpuQuadInstance ReserveUninit(out int index)
     {
-        if (InstanceCount == _instances.Length)
-        {
-            int newLength = _instances.Length * 2;
-            Array.Resize(ref _instances, newLength);
-            Array.Resize(ref _nextInstance, newLength);
-        }
+        if (InstanceCount == _instances.Length) GrowInstances(InstanceCount + 1);
         index = InstanceCount++;
         _nextInstance[index] = -1;
         return ref _instances[index];
@@ -343,12 +347,7 @@ internal sealed class FrameGraph
     /// <summary>在实例数组末尾就地预留并清零一个槽位返回引用，避免调用方在栈上构造 176B 结构体再整块拷贝。</summary>
     public ref GpuQuadInstance ReserveZeroed(out int index)
     {
-        if (InstanceCount == _instances.Length)
-        {
-            int newLength = _instances.Length * 2;
-            Array.Resize(ref _instances, newLength);
-            Array.Resize(ref _nextInstance, newLength);
-        }
+        if (InstanceCount == _instances.Length) GrowInstances(InstanceCount + 1);
         index = InstanceCount++;
         _nextInstance[index] = -1;
         ref var slot = ref _instances[index];
@@ -386,6 +385,8 @@ internal sealed class FrameGraph
     public void FinalizeOrder()
     {
         if (!_needsReorder) return;
+        // 重排只会打散部分验证的前缀，已判定整帧兼容或不兼容时仍可沿用。
+        if (_solidPrefix > 0 && _solidPrefix < InstanceCount) _solidPrefix = 0;
         if (_reorderedInstances.Length < _instances.Length)
             _reorderedInstances = new GpuQuadInstance[_instances.Length];
         int cursor = 0;
@@ -436,7 +437,23 @@ internal sealed class FrameGraph
         }
     }
 
-    public ref GpuQuadInstance At(int index) => ref _instances[index];
+    public ref GpuQuadInstance At(int index)
+    {
+        _solidPrefix = 0; // 外部可能通过返回的引用修改实例。
+        return ref _instances[index];
+    }
+
+    /// <summary>调用者保证刚写入的 [first, InstanceCount) 全部兼容纯色管线。只需检查前方的未分类区间。</summary>
+    public void ConfirmSolidRun(int first)
+    {
+        if (_solidPrefix < 0 || first >= InstanceCount) return;
+        System.Diagnostics.Debug.Assert(FrameEncoder.CanUseSolidQuads(Instances.Slice(first)));
+        _solidPrefix = first <= _solidPrefix || FrameEncoder.CanUseSolidQuads(Instances.Slice(_solidPrefix, first - _solidPrefix))
+            ? InstanceCount : -1;
+    }
+
+    public bool CanUseSolidQuads() => InstanceCount > 0 && _solidPrefix >= 0
+        && (_solidPrefix == InstanceCount || FrameEncoder.CanUseSolidQuads(Instances.Slice(_solidPrefix)));
 
     /// <summary>同一批次中 <paramref name="index"/> 之后的实例（<see cref="FinalizeOrder"/> 之前有效）；末尾为 −1。</summary>
     public int NextInstance(int index) => _nextInstance[index];

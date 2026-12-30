@@ -16,6 +16,7 @@ internal static partial class MetalShaders
     public const string VertexFunction = "quad_vertex";
     public const string FragmentFunction = "quad_fragment";
     public const string FragmentFastFunction = "quad_fragment_fast";
+    public const string FragmentSolidFunction = "quad_fragment_solid";
     public const string FragmentFilterFunction = "quad_fragment_filter";
     public const string FragmentGlassFunction = "quad_fragment_glass";
     public const string FragmentLcdFunction = "quad_fragment_lcd";
@@ -1003,6 +1004,33 @@ fragment float4 quad_fragment_glass(VOut in [[stage_in]],
 }
 
 // 轻量常规绘制入口（无解析阴影、无滤镜、无高级混合，提升 Apple Silicon SIMD 占用率）
+// 纯色和字形混合批次直接消费顶点已算好的分类，避免通用管线中渐变、图片和裁剪分支的寄存器开销。
+// 由 FrameEncoder.CanUseSolidQuads 保证 fastKind 只可能是 1、2、3、4。
+fragment float4 quad_fragment_solid(VOut in [[stage_in]],
+                                    const device QuadInstance* instances [[buffer(0)]],
+                                    constant QuadUniforms& u [[buffer(1)]],
+                                    texture2d<float> coverageTex [[texture(0)]])
+{
+    if (in.fastKind == 1u) return in.color;
+    float2 p = in.position.xy + u.target.xy;
+    if (in.fastKind == 3u) {
+        int2 ip = int2(floor(p));
+        float cov = coverageTex.read(uint2(ip + int2(in.data0.xy))).r;
+        return in.color * cov;
+    }
+    if (in.fastKind == 4u) {
+        bool inX = p.x >= in.data1.x && p.x <= in.data1.z;
+        bool inY = p.y >= in.data1.y && p.y <= in.data1.w;
+        if (inX && inY) return in.color;
+        if (!inX && !inY) {
+            float4 rx = instances[in.instance].radiiX;
+            float4 ry = instances[in.instance].radiiY;
+            return in.color * roundRectCoverage(in.data0, rx, ry, p);
+        }
+    }
+    return in.color * rectCoverage(in.data0, p);
+}
+
 fragment float4 quad_fragment_fast(VOut in [[stage_in]],
                                    const device QuadInstance* instances [[buffer(0)]],
                                    constant QuadUniforms& u [[buffer(1)]],
@@ -1296,6 +1324,39 @@ fragment float4 perspective_quad_fragment(PerspectiveVOut in [[stage_in]],
 
     // Apple Silicon（MTLGPUFamilyApple4+）帧缓冲片上直读扩展：在 TBDR tile memory 内直接读 color(0)，零 DstCopy 与零 Pass 打断
     internal const string FbFetchExtension = """
+
+#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+// Bgra8Unorm 窗口上的整帧纯色批次。每个像素只由一个线程按原始绘制顺序写一次。
+// 每块 16×16，tiles 的前缀是各块的链头，其余项为 (实例下标 << 16) | 下一项。
+kernel void quad_solid_tiles(const device QuadInstance* instances [[buffer(0)]],
+                             const device uint* tiles [[buffer(1)]],
+                             constant float4& clear [[buffer(2)]],
+                             texture2d<float, access::read> mask [[texture(0)]],
+                             texture2d<float, access::write> target [[texture(1)]],
+                             uint2 xy [[thread_position_in_grid]])
+{
+    uint w = target.get_width();
+    if (xy.x >= w || xy.y >= target.get_height()) return;
+    uint tile = (xy.y >> 4) * ((w + 15u) >> 4) + (xy.x >> 4);
+    float2 p = float2(xy) + 0.5f;
+    float4 dst = rint(saturate(clear) * 255.0f) / 255.0f;
+    for (uint node = tiles[tile] & 65535u; node != 0u; ) {
+        uint pair = tiles[node];
+        node = pair & 65535u;
+        const device QuadInstance& q = instances[pair >> 16];
+        float4 bounds = q.bounds;
+        if (any(p < bounds.xy) || any(p >= bounds.zw)) continue;
+        float cov;
+        if (q.kinds.x == 3u) cov = mask.read(uint2(int2(xy) + int2(q.tex.xy))).r;
+        else if (q.kinds.x == 1u) cov = roundRectCoverage(q.shape, q.radiiX, q.radiiY, p);
+        else cov = rectCoverage(q.shape, p);
+        // BGRA8Unorm 光栅混合在计算因子前钳制片元输出，含超出 sRGB 范围的自绘颜色。
+        float4 src = saturate(q.color * cov);
+        dst = rint(saturate(src + dst * (1.0f - src.a)) * 255.0f) / 255.0f;
+    }
+    target.write(dst, xy);
+}
+#endif
 
 fragment float4 quad_fragment_fbfetch(VOut in [[stage_in]],
                                       float4 fbColor [[color(0)]],

@@ -58,6 +58,7 @@ public static class MatrixExtensions
     /// 设备空间里的值是否在浮点舍入误差内等于整数（容差与 <see cref="PreTranslate"/> 相同：绝对 1/4096，或值的 2^-21）。
     /// 满足时 <paramref name="rounded"/> 是该整数：这样的平移量经 <see cref="PreTranslate"/> 累加后与精确的整数平移逐位相同。
     /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public static bool IsNearInteger(float v, out float rounded)
     {
         rounded = MathF.Round(v);

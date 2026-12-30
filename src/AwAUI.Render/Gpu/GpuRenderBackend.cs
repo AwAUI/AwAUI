@@ -502,6 +502,10 @@ public sealed class GpuRenderBackend : RenderBackend
                 _recorder.Record(list, _graph, full, full, scale, _frame, null, targetOpaque: targetOpaque, visualSlots: visualSlots, lcdGeometry: lcdGeometry, background: clear);
             record = ElapsedSince(recordStart);
 
+            if (target is null && swapchain is ISolidFrameSurface surface
+                && _graph.InstanceCount > 0 && _graph.InstanceCount <= surface.PendingSolidInstanceLimit
+                && FrameEncoder.GetSingleSolidDraw(_graph, expectedSize) is not null && _graph.CanUseSolidQuads())
+                surface.EnableSolidFrames();
             var texture = swapchain.AcquireNextTexture();
             if (texture is null)
             {

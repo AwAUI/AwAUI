@@ -26,7 +26,7 @@ public sealed class MacPlatform : PlatformBackend
     readonly IntPtr _helper;
     readonly MacReducedMotionPreference? _reducedMotion;
     readonly MacAppearancePreference? _appearance;
-    MacAppMenuBar? _appMenuBar;
+    readonly MacAppMenuBar _appMenuBar;
     MacPlatformSettings? _settings;
     MacTrayIconProvider? _trayIconProvider;
     MacGlobalHotKeyService? _hotKeys;
@@ -59,7 +59,7 @@ public sealed class MacPlatform : PlatformBackend
         _appearance = MacAppearancePreference.TryCreate();
         _appearance?.Observe(_helper);
         ObserveNotifications();
-        _appMenuBar = new MacAppMenuBar(this); // 默认菜单（About / Hide / Quit）
+        _appMenuBar = new MacAppMenuBar(this);
         _appDelegate = InstallAppDelegate(_app);
         objc_autoreleasePoolPop(pool);
     }
@@ -104,7 +104,11 @@ public sealed class MacPlatform : PlatformBackend
     {
         if (this is T self) return self;
         // 按类型惰性创建，避免查询无关服务时初始化 AppKit 对象
-        if (typeof(T) == typeof(NativeMenuBar)) return _appMenuBar as T;
+        if (typeof(T) == typeof(NativeMenuBar))
+        {
+            if (_dispatcher.CheckAccess()) EnsureApplicationMenu();
+            return _appMenuBar as T;
+        }
         if (typeof(T) == typeof(TrayIconProvider)) return (_trayIconProvider ??= new MacTrayIconProvider(this)) as T;
         if (typeof(T) == typeof(PlatformSettings)) return (_settings ??= new MacPlatformSettings(this)) as T;
         if (typeof(T) == typeof(NotificationService)) return Notifications as T;
@@ -191,9 +195,24 @@ public sealed class MacPlatform : PlatformBackend
     }
 
     bool _running;
+    bool _launching = true;
+
+    // flush 会提交整个线程的隐式事务，只允许启动时的首个独立窗口尝试一次。
+    internal bool ClaimStartupPresentation()
+    {
+        bool first = _launching && _windows.Count == 1;
+        _launching = false;
+        return first;
+    }
+
+    // 默认菜单需要连接 AppKit 服务。没有提前请求时，等第一个窗口提交内容后再装，
+    // 且在进入事件循环前装好，托盘启动（没有窗口）也能使用 Quit 等标准动作。
+    internal void EnsureApplicationMenu() => _appMenuBar.EnsureInstalled();
 
     public override void Run()
     {
+        _launching = false;
+        EnsureApplicationMenu();
         _running = true;
         SendBool(_app, Sel("activateIgnoringOtherApps:"), 1);
         Send(_app, Sel("run"));

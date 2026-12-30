@@ -319,6 +319,135 @@ public class ReactiveTests
         }
     }
 
+    sealed class CountingDispatcher : AwAUI.Threading.IDispatcher
+    {
+        public int Checks { get; private set; }
+        readonly int _owner = Environment.CurrentManagedThreadId;
+        public bool CheckAccess()
+        {
+            Checks++;
+            return _owner == Environment.CurrentManagedThreadId;
+        }
+
+        public void Post(Action action) => throw new InvalidOperationException("Unexpected dispatch");
+    }
+
+    [Fact]
+    public void Batch_of_bindings_reuses_only_the_verified_dispatcher_on_this_thread()
+    {
+        var previous = Reactive.CurrentThreadDispatcher;
+        try
+        {
+            var dispatcher = new CountingDispatcher();
+            var root = new UIRoot(dispatcher);
+            var tick = new State<int>(0);
+            var panel = new Div();
+            for (int i = 0; i < 256; i++)
+                panel.Children.Add(Text.BindFormatted(() => tick.Value));
+            root.Mount(panel);
+            int checks = dispatcher.Checks;
+            tick.Value = 1;
+            Assert.Equal(checks, dispatcher.Checks);
+            root.RunFrame();
+            Assert.Equal(new string('1', 256), root.RootElement.TextContent);
+
+            Reactive.CurrentThreadDispatcher = new TestDispatcher();
+            checks = dispatcher.Checks;
+            tick.Value = 2;
+            Assert.True(dispatcher.Checks > checks);
+            root.RunFrame();
+            Assert.Equal(new string('2', 256), root.RootElement.TextContent);
+            root.Unmount();
+        }
+        finally
+        {
+            Reactive.CurrentThreadDispatcher = previous;
+        }
+    }
+
+    [Fact]
+    public void Binding_frame_request_can_run_a_frame_and_write_again_during_propagation()
+    {
+        var root = new UIRoot();
+        var tick = new State<int>(0);
+        root.Mount(new Div { Children = [Text.BindFormatted(() => tick.Value), Text.BindFormatted(() => tick.Value)] });
+        int requests = 0;
+        root.FrameRequested += sender =>
+        {
+            Assert.True(sender.NeedsFrame);
+            if (++requests != 1) return;
+            sender.RunFrame();
+            // 第一个绑定入队时立即请求帧，此刻第二个绑定还没收到通知。
+            Assert.Contains(sender.RootElement.TextContent, new[] { "01", "10" });
+            tick.Value = 2;
+        };
+
+        tick.Value = 1;
+        Assert.Equal(2, requests);
+        root.RunFrame();
+        Assert.Equal("22", root.RootElement.TextContent);
+        Assert.False(root.NeedsFrame);
+        root.Unmount();
+    }
+
+    [Fact]
+    public void Shared_source_dispatches_to_each_root_and_drops_detached_bindings()
+    {
+        var previous = Reactive.CurrentThreadDispatcher;
+        try
+        {
+            var firstDispatcher = new TestDispatcher();
+            var secondDispatcher = new TestDispatcher();
+            var first = new UIRoot(firstDispatcher);
+            var second = new UIRoot(secondDispatcher);
+            // 不由 State 自己封送写入，让每个根分别处理后台线程上的通知。
+            var tick = new State<int>(0, dispatcher: null, pinDispatcher: true);
+            first.Mount(Text.BindFormatted(() => tick.Value));
+            second.Mount(Text.BindFormatted(() => tick.Value));
+            tick.Value = 1;
+            first.RunFrame();
+            second.RunFrame();
+            Assert.Equal("1", first.RootElement.TextContent);
+            Assert.Equal("1", second.RootElement.TextContent);
+
+            RunOnOtherThread(() => tick.Value = 2);
+            Assert.False(first.NeedsFrame);
+            Assert.False(second.NeedsFrame);
+            second.Unmount();
+            Assert.Equal(1, secondDispatcher.Pump());
+            Assert.False(second.NeedsFrame);
+            Assert.Equal(1, firstDispatcher.Pump());
+            Assert.True(first.NeedsFrame);
+            first.RunFrame();
+            Assert.Equal("2", first.RootElement.TextContent);
+            first.Unmount();
+        }
+        finally
+        {
+            Reactive.CurrentThreadDispatcher = previous;
+        }
+    }
+
+    [Fact]
+    public void Computed_binding_checks_versions_before_reevaluating_a_batch()
+    {
+        var root = new UIRoot();
+        var tick = new State<int>(0);
+        var parity = new Computed<int>(() => tick.Value % 2);
+        int reads = 0;
+        root.Mount(Text.BindFormatted(() => { reads++; return parity.Value; }));
+        int initialReads = reads;
+        tick.Value = 2;
+        root.RunFrame();
+        Assert.Equal(initialReads, reads);
+        tick.Value = 3;
+        tick.Value = 5;
+        root.RunFrame();
+        Assert.Equal(initialReads + 1, reads);
+        Assert.Equal("1", root.RootElement.TextContent);
+        root.Unmount();
+    }
+
     static void RunOnOtherThread(Action action)
     {
         var t = new Thread(() => action());

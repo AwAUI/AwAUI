@@ -24,6 +24,15 @@ public sealed class MetalDevice : GpuDevice
     public const string RuntimeShaderCompilationSwitchName = "AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled";
     public const string GenericMetallibSwitchName = "AwAUI.Rhi.Metal.GenericMetallib.Enabled";
     public const string SharedTextureUploadEnvironmentVariable = "AWAUI_METAL_SHARED_UPLOAD";
+    internal const string ComputeSolidVariable = "AWAUI_METAL_COMPUTE_SOLID";
+    internal const string ComputeSolidSwitch = "AwAUI.Rhi.Metal.ComputeSolid.Enabled";
+
+    // 低内存发布预设可以改变默认值。仍允许在单个进程上显式关闭或开启以排查驱动差异。
+    [FeatureSwitchDefinition(ComputeSolidSwitch)]
+    static bool ComputeSolidDefault => AppContext.TryGetSwitch(ComputeSolidSwitch, out bool enabled) && enabled;
+
+    internal static bool ResolveComputeSolid(string? value, bool enabled) =>
+        value switch { "0" => false, "1" => true, _ => enabled };
 
     /// <summary>
     /// 运行时 MSL 源码编译回退开关（默认 <c>true</c>）。
@@ -41,9 +50,9 @@ public sealed class MetalDevice : GpuDevice
     public static bool IsGenericMetallibEnabled { get; } =
         !AppContext.TryGetSwitch(GenericMetallibSwitchName, out bool enabled) || enabled;
 
-    // 常规 UI 帧的实例与脏区上传通常仅数十 KB：512 KB 起步可避免 3 帧并发即常驻 12 MB+ 共享显存，
-    // 超出单块的大纹理上传仍按需向上取整到 4 KB 分配并在归还后超出上限时立即释放。
-    const int UploadChunkSize = 512 << 10;
+    // 普通窗口帧只需几十 KB。首块按 64 KB 起步，连续小上传溢出首块后仍使用 512 KB，避免碎片化。
+    internal const int SmallUploadChunkSize = 64 << 10;
+    internal const int UploadChunkSize = 512 << 10;
 
     /// <summary>
     /// 复用池中空闲上传块的总字节数上限。12 MB 足以容纳连续动画帧里的大实例/大掩码上传（如 8 MB 曲线或 4.5 MB 图表）
@@ -68,6 +77,12 @@ public sealed class MetalDevice : GpuDevice
     readonly IntPtr _capsuleVertex, _capsuleFragment;
     readonly IntPtr _fragmentFunction;
     readonly IntPtr _fragmentFastFunction;
+    readonly IntPtr _fragmentSolidFunction;
+    // 显式启用，在支持着色器写入的 Apple Silicon 窗口上尝试低内存合成。
+    readonly IntPtr _computeSolidFunction;
+    IntPtr _computeSolidPipeline;
+    bool _computeSolidAttempted;
+    internal bool ComputeSolidEnabled => _computeSolidFunction != IntPtr.Zero;
     readonly IntPtr _fragmentFilterFunction;
     readonly IntPtr _fragmentGlassFunction;
     readonly IntPtr _fragmentFbFetchFunction;
@@ -85,7 +100,8 @@ public sealed class MetalDevice : GpuDevice
     bool _binaryArchiveFlushQueued;
     readonly IntPtr[] _samplers = new IntPtr[2];
     readonly Dictionary<(GpuPipelineKind, GpuBlendState, GpuTextureFormat), IntPtr> _pipelines = new();
-    readonly IntPtr[] _pipelineCache = new IntPtr[128];
+    const int CachedPipelineCount = (int)GpuPipelineKind.QuadSolid + 1;
+    readonly IntPtr[] _pipelineCache = new IntPtr[CachedPipelineCount * 16];
     readonly Queue<MetalSubmission> _inFlight = new();
     ulong _nextSubmissionSerial = 1;
     ulong _completedSubmissionSerial;
@@ -96,7 +112,7 @@ public sealed class MetalDevice : GpuDevice
     readonly string _name;
     bool _disposed;
 
-    MetalDevice(IntPtr device, string? metallibPath)
+    MetalDevice(IntPtr device, string? metallibPath, bool computeSolid)
     {
         _device = device;
         using (AutoreleasePool.Push())
@@ -153,6 +169,10 @@ public sealed class MetalDevice : GpuDevice
             _capsuleVertex = TryNewFunction(MetalShaders.CapsuleVertex);
             _capsuleFragment = TryNewFunction(MetalShaders.CapsuleFragment);
             _fragmentFastFunction = TryNewFunction(MetalShaders.FragmentFastFunction);
+            _fragmentSolidFunction = TryNewFunction(MetalShaders.FragmentSolidFunction);
+            if (OperatingSystem.IsMacOS() && _hasUnifiedMemory && hwFbFetch
+                && _fragmentSolidFunction != IntPtr.Zero && computeSolid)
+                _computeSolidFunction = TryNewFunction("quad_solid_tiles");
             _fragmentFilterFunction = TryNewFunction(MetalShaders.FragmentFilterFunction);
             _fragmentGlassFunction = TryNewFunction(MetalShaders.FragmentGlassFunction);
             _fragmentFbFetchFunction = hwFbFetch ? TryNewFunction(MetalShaders.FragmentFbFetchFunction) : IntPtr.Zero;
@@ -173,6 +193,7 @@ public sealed class MetalDevice : GpuDevice
             supportsCapsuleQuad: true,
             supportsMaxBlend: true)
         {
+            SupportsSolidQuads = hasSpecialized && _fragmentSolidFunction != IntPtr.Zero,
             SupportsCircleRuns = _circleVertex != IntPtr.Zero && _circleFragment != IntPtr.Zero,
             SupportsSegmentCapQuad = _capsuleVertex != IntPtr.Zero && _capsuleFragment != IntPtr.Zero,
             SupportsCapsuleRuns = _capsuleVertex != IntPtr.Zero && _capsuleFragment != IntPtr.Zero,
@@ -185,11 +206,16 @@ public sealed class MetalDevice : GpuDevice
                 IsRuntimeShaderCompilationEnabled,
         };
         // PerspectiveQuad 管线按需延迟构建（Pipeline() 首次访问时创建并写入归档），避免常规 2D 窗口冷启动编译 4 个 3D PSO。
-        // 非阻塞后台预热常规 2D 首帧主路径管线（QuadFast / Quad），与 CreateWindow / 首帧构建重叠且不阻塞 MetalDevice 返回。
-        var primaryKind = hasSpecialized ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
+        // 非阻塞后台预热常规 2D 首帧主路径。外部旧版 metallib 不含精简着色器时仍使用原管线。
+        var primaryKind = Capabilities.SupportsSolidQuads ? GpuPipelineKind.QuadSolid
+            : hasSpecialized ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
         System.Threading.Tasks.Task.Run(() =>
         {
-            try { _ = Pipeline(primaryKind, GpuBlendState.PremultipliedOver, GpuTextureFormat.Bgra8Unorm); }
+            try
+            {
+                if (!ComputeSolidEnabled || GetComputeSolidPipeline() == IntPtr.Zero)
+                    _ = Pipeline(primaryKind, GpuBlendState.PremultipliedOver, GpuTextureFormat.Bgra8Unorm);
+            }
             catch { }
         });
     }
@@ -549,7 +575,10 @@ public sealed class MetalDevice : GpuDevice
     /// 创建系统默认 Metal 设备，并优先从 <paramref name="metallibPath"/>（或应用包内 <c>default.metallib</c>）加载预编译着色器库；
     /// 找不到匹配着色器时自动回退到运行时 MSL 源码编译。
     /// </summary>
-    public static MetalDevice Create(string? metallibPath)
+    public static MetalDevice Create(string? metallibPath) =>
+        Create(metallibPath, ResolveComputeSolid(Environment.GetEnvironmentVariable(ComputeSolidVariable), ComputeSolidDefault));
+
+    internal static MetalDevice Create(string? metallibPath, bool computeSolid)
     {
         if (!IsApplePlatform())
             throw new PlatformNotSupportedException("Metal is only available on Apple platforms.");
@@ -558,7 +587,7 @@ public sealed class MetalDevice : GpuDevice
         if (device == IntPtr.Zero) throw new PlatformNotSupportedException("No Metal device is available.");
         try
         {
-            return new MetalDevice(device, metallibPath);
+            return new MetalDevice(device, metallibPath, computeSolid);
         }
         catch
         {
@@ -805,9 +834,9 @@ public sealed class MetalDevice : GpuDevice
 
     /// <summary>
     /// 租用至少 <paramref name="minSize"/> 字节的上传块：复用能装下的最小空闲块，没有时新建
-    /// （默认 4 MB，更大的请求按需向上取整到 4 KB）。
+    /// （首块按 64 KB 至 512 KB 分档，更大的请求按需向上取整到 4 KB）。
     /// </summary>
-    internal UploadChunk RentChunk(int minSize)
+    internal UploadChunk RentChunk(int minSize, bool first)
     {
         long seq = ++_uploadSeq;
         int best = -1;
@@ -826,7 +855,9 @@ public sealed class MetalDevice : GpuDevice
             c.LastUsedSeq = seq;
             return c;
         }
-        int alloc = Math.Max(UploadChunkSize, AlignUp(minSize, 4096));
+        int alloc = first && minSize <= UploadChunkSize
+            ? AlignUp(minSize, SmallUploadChunkSize)
+            : Math.Max(UploadChunkSize, AlignUp(minSize, 4096));
         var buffer = Send(_device, Sel("newBufferWithLength:options:"), (ulong)alloc, Mtl.ResourceUploadOptions);
         if (buffer == IntPtr.Zero) throw new GpuException($"Could not allocate a {alloc}-byte upload buffer.");
         UploadChunkCount++;
@@ -925,7 +956,7 @@ public sealed class MetalDevice : GpuDevice
     }
 
     internal static int TryGetPipelineCacheIndex(GpuPipelineKind kind, GpuBlendState blend, GpuTextureFormat format) =>
-        (uint)kind < 8u && (uint)blend < 4u && (uint)format < 4u
+        (uint)kind < CachedPipelineCount && (uint)blend < 4u && (uint)format < 4u
             ? ((int)kind << 4) | ((int)blend << 2) | (int)format
             : -1;
 
@@ -959,6 +990,7 @@ public sealed class MetalDevice : GpuDevice
                     GpuPipelineKind.CircleRun => _circleFragment,
                     GpuPipelineKind.CapsuleRun => _capsuleFragment,
                     GpuPipelineKind.QuadFast when _fragmentFastFunction != IntPtr.Zero => _fragmentFastFunction,
+                    GpuPipelineKind.QuadSolid when _fragmentSolidFunction != IntPtr.Zero => _fragmentSolidFunction,
                     GpuPipelineKind.QuadFilter when _fragmentFilterFunction != IntPtr.Zero => _fragmentFilterFunction,
                     GpuPipelineKind.QuadGlass => _fragmentGlassFunction,
                     GpuPipelineKind.QuadLcd => EnsureFragmentLcdFunction(),
@@ -1117,6 +1149,26 @@ public sealed class MetalDevice : GpuDevice
         }
     }
 
+    internal IntPtr GetComputeSolidPipeline()
+    {
+        lock (_pipelines)
+        {
+            if (_disposed || !ComputeSolidEnabled) return IntPtr.Zero;
+            if (_computeSolidAttempted) return _computeSolidPipeline;
+            _computeSolidAttempted = true;
+            using (AutoreleasePool.Push())
+            {
+                var p = Send(_device, Sel("newComputePipelineStateWithFunction:error:"), _computeSolidFunction, IntPtr.Zero);
+                if (p != IntPtr.Zero && SendULong(p, Sel("maxTotalThreadsPerThreadgroup")) < 256)
+                {
+                    Release(p);
+                    return IntPtr.Zero;
+                }
+                return _computeSolidPipeline = p;
+            }
+        }
+    }
+
     IntPtr NewFunction(string name)
     {
         var f = TryNewFunction(name);
@@ -1175,6 +1227,9 @@ public sealed class MetalDevice : GpuDevice
         if (_perspectiveVertexFunction != IntPtr.Zero) Release(_perspectiveVertexFunction);
         if (_perspectiveFragmentFunction != IntPtr.Zero) Release(_perspectiveFragmentFunction);
         if (_fragmentFastFunction != IntPtr.Zero) Release(_fragmentFastFunction);
+        if (_fragmentSolidFunction != IntPtr.Zero) Release(_fragmentSolidFunction);
+        if (_computeSolidPipeline != IntPtr.Zero) Release(_computeSolidPipeline);
+        if (_computeSolidFunction != IntPtr.Zero) Release(_computeSolidFunction);
         if (_fragmentFilterFunction != IntPtr.Zero) Release(_fragmentFilterFunction);
         if (_fragmentGlassFunction != IntPtr.Zero) Release(_fragmentGlassFunction);
         if (_fragmentLcdFunction != IntPtr.Zero) Release(_fragmentLcdFunction);
@@ -1236,6 +1291,8 @@ internal sealed class MetalTexture : GpuTexture
 
     /// <summary>统一内存上用共享存储、由 replaceRegion 立即从 CPU 写入。</summary>
     public bool DirectCpuUpload { get; }
+
+    internal bool WritableDrawable { get; init; }
 
     internal ulong LastGpuUseSerial;
 

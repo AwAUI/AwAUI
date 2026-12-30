@@ -133,6 +133,48 @@ public sealed class CssTokenizer
         }
     }
 
+    // 解析器只在声明与嵌套规则之间回退，位置均来自同一分词器的记号边界。
+    internal int Position { get => _pos; set => _pos = value; }
+
+    // 仅在记号边界且文法确定会丢弃这个标点时调用。遇到注释等仍由 Next 处理。
+    internal bool TryConsumePunctuation(char c)
+    {
+        if (_pos >= _s.Length || _s[_pos] != c) return false;
+        _pos++;
+        return true;
+    }
+
+    // 常用的 ASCII 属性名紧接冒号。其余形式（转义、注释、空白等）交给常规分词器。
+    internal bool TryConsumeDeclarationHead(out string name, out SourceRange range)
+    {
+        int start = _pos;
+        if (StartsIdentSequence(start))
+        {
+            int length = _s.AsSpan(start).IndexOfAnyExcept(s_asciiIdentChars);
+            if (length > 0 && _s[start + length] == ':')
+            {
+                name = Name(start, length);
+                range = _src.GetRange(start, start + length);
+                _pos = start + length + 1;
+                return true;
+            }
+        }
+        name = string.Empty;
+        range = default;
+        return false;
+    }
+
+    /// <summary>只在文法明确丢弃空白处使用，避免为缩进与分隔空白创建记号。</summary>
+    internal void SkipWhitespace()
+    {
+        while (true)
+        {
+            ConsumeComments();
+            if (!IsWhitespace(At(_pos))) return;
+            do { _pos++; } while (IsWhitespace(At(_pos)));
+        }
+    }
+
     // ---- 记号构造 ----
 
     CssToken Make(CssTokenType type, int start) => new(type, _src.GetRange(start, _pos));

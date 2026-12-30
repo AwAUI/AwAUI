@@ -157,6 +157,12 @@ public sealed partial class LayoutEngine
     {
         if (leaf is null || leaf.ChildCount != 0 || IsInlineContent(leaf))
             return false;
+        return TryRelayoutSingleFlexLeaf(leaf) || TryRelayoutCleanParentCore(leaf, parentClipsOverflow);
+    }
+
+    // 完整重排需在栈上备份父盒约束缓存。频繁变化的单行文字通常不需要这块栈帧。
+    bool TryRelayoutCleanParentCore(LayoutNode leaf, bool parentClipsOverflow)
+    {
         if (leaf.Style.Position is Position.Absolute or Position.Fixed)
             return false;
         var parent = leaf.Parent;
@@ -997,9 +1003,26 @@ public sealed partial class LayoutEngine
     /// </summary>
     static bool RoundNode(LayoutNode n, float parentAbsX, float parentAbsY, float parentDevX, float parentDevY, float scale)
     {
-        RuntimeHelpers.EnsureSufficientExecutionStack();
         float absX = parentAbsX + n._x, absY = parentAbsY + n._y;
         float dl = DevicePixel(absX, scale), dt = DevicePixel(absY, scale);
+        // 单项 Flex 的局部重排只写叶子的 X 和宽度。先检查容器和上一级原点是否仍然一致；
+        // 祖先移动、换缩放、重新布局或连续多次局部重排均走完整取整。
+        if (n.SingleLeafWidthChanged && n._roundScale == scale && n._roundAbsX == absX && n._roundAbsY == absY
+            && n._snapX == (dl - parentDevX) / scale && n._snapY == (dt - parentDevY) / scale
+            && n.GetChild(0) is { _subtreeNeedsRound: true } leaf && leaf._roundScale == scale
+            && leaf._roundAbsY == absY + leaf._y && leaf._snapY == (DevicePixel(leaf._roundAbsY, scale) - dt) / scale)
+        {
+            float x = absX + leaf._x;
+            float left = DevicePixel(x, scale);
+            float offset = (left - dl) / scale, width = (DevicePixel(x + leaf._w, scale) - left) / scale;
+            bool changed = leaf._snapX != offset || leaf._snapW != width;
+            leaf._roundAbsX = x;
+            leaf._snapX = offset;
+            leaf._snapW = width;
+            leaf._subtreeNeedsRound = n._subtreeNeedsRound = false;
+            leaf._geometryDirty = n._geometryDirty = n._subtreeHasGeometryDirty = changed;
+            return changed;
+        }
         float dr = DevicePixel(absX + n._w, scale), db = DevicePixel(absY + n._h, scale);
         float snapX = (dl - parentDevX) / scale, snapY = (dt - parentDevY) / scale, snapW = (dr - dl) / scale, snapH = (db - dt) / scale;
         // 内容盒相对边框盒的内缩（边框 + 内边距）：边框盒不变而内边距变了（border-box 尺寸固定的叶子）时内容盒也变了
@@ -1024,6 +1047,8 @@ public sealed partial class LayoutEngine
 
         bool childChanged = false;
         var children = n.ChildList;
+        // 叶子、未改动的子树和单项局部对齐不递归。每个将继续下探的容器仍检查一次。
+        if (children.Count > 0) RuntimeHelpers.EnsureSufficientExecutionStack();
         for (int i = 0; i < children.Count; i++)
             if (RoundNode(children[i], absX, absY, dl, dt, scale)) childChanged = true;
         n._roundAbsX = absX;
@@ -1061,9 +1086,10 @@ public sealed partial class LayoutEngine
     /// （同 <see cref="MatrixExtensions.PreTranslate"/>）取该整数。否则父盒整体平移整数个设备像素时，落在半像素上的子盒
     /// （1.5 倍下 1px 边框之内的子盒）会随位置时而向上、时而向下对齐，相对父盒的偏移与对齐尺寸随之变化，父盒的录制单元只能重录。
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static float DevicePixel(float value, float scale)
     {
         float d = value * scale + 0.5f;
-        return MatrixExtensions.IsNearInteger(d, out float rounded) ? rounded : (float)Math.Floor(d);
+        return MatrixExtensions.IsNearInteger(d, out float rounded) ? rounded : MathF.Floor(d);
     }
 }

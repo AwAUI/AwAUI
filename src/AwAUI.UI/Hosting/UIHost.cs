@@ -1585,6 +1585,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     // ------------------------------------------------------------ IWindowEvents
 
+    // 未挂载时也会录制窗口底色。挂载后是否留白由应用决定，实际提交仍由 PreparePresent / OnPresented 确认。
+    bool IWindowEvents.CanPresentInitialFrameEarly => Root.RootNode is not null;
+
     void IWindowEvents.OnFrame(TimeSpan timestamp) => RunFrameCore(timestamp);
 
     void IWindowEvents.OnResized(Size clientSize, double scale)

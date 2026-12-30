@@ -285,6 +285,7 @@ internal sealed partial class FrameRecorder
     readonly bool _supportsFramebufferFetch;
     readonly bool _supportsFusedFilterLayer;
     readonly bool _supportsSpecializedPipelines;
+    readonly bool _supportsSolidQuads;
     readonly bool _supportsPerspectiveQuad;
     readonly bool _supportsCapsuleQuad;
     readonly bool _supportsSegmentCapQuad;
@@ -300,7 +301,13 @@ internal sealed partial class FrameRecorder
     internal bool UseNativeGlyphRasterization
     {
         get => _glyphRasterizer.UseNativeGlyphRasterization;
-        set => _glyphRasterizer.UseNativeGlyphRasterization = value;
+        set
+        {
+            if (_glyphRasterizer.UseNativeGlyphRasterization == value) return;
+            _glyphRasterizer.UseNativeGlyphRasterization = value;
+            // Different rasterizers can produce different mask offsets and dimensions.
+            _horizontalRuns = null;
+        }
     }
 
     public FrameRecorder(MaskAtlas atlas, GradientLuts luts, GlyphCache glyphCache, PathMaskCache pathCache, Action<string>? degraded, GpuCapabilities? capabilities = null)
@@ -318,6 +325,7 @@ internal sealed partial class FrameRecorder
         _supportsFramebufferFetch = capabilities?.SupportsFramebufferFetch ?? false;
         _supportsFusedFilterLayer = capabilities?.SupportsFusedFilterLayer ?? false;
         _supportsSpecializedPipelines = capabilities?.SupportsSpecializedPipelines ?? false;
+        _supportsSolidQuads = capabilities?.SupportsSolidQuads ?? false;
         _supportsPerspectiveQuad = capabilities?.SupportsPerspectiveQuad ?? false;
         _supportsCapsuleQuad = capabilities?.SupportsCapsuleQuad ?? false;
         _supportsSegmentCapQuad = capabilities?.SupportsSegmentCapQuad ?? false;
@@ -2234,6 +2242,7 @@ internal sealed partial class FrameRecorder
     bool FillSolidRectRun(ref DisplayListReader reader, FillRectCmd cmd, bool aa, scoped ReadOnlySpan<Rect> batch = default)
     {
         int batchIndex = 1;
+        int first = _graph.InstanceCount;
         var ctm = _state.Ctm;
         float sx = ctm.M11, sy = ctm.M22, tx = ctm.M31, ty = ctm.M32;
         var clip = _state.Clip;
@@ -2366,6 +2375,7 @@ internal sealed partial class FrameRecorder
                 runCount,
                 new PixelRect(runMinX, runMinY, runMaxX - runMinX, runMaxY - runMinY));
         }
+        if (_supportsSolidQuads && clipVec.W == 0) _graph.ConfirmSolidRun(first);
         // 包内没有下一个命令头来触发超限检查。
         return batchIndex >= batch.Length || ConsumeDrawBudget(maxInstancePixels);
     }
@@ -3733,6 +3743,7 @@ internal sealed partial class FrameRecorder
         _nestedMaskRoundClips.Clear();
         _backdropClips.Clear();
         _capsulePolylineCache.Clear();
+        _horizontalRuns = null;
         _shadows.ClearCache();
         InvalidateTemplate();
         _curveMasks = null;

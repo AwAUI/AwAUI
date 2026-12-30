@@ -10,6 +10,33 @@ public class ParserTests
     static bool Has(StyleSheet s, string code) => s.Diagnostics.Any(d => d.Code == code);
 
     [Fact]
+    public void Speculative_declaration_preserves_nested_selector_whitespace_and_source_ranges()
+    {
+        const string text = "\uFEFF.a {\r\n /*prefix*/ button:hover span { margin /*a*/ : /*b*/ 0 auto; } }";
+        var sheet = StyleSheet.Parse(text);
+        Assert.Empty(sheet.Diagnostics);
+        var nested = Style(Assert.Single(Style(Assert.Single(sheet.Rules)).ChildRules));
+        Assert.Equal("button:hover span", nested.SelectorText);
+        var margin = Assert.Single(nested.Declarations);
+        Assert.Equal("0 auto", margin.ValueText);
+        Assert.Equal(text.IndexOf("0 auto", StringComparison.Ordinal), margin.ValueRange.Start.Offset);
+        Assert.Equal(2, margin.ValueRange.Start.Line);
+    }
+
+    [Fact]
+    public void Rewinding_a_failed_declaration_reports_lexical_errors_once_before_parser_errors()
+    {
+        const string text = ".a { bad; button:foo(url(bad url)) { x: 1; } } /*";
+        var lexical = new List<CssDiagnostic>();
+        CssTokenizer.Tokenize(text, lexical);
+        Assert.Equal(2, lexical.Count);
+        var actual = StyleSheet.Parse(text).Diagnostics;
+        Assert.True(actual.Count > lexical.Count);
+        Assert.Equal(lexical.Select(d => (d.Message, d.Range)), actual.Take(2).Select(d => (d.Message, d.Range)));
+        Assert.DoesNotContain(actual.Skip(2), d => lexical.Any(l => l.Message == d.Message));
+    }
+
+    [Fact]
     public void Basic_rule_with_declarations()
     {
         var s = StyleSheet.Parse(".a { color: red; margin: 0 auto !important }");

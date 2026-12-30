@@ -145,9 +145,9 @@ public class Element
 
     // 低频状态按需分配：绝大多数元素（文本、普通容器行）无 id、内联样式、属性、事件处理器、滚动控制器、手势或无障碍覆盖，
     // 移入附加对象后每个 Element 从 272 B 缩减至 ~136 B。
-    // 仅有 id 或内联样式时直接保存字符串；设置其他属性时再展开完整状态。
+    // 仅有 id、内联样式或响应式直绑时，直接保存字符串或观察者链表。混用时再展开完整状态。
     const byte ElemFlagInlineStyle = 32;
-    union ElementData(string, ElementRare);
+    union ElementData(string, ElementRare, ElementBindingObserver);
     ElementData _data;
     ElementRare? _rare => _data.Value as ElementRare;
     ElementRare Rare => _rare ?? ExpandData();
@@ -160,6 +160,8 @@ public class Element
             if ((_elemFlags & ElemFlagInlineStyle) != 0) rare.InlineStyle = value;
             else rare.Id = value;
         }
+        else if (_data.Value is ElementBindingObserver head)
+            rare.Bindings = head;
         _data = rare;
         _elemFlags &= unchecked((byte)~ElemFlagInlineStyle);
         return rare;
@@ -367,7 +369,7 @@ public class Element
             else return ulong.MaxValue;
             if (_classes.Length != 0) m |= s_classBit;
             var data = _data.Value;
-            if (data is null) return m;
+            if (data is null or ElementBindingObserver) return m;
             if (data is string) return m | ((_elemFlags & ElemFlagInlineStyle) != 0 ? s_styleBit : s_idBit);
             var r = (ElementRare)data;
             if (r.Id is not null) m |= s_idBit;
@@ -1558,7 +1560,7 @@ public class Element
 
     // 宽容器只登记少量脏分支。无索引或索引溢出时仍按原来的脏标记遍历全部子节点。
     internal List<Element>? DirtyBranches =>
-        _descendantDirty != ElementDirtyFlags.None && (_dirty & ElementDirtyFlags.Children) == 0
+        _children.Count >= 64 && _descendantDirty != ElementDirtyFlags.None && (_dirty & ElementDirtyFlags.Children) == 0
         && _rare?.DirtyBranches is { Count: > 0 } branches ? branches : null;
 
     void NoteDirtyChild(Element child)
@@ -1892,18 +1894,32 @@ public class Element
     /// <summary>元素挂接到根或从根摘离时由 <see cref="SetRootRecursive"/> 调用。</summary>
     internal virtual void OnRootChanged(UIRoot? oldRoot, UIRoot? newRoot) { }
 
+    ElementBindingObserver? Bindings
+    {
+        get => _data.Value as ElementBindingObserver ?? _rare?.Bindings;
+        set
+        {
+            if (_data.Value is null or ElementBindingObserver)
+            {
+                if (value is null) _data = default;
+                else _data = value;
+            }
+            else Rare.Bindings = value;
+        }
+    }
+
     /// <summary>配置或移除细粒度响应式直绑（类名、内联样式或文本内容）。</summary>
     internal void SetBinding(ElementBindingTarget target, Func<string?>? getter)
     {
+        var head = Bindings;
         if (getter is null)
         {
-            if (_rare?.Bindings is null) return;
             ElementBindingObserver? prev = null;
-            for (var cur = _rare.Bindings; cur is not null; cur = cur._next)
+            for (var cur = head; cur is not null; cur = cur._next)
             {
                 if (cur.Target == target)
                 {
-                    if (prev is null) _rare.Bindings = cur._next;
+                    if (prev is null) Bindings = cur._next;
                     else prev._next = cur._next;
                     cur._next = null;
                     cur.Dispose();
@@ -1914,8 +1930,7 @@ public class Element
             return;
         }
 
-        var r = Rare;
-        for (var cur = r.Bindings; cur is not null; cur = cur._next)
+        for (var cur = head; cur is not null; cur = cur._next)
         {
             if (cur.Target == target)
             {
@@ -1924,8 +1939,8 @@ public class Element
             }
         }
 
-        var obs = new ElementBindingObserver(this, target, getter) { _next = r.Bindings };
-        r.Bindings = obs;
+        var obs = new ElementBindingObserver(this, target, getter) { _next = head };
+        Bindings = obs;
         obs.EvaluateAndApply();
     }
 
@@ -1934,7 +1949,7 @@ public class Element
     {
         get
         {
-            for (var cur = _rare?.Bindings; cur is not null; cur = cur._next)
+            for (var cur = Bindings; cur is not null; cur = cur._next)
                 if (cur.Target == ElementBindingTarget.TextContent) return true;
             return false;
         }
@@ -1948,8 +1963,8 @@ public class Element
             SetBinding(ElementBindingTarget.TextContent, null);
             return;
         }
-        var r = Rare;
-        for (var cur = r.Bindings; cur is not null; cur = cur._next)
+        var head = Bindings;
+        for (var cur = head; cur is not null; cur = cur._next)
         {
             if (cur.Target == ElementBindingTarget.TextContent)
             {
@@ -1957,14 +1972,14 @@ public class Element
                 return;
             }
         }
-        var obs = new ElementBindingObserver(this, writer) { _next = r.Bindings };
-        r.Bindings = obs;
+        var obs = new ElementBindingObserver(this, writer) { _next = head };
+        Bindings = obs;
         obs.EvaluateAndApply();
     }
 
     void NotifyBindingsRootChanged(UIRoot? newRoot)
     {
-        for (var cur = _rare?.Bindings; cur is not null; cur = cur._next)
+        for (var cur = Bindings; cur is not null; cur = cur._next)
         {
             if (newRoot is not null) cur.OnAttached(newRoot);
             else cur.OnDetached();
@@ -1993,6 +2008,7 @@ public class Element
                 }
                 if (tr.Bindings is not null || tr.VisualBinding is not null) top.NotifyBindingsRootChanged(root);
             }
+            else if (top._data.Value is ElementBindingObserver) top.NotifyBindingsRootChanged(root);
             top.OnRootChanged(topOld, root);
             return;
         }
@@ -2017,6 +2033,7 @@ public class Element
                     }
                     if (er.Bindings is not null || er.VisualBinding is not null) e.NotifyBindingsRootChanged(root);
                 }
+                else if (e._data.Value is ElementBindingObserver) e.NotifyBindingsRootChanged(root);
                 e.OnRootChanged(oldRoot, root);
                 var ch = e._children;
                 for (int i = 0; i < ch.Count; i++)
@@ -2193,15 +2210,7 @@ public sealed class TextElement : Element
         _hasFormattedChars = false;
         _formattedLength = 0;
         _content = content;
-        if (Render is { HasLiveTextSlot: true } && Children.Count == 0 && Root is { } liveRoot)
-        {
-            MarkDirty(ElementDirtyFlags.LiveText);
-            liveRoot.ScheduleLiveText(this);
-            liveRoot.NotifyTextChanged(this);
-            return;
-        }
-        MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
-        Root?.NotifyTextChanged(this);
+        NotifyContentChanged();
     }
 
     /// <summary>零字符串分配地写入格式化后的文本字符跨度（design/39 D87）。</summary>
@@ -2217,15 +2226,34 @@ public sealed class TextElement : Element
         _formattedLength = chars.Length;
         _hasFormattedChars = true;
         _content = null;
-        if (Render is { HasLiveTextSlot: true } && Children.Count == 0 && Root is { } liveRoot)
+        NotifyContentChanged();
+    }
+
+    void NotifyContentChanged()
+    {
+        var box = Render;
+        var root = Root;
+        bool live = box is { HasLiveTextSlot: true } && ChildCount == 0 && root is not null;
+        var flags = live ? ElementDirtyFlags.LiveText : ElementDirtyFlags.Layout | ElementDirtyFlags.Paint;
+        // 帧内批量绑定无需逐项请求下一帧。保留脏位冒泡、宽父节点的脏子项索引和文本通知。
+        if (root is { IsInFrame: true, TrackInvalidation: false })
         {
-            MarkDirty(ElementDirtyFlags.LiveText);
-            liveRoot.ScheduleLiveText(this);
-            liveRoot.NotifyTextChanged(this);
-            return;
+            MarkDirtyQuiet(flags);
+            if (live) root.EnqueueLiveText(this, box!);
+            root.NotifyTextChanged(this);
         }
-        MarkDirty(ElementDirtyFlags.Layout | ElementDirtyFlags.Paint);
-        Root?.NotifyTextChanged(this);
+        else if (live)
+        {
+            // 帧外 MarkDirty 可能同步运行宿主代码，入队前仍需复核挂载和渲染盒。
+            MarkDirty(flags);
+            root!.ScheduleLiveText(this);
+            root.NotifyTextChanged(this);
+        }
+        else
+        {
+            MarkDirty(flags);
+            Root?.NotifyTextChanged(this);
+        }
     }
 }
 

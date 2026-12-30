@@ -274,6 +274,58 @@ public class PackagingTests
     }
 
     [Theory]
+    [InlineData("osx-arm64", "Exe", true, true, false, "false", "2097152")]
+    [InlineData("osx-x64", "WinExe", true, true, true, "false", "2097152")]
+    [InlineData("osx-arm64", "Exe", true, false, false, "", "")]
+    [InlineData("osx-arm64", "Exe", false, true, false, "", "")]
+    [InlineData("osx-arm64", "Library", true, true, true, "", "")]
+    [InlineData("linux-x64", "Exe", true, true, true, "", "")]
+    [InlineData("win-x64", "Exe", true, true, false, "", "")]
+    [InlineData("ios-arm64", "Exe", true, true, false, "", "")]
+    [InlineData("osx-arm64", "Exe", true, true, false, "true", "4194304", true)]
+    [InlineData("osx-arm64", "Exe", true, true, true, "true", "4194304", true)]
+    public void Low_memory_preset_is_opt_in_for_macos_native_aot_and_respects_overrides(
+        string rid, string outputType, bool aot, bool lowMemory, bool lateImport,
+        string dehydrate, string budget, bool explicitSettings = false)
+    {
+        // NuGet imports props before the project body, samples/Directory.Build.targets imports them afterwards.
+        using var temp = new TempDirectory();
+        string project = temp.WriteFile("Preset.proj", """
+            <Project>
+              <Import Project="$(PresetProps)" Condition="'$(LateImport)' != 'true'" />
+              <PropertyGroup>
+                <OutputType>$(ApplicationType)</OutputType>
+                <RuntimeIdentifier>$(Rid)</RuntimeIdentifier>
+                <AwAUILowMemory>$(OptIn)</AwAUILowMemory>
+                <IlcDehydrate Condition="'$(ExplicitSettings)' == 'true'">true</IlcDehydrate>
+              </PropertyGroup>
+              <ItemGroup Condition="'$(ExplicitSettings)' == 'true'">
+                <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="4194304" />
+                <RuntimeHostConfigurationOption Include="AwAUI.Rhi.Metal.ComputeSolid.Enabled" Value="false" />
+              </ItemGroup>
+              <Import Project="$(PresetProps)" Condition="'$(LateImport)' == 'true'" />
+              <Target Name="WriteIlcRspFileForCompilation" />
+            </Project>
+            """);
+        DotnetResult result = DotnetProcess.Run(TestRepository.Root, "msbuild", project, "--nologo",
+            "-t:WriteIlcRspFileForCompilation", "-getProperty:IlcDehydrate", "-getItem:RuntimeHostConfigurationOption",
+            "-p:PresetProps=" + Path.Combine(TestRepository.Root, "src", "AwAUI.Desktop", "buildTransitive", "AwAUI.Desktop.props"),
+            "-p:Rid=" + rid, "-p:ApplicationType=" + outputType, "-p:NativeAot=" + aot,
+            "-p:OptIn=" + lowMemory, "-p:LateImport=" + lateImport, "-p:ExplicitSettings=" + explicitSettings);
+        Assert.True(result.ExitCode == 0, result.Describe());
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.Equal(dehydrate, json.RootElement.GetProperty("Properties").GetProperty("IlcDehydrate").GetString());
+        var options = json.RootElement.GetProperty("Items").GetProperty("RuntimeHostConfigurationOption").EnumerateArray()
+            .Where(item => item.GetProperty("Identity").GetString() == "System.GC.Gen0MaxBudget");
+        if (budget.Length == 0) Assert.Empty(options);
+        else Assert.Equal(budget, Assert.Single(options).GetProperty("Value").GetString());
+        var compute = json.RootElement.GetProperty("Items").GetProperty("RuntimeHostConfigurationOption").EnumerateArray()
+            .Where(item => item.GetProperty("Identity").GetString() == "AwAUI.Rhi.Metal.ComputeSolid.Enabled");
+        if (budget.Length == 0) Assert.Empty(compute);
+        else Assert.Equal(explicitSettings ? "false" : "true", Assert.Single(compute).GetProperty("Value").GetString());
+    }
+
+    [Theory]
     [InlineData("src/AwAUI.Desktop/buildTransitive/AwAUI.Desktop.props")]
     [InlineData("templates/awaui-cross/Directory.Build.props")]
     public void Size_optimized_preset_keeps_the_local_time_zone(string props)

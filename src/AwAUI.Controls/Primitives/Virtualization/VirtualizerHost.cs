@@ -100,8 +100,7 @@ internal sealed class VirtualizerHost
         SyncViewport();
         Range = _virtualizer.GetRange();
         _rows.Clear();
-        _items.Clear();
-        foreach (var item in _virtualizer.GetVirtualItems()) _items.Add(item);
+        _virtualizer.FillItems(Range, _items);
         if ((uint)includeIndex < (uint)count && !Contains(includeIndex))
         {
             _items.Add(_virtualizer.GetItem(includeIndex));

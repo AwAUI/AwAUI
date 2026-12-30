@@ -12,7 +12,7 @@ namespace AwAUI.Rhi.Metal;
 /// 显式 <see cref="GpuCommandList.UploadTextureImmediate"/> 在统一内存的共享纹理上改用 replaceRegion。
 /// 同一时间最多一个打开的编码器：blit 编码器在连续的上传 / 拷贝之间复用，开始渲染通道或提交时结束。
 /// </summary>
-internal sealed unsafe class MetalCommandList : GpuCommandList
+internal sealed unsafe partial class MetalCommandList : GpuCommandList, ISolidFrameEncoder
 {
     readonly MetalDevice _device;
     readonly List<UploadChunk> _chunks = new();
@@ -91,7 +91,7 @@ internal sealed unsafe class MetalCommandList : GpuCommandList
                 return (last, o);
             }
         }
-        var chunk = _device.RentChunk(size);
+        var chunk = _device.RentChunk(size, first: _chunks.Count == 0);
         chunk.Used = size;
         _chunks.Add(chunk);
         return (chunk, 0);

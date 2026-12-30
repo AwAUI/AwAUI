@@ -511,6 +511,28 @@ public partial class ImageDrawTests
     }
 
     [Fact]
+    public void Startup_content_requires_a_mounted_root_and_allows_intentional_blank_content()
+    {
+        var window = new HeadlessPlatform().CreateWindow(new WindowOptions { Size = new Size(100, 80) });
+        using var host = new UIHost(window, new DroppingBackend(), new TestTextEngine());
+        var events = (IWindowEvents)host;
+        host.AddStyleSheet(AwAUI.Css.StyleSheet.Parse(".box { background-color: red; width: 6px; height: 5px; }"));
+        window.Show();
+        host.RunFrame();
+        Assert.Null(host.Root.RootNode);
+        Assert.False(events.CanPresentInitialFrameEarly);
+        host.Mount(new Div { Style = "display: none" });
+        host.RunFrame();
+        Assert.NotNull(host.Root.RootNode);
+        Assert.True(events.CanPresentInitialFrameEarly);
+        host.Mount(new Div { Class = "box" });
+        host.RunFrame();
+        Assert.True(events.CanPresentInitialFrameEarly);
+        host.Unmount();
+        Assert.False(events.CanPresentInitialFrameEarly);
+    }
+
+    [Fact]
     public void Static_window_waits_for_configure_then_commits_first_successful_buffer()
     {
         var platform = new HeadlessPlatform();

@@ -78,6 +78,8 @@ public enum GpuPipelineKind : byte
     QuadLcd,
     /// <summary>每批 3 个 float4（裁剪、预乘颜色、半径与线帽），随后每实例 1 个 float4（设备空间线段 ax,ay,bx,by）。</summary>
     CapsuleRun,
+    /// <summary>仅含纯色矩形、抗锯齿圆角矩形和未拉伸的 A8 掩码，无额外裁剪。实例布局与 QuadFast 相同。</summary>
+    QuadSolid,
 }
 
 /// <summary>固定功能混合状态。片元着色器输出预乘颜色。</summary>

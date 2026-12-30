@@ -6,7 +6,7 @@ using AwAUI.Css.Selectors;
 namespace AwAUI.Css.Syntax;
 
 /// <summary>
-/// CSS Syntax 3 §5 的解析算法（含 CSS Nesting 的块内容算法）。在完整的记号列表上工作，以便「标记/恢复」。
+/// CSS Syntax 3 §5 的解析算法（含 CSS Nesting 的块内容算法）。按需读取记号，仅在声明与嵌套规则有歧义时标记和恢复分词器。
 /// 结构化的 at 规则（@media、@layer、@keyframes、@font-face、@import）在此处落为强类型规则。
 /// </summary>
 internal sealed class CssParser
@@ -34,9 +34,15 @@ internal sealed class CssParser
 
     readonly CssSourceText _src;
     readonly List<CssDiagnostic> _d;
-    readonly List<CssToken> _t;
+    readonly CssTokenizer _tokenizer;
+    readonly List<CssDiagnostic> _tokenDiagnostics = new();
+    readonly int _diagnosticStart;
+    readonly int _minDiagnosticOffset;
+    CssToken? _current;
     readonly List<CssComponentValue> _cvScratch = new(32);
-    int _i;
+    List<CssComponentValue>? _preludeScratch;
+    List<CssDeclaration>? _declScratch;
+    List<CssRule>? _ruleScratch;
     int _componentDepth;
     int _ruleDepth;
 
@@ -58,31 +64,37 @@ internal sealed class CssParser
         _src = source;
         _d = diagnostics;
         int startPos = tokenizeFromOriginalOffset > 0 ? source.FromOriginalOffset(tokenizeFromOriginalOffset) : 0;
-        if (minDiagnosticOffset > tokenizeFromOriginalOffset)
-        {
-            var tokDiags = new List<CssDiagnostic>();
-            _t = new CssTokenizer(source, tokDiags, startPos).ReadAll();
-            for (int i = 0; i < tokDiags.Count; i++)
-                if (tokDiags[i].Range.Start.Offset >= minDiagnosticOffset) diagnostics.Add(tokDiags[i]);
-        }
-        else
-        {
-            _t = new CssTokenizer(source, diagnostics, startPos).ReadAll();
-        }
+        _diagnosticStart = diagnostics.Count;
+        _minDiagnosticOffset = minDiagnosticOffset;
+        _tokenizer = new CssTokenizer(source, _tokenDiagnostics, startPos);
     }
 
-    CssToken Peek => _t[_i];
+    // 与先整表分词再解析的诊断顺序相同。增量解析保留前缀，只插入变化点以后的分词诊断。
+    void FinishDiagnostics()
+    {
+        if (_tokenDiagnostics.Count == 0) return;
+        int skip = 0;
+        while (skip < _tokenDiagnostics.Count && _tokenDiagnostics[skip].Range.Start.Offset < _minDiagnosticOffset) skip++;
+        if (skip > 0) _tokenDiagnostics.RemoveRange(0, skip);
+        _d.InsertRange(_diagnosticStart, _tokenDiagnostics);
+    }
+
+    CssToken Peek => _current ??= _tokenizer.Next();
+
+    void Advance() => _current = null;
 
     CssToken Consume()
     {
-        var t = _t[_i];
-        if (t.Type != CssTokenType.EndOfFile) _i++;
+        var t = Peek;
+        if (t.Type != CssTokenType.EndOfFile) Advance();
         return t;
     }
 
     void SkipWhitespace()
     {
-        while (_t[_i].Type == CssTokenType.Whitespace) _i++;
+        if (_current is not null && _current.Type != CssTokenType.Whitespace) return;
+        Advance();
+        _tokenizer.SkipWhitespace();
     }
 
     void Report(string code, CssDiagnosticSeverity severity, string message, SourceRange range)
@@ -110,9 +122,7 @@ internal sealed class CssParser
     public List<CssRule> ParseStyleSheet(int startOffset, bool importAllowed)
     {
         var rules = new List<CssRule>();
-        _i = 0;
-        while (_i < _t.Count && _t[_i].Range.Start.Offset < startOffset) _i++;
-        if (_i >= _t.Count) _i = _t.Count - 1; // 越界按文档末尾（EOF 记号）处理
+        while (Peek.Type != CssTokenType.EndOfFile && Peek.Range.Start.Offset < startOffset) Advance();
         while (true)
         {
             var t = Peek;
@@ -121,9 +131,10 @@ internal sealed class CssParser
                 case CssTokenType.Whitespace:
                 case CssTokenType.CDO:
                 case CssTokenType.CDC:
-                    _i++;
+                    Advance();
                     continue;
                 case CssTokenType.EndOfFile:
+                    FinishDiagnostics();
                     return rules;
                 case CssTokenType.AtKeyword:
                 {
@@ -165,6 +176,7 @@ internal sealed class CssParser
     {
         var decls = new List<CssDeclaration>();
         ConsumeBlockContents(BlockContext.Declarations, null, decls, null, topLevelList: true);
+        FinishDiagnostics();
         return decls;
     }
 
@@ -173,6 +185,7 @@ internal sealed class CssParser
     {
         var list = new List<CssComponentValue>();
         while (Peek.Type != CssTokenType.EndOfFile) list.Add(ConsumeComponentValue());
+        FinishDiagnostics();
         return list;
     }
 
@@ -238,12 +251,19 @@ internal sealed class CssParser
             _componentDepth--;
             return ok;
         }
+        char closeChar = CloseChar(close);
         while (true)
         {
+            if (_current is null && _tokenizer.TryConsumePunctuation(closeChar))
+            {
+                end = _src.GetPosition(_tokenizer.Position);
+                _componentDepth--;
+                return true;
+            }
             var t = Peek;
             if (t.Type == close)
             {
-                _i++;
+                Advance();
                 end = t.Range.End;
                 _componentDepth--;
                 return true;
@@ -270,7 +290,7 @@ internal sealed class CssParser
         {
             var t = Peek;
             if (t.Type == CssTokenType.EndOfFile) { end = t.Range.Start; return false; }
-            _i++;
+            Advance();
             switch (t.Type)
             {
                 case CssTokenType.LeftBrace:
@@ -306,7 +326,8 @@ internal sealed class CssParser
     CssRule? ConsumeQualifiedRule(BlockContext ctx, CssStyleRule? parentStyle, bool nested, out bool invalid)
     {
         invalid = false;
-        var prelude = new List<CssComponentValue>();
+        var prelude = _preludeScratch ?? new List<CssComponentValue>();
+        _preludeScratch = null;
         var startToken = Peek;
         while (true)
         {
@@ -328,7 +349,7 @@ internal sealed class CssParser
                         SyntaxError(UnparsableItem(ctx) + "，已丢弃到块结尾。", Span(startToken.Range.Start, t.Range.Start));
                         return null;
                     }
-                    _i++;
+                    Advance();
                     prelude.Add(t);
                     continue;
                 case CssTokenType.LeftBrace:
@@ -396,6 +417,9 @@ internal sealed class CssParser
         invalid = false;
         var preludeRange = TrimmedRange(prelude, brace.Range.Start);
         var selectors = SelectorParser.ParseRulePrelude(prelude, parentStyle?.Selectors, nested && parentStyle is not null, _d, preludeRange);
+        // 选择器已独立构造，嵌套规则可以复用序言缓冲。关键帧仍保留自己的序言至块结束。
+        prelude.Clear();
+        _preludeScratch = prelude;
         if (selectors is null)
         {
             // 选择器无效：整条规则（含嵌套内容）按规范丢弃
@@ -405,13 +429,20 @@ internal sealed class CssParser
         }
         var rule = new CssStyleRule(null, _src.Slice(preludeRange.Start, preludeRange.End), selectors, parentStyle, preludeRange,
             new SourceRange(preludeRange.Start, brace.Range.End));
-        var decls = new List<CssDeclaration>();
-        var children = new List<CssRule>();
+        var decls = _declScratch ?? new List<CssDeclaration>();
+        var children = _ruleScratch ?? new List<CssRule>();
+        _declScratch = null;
+        _ruleScratch = null;
         var end = ConsumeBlockContents(BlockContext.StyleRule, rule, decls, children, topLevelList: false);
         rule._declarations = decls.Count == 0 ? CssRule.NoDeclarations : decls.ToArray();
         rule._children = children.Count == 0 ? CssRule.NoRules : children.ToArray();
         rule.Range = new SourceRange(preludeRange.Start, end);
         for (int c = 0; c < children.Count; c++) children[c].Parent = rule;
+        // 规则持有数组，只有复制后才可归还本层列表。嵌套声明使用其他独立列表。
+        decls.Clear();
+        children.Clear();
+        _declScratch = decls;
+        _ruleScratch = children;
         return rule;
     }
 
@@ -497,12 +528,21 @@ internal sealed class CssParser
         {
             while (true)
             {
+                SkipWhitespace();
+                int start = _tokenizer.Position;
+                if (allowDecls && _current is null && _tokenizer.TryConsumeDeclarationHead(out var name, out var nameRange))
+                {
+                    int diagnosticMark = _tokenDiagnostics.Count;
+                    var declaration = ConsumeDeclarationValue(name, nameRange);
+                    if (declaration is not null) pending.Add(declaration);
+                    else RestoreAndConsumeRule(null, start, diagnosticMark); // 如 a:hover { … }，从名字开头重新分词
+                    continue;
+                }
                 var t = Peek;
                 switch (t.Type)
                 {
-                    case CssTokenType.Whitespace:
                     case CssTokenType.Semicolon:
-                        _i++;
+                        Advance();
                         continue;
                     case CssTokenType.EndOfFile:
                         if (!topLevelList)
@@ -516,11 +556,11 @@ internal sealed class CssParser
                         if (topLevelList)
                         {
                             // 内联样式中多余的 '}'：作为坏声明丢弃
-                            _i++;
+                            Advance();
                             SyntaxError("多余的 '}'。", t.Range);
                             continue;
                         }
-                        _i++;
+                        Advance();
                         FlushAtEnd();
                         return t.Range.End;
                     case CssTokenType.AtKeyword:
@@ -532,7 +572,8 @@ internal sealed class CssParser
                     }
                     default:
                     {
-                        int mark = _i;
+                        int mark = _tokenizer.Position;
+                        int diagnosticMark = _tokenDiagnostics.Count;
                         var decl = TryConsumeDeclaration();
                         if (decl is not null)
                         {
@@ -547,10 +588,8 @@ internal sealed class CssParser
                             }
                             continue;
                         }
-                        _i = mark;
-                        var rule = ConsumeQualifiedRule(ctx, parentStyle, nested: true, out bool invalid);
-                        if (rule is not null) AddRule(rule);
-                        else if (invalid && allowRules) Flush();
+                        // 首个记号已经读取。失败时从它之后重读，防止重复报告试读期间的词法错误。
+                        RestoreAndConsumeRule(t, mark, diagnosticMark);
                         continue;
                     }
                 }
@@ -559,6 +598,17 @@ internal sealed class CssParser
         finally
         {
             _ruleDepth--;
+        }
+
+        void RestoreAndConsumeRule(CssToken? first, int position, int diagnosticMark)
+        {
+            _current = first;
+            _tokenizer.Position = position;
+            if (_tokenDiagnostics.Count != diagnosticMark)
+                _tokenDiagnostics.RemoveRange(diagnosticMark, _tokenDiagnostics.Count - diagnosticMark);
+            var rule = ConsumeQualifiedRule(ctx, parentStyle, nested: true, out bool invalid);
+            if (rule is not null) AddRule(rule);
+            else if (invalid && allowRules) Flush();
         }
 
         // 与规范一致：块内容是「声明列表与规则」交错的序列。第一个元素若是声明列表，归为规则自身的声明；
@@ -595,20 +645,27 @@ internal sealed class CssParser
     {
         var nameTok = Peek;
         if (nameTok.Type != CssTokenType.Ident) return null;
-        _i++;
+        Advance();
         SkipWhitespace();
         var colon = Peek;
         if (colon.Type != CssTokenType.Colon) return null;
-        _i++;
+        Advance();
+        return ConsumeDeclarationValue(nameTok.Value, nameTok.Range);
+    }
+
+    CssDeclaration? ConsumeDeclarationValue(string property, SourceRange nameRange)
+    {
+        int colonEnd = _tokenizer.Position;
         SkipWhitespace();
 
-        bool custom = nameTok.Value.StartsWith("--", StringComparison.Ordinal);
+        bool custom = property.StartsWith("--", StringComparison.Ordinal);
         int mark = _cvScratch.Count;
         bool sawNonWs = false;
         try
         {
             while (true)
             {
+                if (_current is null && _tokenizer.TryConsumePunctuation(';')) break;
                 var t = Peek;
                 if (t.Type is CssTokenType.Semicolon or CssTokenType.RightBrace or CssTokenType.EndOfFile) break;
                 if (!custom && t.Type == CssTokenType.LeftBrace && sawNonWs) return null;
@@ -620,7 +677,7 @@ internal sealed class CssParser
             // 去掉尾部空白，检测 !important
             int last = _cvScratch.Count - 1;
             while (last >= mark && _cvScratch[last] is CssToken { Type: CssTokenType.Whitespace }) last--;
-            var declEnd = last >= mark ? _cvScratch[last].Range.End : colon.Range.End;
+            var declEnd = last >= mark ? _cvScratch[last].Range.End : _src.GetPosition(colonEnd);
             bool important = false;
             if (last >= mark && _cvScratch[last] is CssToken imp && imp.IsIdent("important"))
             {
@@ -652,11 +709,11 @@ internal sealed class CssParser
 
             var valueRange = count > 0
                 ? new SourceRange(_cvScratch[mark].Range.Start, _cvScratch[mark + count - 1].Range.End)
-                : new SourceRange(colon.Range.End, colon.Range.End);
-            string name = custom ? nameTok.Value : CssSerializer.ToAsciiLower(nameTok.Value);
+                : _src.GetRange(colonEnd, colonEnd);
+            string name = custom ? property : CssSerializer.ToAsciiLower(property);
             var valArr = CopyScratch(_cvScratch, mark, count);
             return new CssDeclaration(name, valArr, important, _src.Slice(valueRange.Start, valueRange.End),
-                new SourceRange(nameTok.Range.Start, declEnd), nameTok.Range, valueRange);
+                new SourceRange(nameRange.Start, declEnd), nameRange, valueRange);
         }
         finally
         {
@@ -676,7 +733,7 @@ internal sealed class CssParser
                 case CssTokenType.RightBrace:
                     return;
                 case CssTokenType.Semicolon:
-                    _i++;
+                    Advance();
                     return;
                 default:
                     ConsumeComponentValue();
@@ -734,13 +791,13 @@ internal sealed class CssParser
             switch (t.Type)
             {
                 case CssTokenType.Semicolon:
-                    _i++;
+                    Advance();
                     return Finish(null, null, t.Range.End);
                 case CssTokenType.EndOfFile:
                     return Finish(null, null, prelude.Count > 0 ? prelude[prelude.Count - 1].Range.End : kw.Range.End);
                 case CssTokenType.RightBrace:
                     if (nested) return Finish(null, null, prelude.Count > 0 ? prelude[prelude.Count - 1].Range.End : kw.Range.End);
-                    _i++;
+                    Advance();
                     prelude.Add(t);
                     continue;
                 case CssTokenType.LeftBrace:

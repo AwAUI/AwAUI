@@ -138,6 +138,9 @@ public sealed class GpuCapabilities
     /// <summary>是否支持特化管线（<see cref="GpuPipelineKind.QuadFast"/> / <see cref="GpuPipelineKind.QuadFilter"/> / <see cref="GpuPipelineKind.QuadGlass"/>）。</summary>
     public bool SupportsSpecializedPipelines { get; }
 
+    /// <summary>是否支持纯色矩形和 A8 掩码的精简管线 <see cref="GpuPipelineKind.QuadSolid"/>。</summary>
+    public bool SupportsSolidQuads { get; init; }
+
     /// <summary>是否支持 <see cref="GpuPipelineKind.PerspectiveQuad"/> 透视投影四边形管线（design/33 D63）。</summary>
     public bool SupportsPerspectiveQuad { get; }
 

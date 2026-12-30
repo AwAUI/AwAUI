@@ -58,6 +58,83 @@ public class ParagraphMemoryTests
     }
 
     [Fact]
+    public void Repeated_wrap_widths_reuse_immutable_geometry_and_keep_recordings_intact()
+    {
+        const string text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
+        var style = P(align: TextAlign.Center);
+        var layout = Lay(text, style, 110);
+        var original = Record(layout).Glyphs;
+        var positions = original.Select(g => g.Run.Positions.ToArray()).ToArray();
+        var ids = original.Select(g => g.Run.Glyphs.ToArray()).ToArray();
+        layout.Layout(160);
+        Assert.NotSame(original[0].Run, Record(layout).Glyphs[0].Run);
+        layout.Layout(110);
+        Assert.Same(original[0].Run, Record(layout).Glyphs[0].Run);
+        foreach (float width in new[] { 80f, 151f, 90f, 175f, 110f })
+        {
+            layout.Layout(width);
+            var fresh = Lay(text, style, width);
+            AssertSame(Snapshot(fresh), Snapshot(layout));
+            Assert.Equal(Record(fresh).Glyphs.Select(g => g.Origin), Record(layout).Glyphs.Select(g => g.Origin));
+        }
+        for (int i = 0; i < original.Count; i++)
+        {
+            Assert.Equal(positions[i], original[i].Run.Positions.ToArray());
+            Assert.Equal(ids[i], original[i].Run.Glyphs.ToArray());
+        }
+    }
+
+    [Fact]
+    public void Rich_reflow_with_fewer_runs_keeps_only_current_glyphs_and_decorations()
+    {
+        static TextLayout Build(float width)
+        {
+            var builder = Engine.CreateParagraphBuilder(P());
+            builder.AddText("a plain start ");
+            builder.PushStyle(new TextStyle { FontSize = 12, Decoration = TextDecorationLine.Underline });
+            builder.AddText("several words in a link");
+            builder.Pop();
+            builder.AddText(" and more plain words after it");
+            var layout = builder.Build();
+            layout.Layout(width);
+            return layout;
+        }
+
+        var layout = Build(90);
+        var old = Record(layout);
+        var positions = old.Glyphs.Select(g => g.Run.Positions.ToArray()).ToArray();
+        foreach (float width in new[] { 120f, 160f, 130f, 75f, 210f, 90f })
+        {
+            layout.Layout(width);
+            var fresh = Build(width);
+            AssertSame(Snapshot(fresh), Snapshot(layout));
+            var actual = Record(layout);
+            var expected = Record(fresh);
+            Assert.Equal(expected.Rects, actual.Rects);
+            Assert.Equal(expected.Glyphs.Select(g => g.Origin), actual.Glyphs.Select(g => g.Origin));
+        }
+        for (int i = 0; i < old.Glyphs.Count; i++)
+            Assert.Equal(positions[i], old.Glyphs[i].Run.Positions.ToArray());
+    }
+
+    [Fact]
+    public void A_tail_edit_invalidates_cached_breaks_with_the_same_offsets()
+    {
+        string text = string.Concat(Enumerable.Repeat("alpha beta gamma ", 9)) + "last";
+        var layout = Lay(text, width: 110);
+        _ = Record(layout);
+        layout.Layout(145);
+        _ = Record(layout);
+        string changed = text[..^4] + "next";
+        Assert.True(layout.TryUpdateTextTail(changed, out _));
+        foreach (float width in new[] { 145f, 110f, 175f, 145f })
+        {
+            layout.Layout(width);
+            AssertSame(Snapshot(Lay(changed, width: width)), Snapshot(layout));
+        }
+    }
+
+    [Fact]
     public void Reused_build_buffers_do_not_leak_between_paragraphs()
     {
         var engine = new Testing.TestTextEngine();

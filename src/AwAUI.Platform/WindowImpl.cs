@@ -292,6 +292,12 @@ public abstract class WindowImpl : IDisposable
 /// <summary>由框架实现、平台调用。所有回调都在主线程上发生。</summary>
 public interface IWindowEvents
 {
+    /// <summary>
+    /// 首帧是否已有可供提前呈现的应用内容。默认不提前呈现，不影响平台的常规出帧与提交。
+    /// 即使返回 true，平台仍须等待该帧成功提交后才可提前显示。
+    /// </summary>
+    bool CanPresentInitialFrameEarly => false;
+
     void OnFrame(TimeSpan timestamp);
     void OnResized(Size clientSize, double scale);
     void OnPointer(in RawPointerEvent e);

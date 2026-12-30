@@ -1,8 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
+using AwAUI.Interop;
 using AwAUI.Render.Rhi;
 
 namespace AwAUI.Rhi.Metal.Interop;
@@ -108,101 +107,23 @@ internal static unsafe class ObjC
     public static extern void SendCopyTextureToBuffer(IntPtr self, IntPtr sel, IntPtr source, ulong slice, ulong level, MTLOrigin origin,
         MTLSize size, IntPtr buffer, ulong offset, ulong bytesPerRow, ulong bytesPerImage);
 
+    [DllImport(Lib, EntryPoint = "objc_msgSend")]
+    public static extern void SendDispatch(IntPtr self, IntPtr sel, MTLSize groups, MTLSize threads);
+
     // replaceRegion:mipmapLevel:withBytes:bytesPerRow:
     [DllImport(Lib, EntryPoint = "objc_msgSend")]
     public static extern void SendReplaceRegion(IntPtr self, IntPtr sel, MTLRegion region, ulong level, void* bytes, ulong bytesPerRow);
 
-    const int MaxReferenceCacheEntries = 2048;
-    static readonly Dictionary<string, IntPtr> Selectors = new(StringComparer.Ordinal);
-    static readonly Dictionary<string, IntPtr> Classes = new(StringComparer.Ordinal);
-
-    // 双层无锁只读快照：NativeAOT 下冻结字符串字面量的 string.IsInterned 返回 null，但字面量引用恒定；
-    // 用容量上限代替 IsInterned 过滤，使 NativeAOT 与 JIT 都能走零锁、零字符哈希的引用查找快路径。
-    static Dictionary<string, IntPtr> s_selectorsByReference = new(ReferenceComparer.Instance);
-    static Dictionary<string, IntPtr> s_selectorsByValue = new(StringComparer.Ordinal);
-    static Dictionary<string, IntPtr> s_classesByReference = new(ReferenceComparer.Instance);
-    static Dictionary<string, IntPtr> s_classesByValue = new(StringComparer.Ordinal);
-
-    public static IntPtr Sel(string name)
+    static readonly ObjCNameCache Selectors = new(static name =>
     {
-        if (Volatile.Read(ref s_selectorsByReference).TryGetValue(name, out var cached)) return cached;
-        if (Volatile.Read(ref s_selectorsByValue).TryGetValue(name, out cached))
-        {
-            TryPublishReference(ref s_selectorsByReference, Selectors, name, cached);
-            return cached;
-        }
-        lock (Selectors)
-        {
-            if (!Selectors.TryGetValue(name, out var s))
-            {
-                fixed (byte* p = Utf8(name)) s = sel_registerName(p);
-                Selectors[name] = s;
-                var nextVal = new Dictionary<string, IntPtr>(s_selectorsByValue, StringComparer.Ordinal) { [name] = s };
-                Volatile.Write(ref s_selectorsByValue, nextVal);
-            }
-            if (s_selectorsByReference.Count < MaxReferenceCacheEntries && !s_selectorsByReference.ContainsKey(name))
-            {
-                var nextRef = new Dictionary<string, IntPtr>(s_selectorsByReference, ReferenceComparer.Instance) { [name] = s };
-                Volatile.Write(ref s_selectorsByReference, nextRef);
-            }
-            return s;
-        }
-    }
-
-    static void TryPublishReference(ref Dictionary<string, IntPtr> snapshot, object sync, string key, IntPtr value)
+        fixed (byte* p = Utf8(name)) return sel_registerName(p);
+    });
+    static readonly ObjCNameCache Classes = new(static name =>
     {
-        if (Volatile.Read(ref snapshot).Count >= MaxReferenceCacheEntries) return;
-        lock (sync)
-        {
-            if (snapshot.Count < MaxReferenceCacheEntries && !snapshot.ContainsKey(key))
-            {
-                var next = new Dictionary<string, IntPtr>(snapshot, ReferenceComparer.Instance) { [key] = value };
-                Volatile.Write(ref snapshot, next);
-            }
-        }
-    }
+        fixed (byte* p = Utf8(name)) return objc_getClass(p);
+    });
 
-    sealed class ReferenceComparer : IEqualityComparer<string>
-    {
-        public static readonly ReferenceComparer Instance = new();
-        public bool Equals(string? x, string? y) => ReferenceEquals(x, y);
-        public int GetHashCode(string obj) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
-    }
-
-    public static IntPtr TryClass(string name)
-    {
-        if (Volatile.Read(ref s_classesByReference).TryGetValue(name, out var cached)) return cached;
-        if (Volatile.Read(ref s_classesByValue).TryGetValue(name, out cached))
-        {
-            TryPublishReference(ref s_classesByReference, Classes, name, cached);
-            return cached;
-        }
-        lock (Classes)
-        {
-            if (Classes.TryGetValue(name, out var c))
-            {
-                if (s_classesByReference.Count < MaxReferenceCacheEntries && !s_classesByReference.ContainsKey(name))
-                {
-                    var nextRef = new Dictionary<string, IntPtr>(s_classesByReference, ReferenceComparer.Instance) { [name] = c };
-                    Volatile.Write(ref s_classesByReference, nextRef);
-                }
-                return c;
-            }
-            fixed (byte* p = Utf8(name)) c = objc_getClass(p);
-            if (c != IntPtr.Zero)
-            {
-                Classes[name] = c;
-                var nextVal = new Dictionary<string, IntPtr>(s_classesByValue, StringComparer.Ordinal) { [name] = c };
-                Volatile.Write(ref s_classesByValue, nextVal);
-                if (s_classesByReference.Count < MaxReferenceCacheEntries)
-                {
-                    var nextRef = new Dictionary<string, IntPtr>(s_classesByReference, ReferenceComparer.Instance) { [name] = c };
-                    Volatile.Write(ref s_classesByReference, nextRef);
-                }
-            }
-            return c;
-        }
-    }
+    public static IntPtr Sel(string name) => Selectors.Get(name);
 
     public static IntPtr Class(string name)
     {
@@ -210,6 +131,9 @@ internal static unsafe class ObjC
         if (c == IntPtr.Zero) throw new InvalidOperationException($"Objective-C class '{name}' not found.");
         return c;
     }
+
+    /// <summary>查找类；框架尚未加载或系统版本不支持时返回零，后续调用可以重试。</summary>
+    public static IntPtr TryClass(string name) => Classes.Get(name);
 
     /// <summary>加载系统框架，使其中的 Objective-C 类对 objc_getClass 可见。失败时返回 false。</summary>
     public static bool LoadFramework(string path)
@@ -282,6 +206,7 @@ internal static class Mtl
     public const ulong PixelFormatRgba16Float = 115;
 
     public const ulong TextureUsageShaderRead = 1;
+    public const ulong TextureUsageShaderWrite = 2;
     public const ulong TextureUsageRenderTarget = 4;
 
     public const ulong StorageModeShared = 0;

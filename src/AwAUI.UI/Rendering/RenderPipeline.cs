@@ -100,6 +100,7 @@ public sealed partial class RenderPipeline : FramePipeline
     readonly PipelineObserver _observer;
     readonly HitTester _hitTester;
     readonly List<CssDiagnostic> _inlineDiagnostics = new();
+    CssInlineStyle? _lastInlineTemplate;
     const int MaxInlineStyleCacheEntries = 2048;
     const int InlineStyleGenCapacity = MaxInlineStyleCacheEntries / 2;
 
@@ -491,6 +492,7 @@ public sealed partial class RenderPipeline : FramePipeline
         BeginAnimationFrame(root);
         // 驱动 VSync 连续数组 MotionEngine（在 Build 之后、样式/合成之前推进高频动画轨道）
         root.ProcessDirtyVisualBindings();
+        int preparedParagraphs = 0;
         if (root.HasDirtyComposite || root.HasDirtyLiveText)
         {
             var dirtyComposite = root.HasDirtyComposite ? root.SwapDirtyComposite() : null;
@@ -503,7 +505,7 @@ public sealed partial class RenderPipeline : FramePipeline
                 return;
             }
             if (dirtyComposite is not null) FallbackDirtyCompositeToPaint(dirtyComposite);
-            if (dirtyLiveText is not null) FallbackDirtyLiveTextToLayoutPaint(dirtyLiveText);
+            if (dirtyLiveText is not null) preparedParagraphs = FallbackDirtyLiveTextToLayoutPaint(dirtyLiveText);
         }
         int styled = StylePass(root);
         double styleMs = FrameClock.ElapsedMs(sw);
@@ -511,7 +513,7 @@ public sealed partial class RenderPipeline : FramePipeline
         // A second layout callback may replace more than the suffix seen by the first one.
         _textTailDamage?.Clear();
         _firstTextLayoutPass = true;
-        int paragraphs = LayoutPass(root, out bool layoutRan, out bool geometryChanged);
+        int paragraphs = preparedParagraphs + LayoutPass(root, out bool layoutRan, out bool geometryChanged);
         // 容器查询：查询容器的尺寸由布局给出，依赖它的元素在布局之后重算样式并再布局（有上限，RenderPipeline.Containers.cs）。
         // 不只在本帧布局过时检查：上一帧布局完成事件之后的再布局也可能改变了容器尺寸（只比较登记的容器，开销与容器数成正比）
         paragraphs += ContainerQueryPasses(root, ref styled, ref layoutRan, ref geometryChanged);
@@ -630,10 +632,13 @@ public sealed partial class RenderPipeline : FramePipeline
         while (stack.Count > 0)
         {
             var e = stack.Pop();
-            bool descend = e.DescendantDirtyFlags != ElementDirtyFlags.None;
-            var ch = e.DirtyBranches ?? e.Children;
+            if (e.DescendantDirtyFlags == ElementDirtyFlags.None)
+            {
+                e.ClearDirty(ElementDirtyFlags.All);
+                continue;
+            }
+            var ch = e.DirtyBranches ?? e._children;
             e.ClearDirty(ElementDirtyFlags.All);
-            if (!descend) continue;
             for (int i = ch.Count - 1; i >= 0; i--)
             {
                 var c = ch[i];
@@ -665,9 +670,17 @@ public sealed partial class RenderPipeline : FramePipeline
             }
             return style;
         }
-        if (!cacheable && element.TryGetCachedDynamicInlineStyle(text, out var dyn) && dyn is not null) return dyn;
+        if (element.TryGetCachedDynamicInlineStyle(text, out var dyn) && dyn is not null) return dyn;
+        // 仅位置不同的长样式通常只被当前元素使用。保留到该元素卸载即可，无须在全局表存入每一行。
+        if (_lastInlineTemplate?.WithPixelOffset(text) is { } offset)
+        {
+            element.SetCachedDynamicInlineStyle(text, offset);
+            return offset;
+        }
         _inlineDiagnostics.Clear();
         style = CssInlineStyle.Parse(text, _inlineDiagnostics);
+        if (_inlineDiagnostics.Count == 0 && style.Declarations.Count > 1 && text.Length <= 256)
+            _lastInlineTemplate = style;
         if (cacheable)
         {
             if (_inlineStyles.Count >= InlineStyleGenCapacity) RotateInlineStyleCache();
@@ -1282,8 +1295,13 @@ public sealed partial class RenderPipeline : FramePipeline
 
         public override void OnTextChanged(Element element)
         {
-            if (Inv.Has.UsesStructural && (element.IsTextNode ? element.Parent : element) is { } host) InvalidateHas(Inv, host, inclusive: true);
-            if (!Inv.UsesEmpty) return;
+            var inv = Inv;
+            if (inv.Has.UsesStructural && (element.IsTextNode ? element.Parent : element) is { } host)
+            {
+                InvalidateHas(inv, host, inclusive: true);
+                inv = Inv; // 帧外同步回调可能改变样式表
+            }
+            if (!inv.UsesEmpty) return;
             var target = element.IsTextNode ? element.Parent : element;
             target?.MarkDirty(ElementDirtyFlags.Style);
             if (target is not null) Deep(target, Inv.EmptyScope);

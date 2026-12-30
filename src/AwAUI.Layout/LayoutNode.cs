@@ -26,7 +26,8 @@ public sealed class LayoutNode
     // bit 0: IsDirty, bit 1: Hidden, bit 2: EscValid, bit 3: EscAbs, bit 4: EscFixed,
     // bit 5: HasFinal, bit 6: GeometryDirty, bit 7: HasOwnSize, bits 8-9: BasisFlags,
     // bits 10-11: MCount (0..3), bits 12-15: CacheCount (0..6), bits 16-19: CacheNext (0..5),
-    // bit 20: SubtreeNeedsRound, bit 21: SubtreeHasGeometryDirty
+    // bit 20: SubtreeNeedsRound, bit 21: SubtreeHasGeometryDirty, bit 22: SingleLeafWidthChanged,
+    // bits 23-24: validated single-item flex container / leaf styles
     uint _flags = FlagDirty | FlagSubtreeNeedsRound;
     const uint FlagDirty = 1u << 0;
     const uint FlagHidden = 1u << 1;
@@ -38,6 +39,21 @@ public sealed class LayoutNode
     const uint FlagHasOwnSize = 1u << 7;
     const uint FlagSubtreeNeedsRound = 1u << 20;
     const uint FlagSubtreeHasGeometryDirty = 1u << 21;
+    const uint FlagSingleLeafWidthChanged = 1u << 22;
+    const uint FlagSingleFlexContainer = 1u << 23;
+    const uint FlagSingleFlexLeaf = 1u << 24;
+
+    // 只记本节点的样式条件。换父、增删兄弟、测量约束及几何仍逐次检查。
+    internal bool HasSingleFlexContainerStyle => (_flags & FlagSingleFlexContainer) != 0;
+    internal bool HasSingleFlexLeafStyle => (_flags & FlagSingleFlexLeaf) != 0;
+    internal void NoteSingleFlexContainerStyle() => _flags |= FlagSingleFlexContainer;
+    internal void NoteSingleFlexLeafStyle() => _flags |= FlagSingleFlexLeaf;
+    void RefreshStyleFlags()
+    {
+        _flags &= ~(FlagSingleFlexContainer | FlagSingleFlexLeaf);
+        _basisFlags = ComputeBasisFlags(_style);
+        _hasOwnSize = ComputeHasOwnSize(_style);
+    }
 
     internal bool _isDirty { get => (_flags & FlagDirty) != 0; set => _flags = value ? _flags | FlagDirty : _flags & ~FlagDirty; }
     internal bool _hidden { get => (_flags & FlagHidden) != 0; set => _flags = value ? _flags | FlagHidden : _flags & ~FlagHidden; }
@@ -47,7 +63,23 @@ public sealed class LayoutNode
     internal bool _hasFinal { get => (_flags & FlagHasFinal) != 0; set => _flags = value ? _flags | FlagHasFinal : _flags & ~FlagHasFinal; }
     internal bool _geometryDirty { get => (_flags & FlagGeometryDirty) != 0; set => _flags = value ? _flags | FlagGeometryDirty : _flags & ~FlagGeometryDirty; }
     internal bool _hasOwnSize { get => (_flags & FlagHasOwnSize) != 0; set => _flags = value ? _flags | FlagHasOwnSize : _flags & ~FlagHasOwnSize; }
-    internal bool _subtreeNeedsRound { get => (_flags & FlagSubtreeNeedsRound) != 0; set => _flags = value ? _flags | FlagSubtreeNeedsRound : _flags & ~FlagSubtreeNeedsRound; }
+    internal bool _subtreeNeedsRound
+    {
+        get => (_flags & FlagSubtreeNeedsRound) != 0;
+        set => _flags = value ? (_flags | FlagSubtreeNeedsRound) & ~FlagSingleLeafWidthChanged
+            : _flags & ~(FlagSubtreeNeedsRound | FlagSingleLeafWidthChanged);
+    }
+    internal bool SingleLeafWidthChanged => (_flags & FlagSingleLeafWidthChanged) != 0;
+
+    // 在干净的单项 Flex 容器上只登记一次。普通布局、脏标记和下一次取整都会清除此提示。
+    internal void NoteSingleLeafWidthChange(LayoutNode leaf)
+    {
+        if (!_subtreeNeedsRound && !leaf._subtreeNeedsRound)
+            _flags |= FlagSubtreeNeedsRound | FlagSingleLeafWidthChanged;
+        else
+            _subtreeNeedsRound = true;
+        leaf._subtreeNeedsRound = true;
+    }
     internal bool _subtreeHasGeometryDirty { get => (_flags & FlagSubtreeHasGeometryDirty) != 0; set => _flags = value ? _flags | FlagSubtreeHasGeometryDirty : _flags & ~FlagSubtreeHasGeometryDirty; }
     internal byte _basisFlags { get => (byte)((_flags >> 8) & 3u); set => _flags = (_flags & ~(3u << 8)) | (((uint)value & 3u) << 8); }
     internal int _mCount { get => (int)((_flags >> 10) & 3u); set => _flags = (_flags & ~(3u << 10)) | (((uint)value & 3u) << 10); }
@@ -199,8 +231,7 @@ public sealed class LayoutNode
     public LayoutNode(LayoutStyle style)
     {
         _style = style ?? throw new ArgumentNullException(nameof(style));
-        _basisFlags = ComputeBasisFlags(style);
-        _hasOwnSize = ComputeHasOwnSize(style);
+        RefreshStyleFlags();
     }
 
     /// <summary>持有者（通常是 UI 元素）的反向引用，引擎不使用。</summary>
@@ -216,8 +247,7 @@ public sealed class LayoutNode
             if (ReferenceEquals(value, _style)) return;
             bool changed = !value.Equals(_style);
             _style = value;
-            _basisFlags = ComputeBasisFlags(value);
-            _hasOwnSize = ComputeHasOwnSize(value);
+            RefreshStyleFlags();
             if (changed) MarkDirty();
         }
     }
@@ -236,8 +266,7 @@ public sealed class LayoutNode
         if (_style.Width.Equals(width) && _style.Height.Equals(height)) return;
         if (!ReferenceEquals(cache.Owned, _style)) cache.Owned = _style = _style with { };
         _style.SetAnimatedSize(width, height);
-        _basisFlags = ComputeBasisFlags(_style);
-        _hasOwnSize = ComputeHasOwnSize(_style);
+        RefreshStyleFlags();
         MarkDirty();
     }
 
@@ -262,8 +291,7 @@ public sealed class LayoutNode
             return false;
         if (!ReferenceEquals(owned, _style)) owned = _style = _style with { };
         _style.SetDynamicBox(width, height, minWidth, minHeight, maxWidth, maxHeight, inset);
-        _basisFlags = ComputeBasisFlags(_style);
-        _hasOwnSize = ComputeHasOwnSize(_style);
+        RefreshStyleFlags();
         if (markDirty) MarkDirty();
         return true;
     }

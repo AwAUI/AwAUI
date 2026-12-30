@@ -58,6 +58,59 @@ public class GlyphTests
     }
 
     [Fact]
+    public void Recovered_high_masks_preserve_same_epoch_recency_and_the_direct_slot()
+    {
+        var cache = new GlyphCache(maxEntries: 2, maxBytes: 1 << 20);
+        var bucket = cache.GetOrCreateBucket(TextScenes.Noto, default, 16 * GlyphKey.SizeScale, GlyphStyle.None, 0);
+        var first = Mask(600, 8);
+        var second = Mask(4696, 8);
+        cache.Add(first);
+        cache.Add(second);
+        foreach (var expected in new[] { first, second, first })
+        {
+            Assert.Null(bucket.LookupHigh(expected.Key.Glyph, 0));
+            var recovered = cache.PeekHigh(bucket, expected.Key.Glyph, 0);
+            Assert.Same(expected, recovered);
+            cache.RecordLookupHit(recovered!);
+            bucket.Store(recovered!);
+            Assert.Same(expected, bucket.LookupHigh(expected.Key.Glyph, 0));
+        }
+        cache.Add(Mask(700, 8));
+        Assert.Equal(3, cache.Hits);
+        Assert.Equal(0, cache.Misses);
+        Assert.Equal(1, cache.Evictions);
+        Assert.Same(first, cache.PeekHigh(bucket, 600, 0));
+        Assert.Null(cache.PeekHigh(bucket, 4696, 0));
+    }
+
+    [Fact]
+    public void High_glyph_probe_checks_full_key_without_touching_counts_or_eviction_order()
+    {
+        const int size = 16 * GlyphKey.SizeScale;
+        var cache = new GlyphCache(maxEntries: 2, maxBytes: 1 << 20);
+        var bucket = cache.GetOrCreateBucket(TextScenes.Noto, default, size, GlyphStyle.None, 0);
+        var variant = cache.GetOrCreateBucket(TextScenes.Noto,
+            new FontVariation(new VariationSetting(0x77676874, 700)), size, GlyphStyle.None, 0);
+        var scaled = cache.GetOrCreateBucket(TextScenes.Noto, default, size * 2, GlyphStyle.None, 0);
+        var bold = cache.GetOrCreateBucket(TextScenes.Noto, default, size, GlyphStyle.SyntheticBold, 1);
+        var first = Mask(0x4e2d, 8);
+        var collision = Mask(0x5e2d, 8);
+        cache.Add(first);
+        cache.Add(collision);
+        Assert.Null(bucket.LookupHigh(0x4e2d, 0));
+        Assert.Same(first, cache.PeekHigh(bucket, 0x4e2d, 0));
+        Assert.Null(cache.PeekHigh(bucket, 0x4e2d, 1));
+        Assert.Null(cache.PeekHigh(variant, 0x4e2d, 0));
+        Assert.Null(cache.PeekHigh(scaled, 0x4e2d, 0));
+        Assert.Null(cache.PeekHigh(bold, 0x4e2d, 0));
+        Assert.Equal(0, cache.Hits);
+        Assert.Equal(0, cache.Misses);
+        cache.Add(Mask(730, 8));
+        Assert.Null(cache.PeekHigh(bucket, 0x4e2d, 0));
+        Assert.Same(collision, bucket.LookupHigh(0x5e2d, 0));
+    }
+
+    [Fact]
     public void Fast_buckets_hold_many_styles_without_thrashing_and_reuse_cleanly_past_limit()
     {
         var cache = new GlyphCache(maxEntries: 1024, maxBytes: 4 << 20);

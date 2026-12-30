@@ -1,4 +1,5 @@
 using AwAUI.Graphics;
+using AwAUI.Render.Gpu.Frame;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Metal;
 using AwAUI.Rhi.Metal.Interop;
@@ -134,6 +135,157 @@ public class MetalDeviceTests
         }
     }
 
+    [Fact]
+    public void Solid_quad_selection_rejects_complex_instances_anywhere_in_the_frame()
+    {
+        GpuQuadInstance[] batch =
+        [
+            new() { Kinds = new() { Shape = QuadShape.Rect } },
+            new() { Kinds = new() { Shape = QuadShape.RoundRect } },
+            new() { Kinds = new() { Shape = QuadShape.Mask }, Texture = new(2, 5, 0, 0) },
+        ];
+        Assert.True(FrameEncoder.CanUseSolidQuads(batch));
+        Assert.False(FrameEncoder.CanUseSolidQuads([]));
+        GpuQuadInstance[] complex =
+        [
+            new() { Kinds = new() { Shape = QuadShape.Mask }, Texture = new(0, 0, 1, 0) },
+            new() { Kinds = new() { Shape = QuadShape.RoundRect, Paint = 256 } },
+            new() { Kinds = new() { Shape = QuadShape.Ring } },
+            new() { Kinds = new() { Shape = QuadShape.Layer } },
+            new() { Kinds = new() { Paint = QuadPaint.Linear } },
+            new() { Kinds = new() { Blend = 1 } },
+            new() { Clip = new(0, 0, 1, 0) },
+            new() { Clip = new(0, 0, 0, 1) },
+        ];
+        foreach (var q in complex)
+        {
+            batch[1] = q;
+            Assert.False(FrameEncoder.CanUseSolidQuads(batch));
+        }
+    }
+
+    [Fact]
+    public void Retained_signature_can_copy_empty_grow_and_reuse_storage()
+    {
+        var signature = new RetainedSignature();
+        var copy = new RetainedSignature();
+        copy.CopyFrom(signature);
+        Assert.True(copy.Matches(signature));
+        for (int i = 0; i < RetainedSignature.MaxBytes / sizeof(int); i++)
+            Assert.True(signature.Write(i));
+        Assert.False(signature.Write(0));
+        Assert.False(copy.Matches(signature));
+        copy.CopyFrom(signature);
+        Assert.True(copy.Matches(signature));
+        signature.Reset();
+        copy.Reset();
+        var key = new object();
+        Assert.True(signature.WriteReference(key));
+        Assert.True(copy.WriteReference(key));
+        Assert.True(copy.Matches(signature));
+    }
+
+    [Fact]
+    public void Confirmed_solid_runs_check_gaps_tail_reused_frames_and_reordering()
+    {
+        var graph = new FrameGraph();
+        var mask = new GpuQuadInstance { Kinds = new() { Shape = QuadShape.Mask } };
+        var complex = new GpuQuadInstance { Kinds = new() { Paint = QuadPaint.Linear } };
+        Assert.False(graph.CanUseSolidQuads());
+        graph.Add(mask);
+        graph.ConfirmSolidRun(0);
+        graph.Add(complex);
+        graph.Add(mask);
+        graph.ConfirmSolidRun(2);
+        Assert.False(graph.CanUseSolidQuads());
+
+        graph.Reset(default);
+        graph.Add(mask);
+        graph.ConfirmSolidRun(0);
+        Assert.True(graph.CanUseSolidQuads());
+        graph.Add(complex);
+        Assert.False(graph.CanUseSolidQuads());
+        graph.Reset(default);
+        graph.Add(mask);
+        graph.ConfirmSolidRun(0);
+        graph.At(0) = complex;
+        Assert.False(graph.CanUseSolidQuads());
+
+        graph.Reset(default);
+        var first = graph.RentDrawOp(graph.Add(mask), 1, default, default, null, GpuBlendState.PremultipliedOver);
+        graph.Main.Ops.Add(first);
+        graph.Main.Ops.Add(graph.RentDrawOp(graph.Add(mask), 1, default, default, null, GpuBlendState.Replace));
+        graph.ConfirmSolidRun(0);
+        graph.AppendToDrawOp(first, graph.Add(complex), default, default, default, null);
+        Assert.True(graph.NeedsReorder);
+        graph.FinalizeOrder();
+        Assert.Equal(QuadPaint.Linear, graph.Instances[1].Kinds.Paint);
+        Assert.False(graph.CanUseSolidQuads());
+    }
+
+    [MetalFact]
+    public void Solid_quad_pipeline_matches_fast_pipeline_for_subpixels_rounded_corners_and_masks()
+    {
+        lock (MetalTestSupport.Lock)
+        {
+            Assert.True(Device.Capabilities.SupportsSolidQuads);
+            using var target = Device.CreateTexture(new GpuTextureDesc(32, 8, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.RenderTarget));
+            using var mask = Device.CreateTexture(new GpuTextureDesc(8, 8, GpuTextureFormat.R8Unorm, GpuTextureUsage.Sampled));
+            var coverage = new byte[64];
+            for (int i = 0; i < coverage.Length; i++) coverage[i] = (byte)(i * 4);
+            GpuQuadInstance[] batch =
+            [
+                new() { Bounds = new(0, 0, 8, 8), Shape = new(0, 0, 8, 8), Color = new(1, 0, 0, 1) },
+                new() { Bounds = new(8, 0, 16, 8), Shape = new(8.25f, 0.75f, 15.5f, 7.25f), Color = new(0, 0.5f, 0, 0.5f) },
+                new() { Bounds = new(16, 0, 24, 8), Shape = new(16, 0, 24, 8), Color = new(0, 0, 1, 1),
+                    RadiiX = new(1, 2, 3, 4), RadiiY = new(4, 3, 2, 1), Kinds = new() { Shape = QuadShape.RoundRect } },
+                new() { Bounds = new(24, 0, 32, 8), Texture = new(-24, 0, 0, 0), Color = new(1, 1, 1, 1),
+                    Kinds = new() { Shape = QuadShape.Mask } },
+            ];
+            Assert.True(FrameEncoder.CanUseSolidQuads(batch));
+            Assert.Equal(Draw(GpuPipelineKind.QuadFast), Draw(GpuPipelineKind.QuadSolid));
+
+            byte[] Draw(GpuPipelineKind kind)
+            {
+                using (var cl = Device.BeginCommands())
+                {
+                    cl.UploadTexture(mask, new PixelRect(0, 0, 8, 8), coverage, 8);
+                    var range = cl.Upload(System.Runtime.InteropServices.MemoryMarshal.AsBytes(batch.AsSpan()));
+                    var pass = cl.BeginRenderPass(new GpuRenderPassDesc(target, GpuLoadAction.Clear, default));
+                    pass.SetPipeline(kind, GpuBlendState.PremultipliedOver);
+                    pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+                    pass.SetBuffer(GpuQuadUniforms.ClipShapeSlot, range);
+                    var uniforms = new GpuQuadUniforms { Target = new(0, 0, 2f / 32, 2f / 8) };
+                    pass.SetUniforms(GpuQuadUniforms.Slot, System.Runtime.InteropServices.MemoryMarshal.AsBytes(new[] { uniforms }.AsSpan()));
+                    for (int s = 0; s < 4; s++) pass.SetTexture(s, mask);
+                    pass.DrawInstanced(GpuQuadUniforms.VertexCount, batch.Length, 0);
+                    pass.End();
+                    cl.Submit().Wait();
+                }
+                return Read(target, new PixelRect(0, 0, 32, 8));
+            }
+        }
+    }
+
+    [MetalFact]
+    public void Small_uploads_use_compact_first_chunks_without_aliasing_open_command_lists()
+    {
+        using var device = MetalDevice.Create();
+        using var first = device.BeginCommands();
+        using var second = device.BeginCommands();
+        var a = first.Upload(new byte[1024]);
+        var b = second.Upload(new byte[1024]);
+        Assert.NotSame(a.Buffer, b.Buffer);
+        Assert.Equal(128 << 10, device.UploadChunkBytes);
+        var overflow = first.Upload(new byte[64 << 10]);
+        Assert.NotSame(a.Buffer, overflow.Buffer);
+        Assert.Same(overflow.Buffer, first.Upload(new byte[16]).Buffer);
+        first.Submit();
+        second.Submit();
+        device.TrimMemory(aggressive: true);
+        Assert.Equal(0, device.UploadChunkCount);
+    }
+
     /// <summary>
     /// 回归：超过 4 MB 的上传（大实例数组、比图集页还大的掩码）每次都新建上传块，而复用池只在小请求时取块，
     /// 每帧有一次大上传时池子每帧多一块、永不释放（30 帧 × 6 MB = 180 MB）。
@@ -174,20 +326,21 @@ public class MetalDeviceTests
     public void Pipeline_cache_index_guards_against_out_of_range_enum_collisions()
     {
         var seen = new HashSet<int>();
-        for (int k = 0; k < 8; k++)
+        int kinds = (int)GpuPipelineKind.QuadSolid + 1;
+        for (int k = 0; k < kinds; k++)
         {
             for (int b = 0; b < 4; b++)
             {
                 for (int f = 0; f < 4; f++)
                 {
                     int idx = MetalDevice.TryGetPipelineCacheIndex((GpuPipelineKind)k, (GpuBlendState)b, (GpuTextureFormat)f);
-                    Assert.InRange(idx, 0, 127);
+                    Assert.InRange(idx, 0, kinds * 16 - 1);
                     Assert.True(seen.Add(idx), $"Collision at ({k}, {b}, {f}) -> {idx}");
                 }
             }
         }
 
-        Assert.Equal(-1, MetalDevice.TryGetPipelineCacheIndex((GpuPipelineKind)8, GpuBlendState.PremultipliedOver, GpuTextureFormat.Rgba8Unorm));
+        Assert.Equal(-1, MetalDevice.TryGetPipelineCacheIndex((GpuPipelineKind)kinds, GpuBlendState.PremultipliedOver, GpuTextureFormat.Rgba8Unorm));
         Assert.Equal(-1, MetalDevice.TryGetPipelineCacheIndex(GpuPipelineKind.Quad, (GpuBlendState)4, GpuTextureFormat.Rgba8Unorm));
         Assert.Equal(-1, MetalDevice.TryGetPipelineCacheIndex(GpuPipelineKind.Quad, GpuBlendState.PremultipliedOver, (GpuTextureFormat)4));
         Assert.Equal(-1, MetalDevice.TryGetPipelineCacheIndex((GpuPipelineKind)255, GpuBlendState.PremultipliedOver, GpuTextureFormat.Rgba8Unorm));

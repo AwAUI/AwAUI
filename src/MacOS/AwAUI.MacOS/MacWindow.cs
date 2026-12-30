@@ -37,7 +37,7 @@ public enum MacPresentationMode
 /// <see cref="IWindowEvents.OnFrame"/> 收到这一拍的预计呈现时间。没有需求、窗口被完全遮挡或最小化时节拍暂停，空闲应用不占 CPU。
 /// </para>
 /// </summary>
-public sealed partial class MacWindow : WindowImpl, IWindowChrome
+public sealed partial class MacWindow : WindowImpl, IWindowChrome, IWindowPresentationGate
 {
     readonly MacPlatform _platform;
     IntPtr _window;
@@ -46,7 +46,9 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     readonly MacSurface _surface;
     static IntPtr s_colorSpace;
 
-    readonly MacFrameClock? _clock;
+    MacFrameClock? _clock;
+    MacFrameClockStartup _clockStartup;
+    MacStartupPresentation _startupPresentation;
 
     // 无障碍桥：第一次读取 Accessibility 时创建；窗口关闭时释放（design/10）。
     MacAccessibilityBridge? _accessibility;
@@ -171,7 +173,6 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         _surface = new MacSurface(this);
         _lastSize = ClientSize;
         _lastScale = RenderScale;
-        _clock = MacFrameClock.Create(_view);
         objc_autoreleasePoolPop(pool);
     }
 
@@ -913,7 +914,15 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     public IntPtr Handle => _window;
 
     /// <summary>当前使用的帧节拍来源。</summary>
-    public MacFrameClockKind FrameClock => _clock?.Kind ?? MacFrameClockKind.None;
+    public MacFrameClockKind FrameClock
+    {
+        get
+        {
+            // 在首个请求前显式查询节拍来源时，仍可在主线程探测实际可用的后端。
+            if (!_closed && !_clockStartup.Initialized && _platform.Dispatcher.CheckAccess()) InitializeClock();
+            return _clock?.Kind ?? MacFrameClockKind.None;
+        }
+    }
 
     /// <summary>最近一次观测到的显示器刷新间隔；尚未收到节拍时为 <see cref="TimeSpan.Zero"/>。</summary>
     public TimeSpan RefreshInterval => Seconds(_refreshInterval);
@@ -943,6 +952,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
     public override void Show()
     {
         if (_closed) return;
+        bool firstWindow = _platform.ClaimStartupPresentation();
         _visible = true;
         // 低层直接调用 CreateWindow(IsModal=true) 时的兜底模态屏蔽；高层 Window.ShowDialogAsync 已通过 SetModalBlocked 计数。
         if (_isModal && !_ownerDisabled && _ownerWindow is { _closed: false, _modalBlockCount: 0 } owner)
@@ -960,6 +970,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         else
             Send(_window, Sel("orderFrontRegardless"));
         _clock?.ScreenChanged(_window);
+        var initialState = _pendingState;
         // 全屏 / 最小化需要窗口已经在屏幕上；初始状态在显示之后再应用
         if (_pendingState != WindowState.Normal)
         {
@@ -971,10 +982,53 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         // 窗口首次上屏后立即同步提交首帧到 CAMetalLayer，不必等 NSApplication.run 启动后多等 2–3 拍 CADisplayLink（~35–55 ms）。
         if (_mode == MacPresentationMode.MetalLayer && !_metalHasFrame && _frameRequested && !_inFrame && Events is not null)
         {
-            DispatchFrame(tick: false);
+            if (firstWindow && initialState == WindowState.Normal && _showActivated && _ownerWindow is null
+                && !_isModal && !_liveResize && _metalLayer != IntPtr.Zero)
+                PresentStartupFrame();
+            else
+                DispatchFrame(tick: false);
         }
+        _clockStartup.DidShow();
         // 遮挡状态在上屏后异步更新，这里不读取：以 windowDidChangeOcclusionState: 通知为准，初始视为可见
         UpdateClock();
+        _platform.EnsureApplicationMenu();
+    }
+
+    bool IWindowPresentationGate.CanPresent => true;
+    bool IWindowPresentationGate.NeedsInitialPresent => _startupPresentation.Pending;
+    void IWindowPresentationGate.OnInitialPresent() => _startupPresentation.OnPresented();
+
+    // CreateHost 允许在挂载前 Show，样式请求的空帧不能提前上屏。帧回调还可能隐藏窗口或打开其他窗口。
+    bool CanPresentStartupContent => IsVisible && !_occluded && _lastState == WindowState.Normal
+        && _platform.Windows.Count == 1 && Events is { CanPresentInitialFrameEarly: true };
+
+    void IWindowPresentationGate.PreparePresent()
+    {
+        // 只在宿主真正调用 Render 前切换。直接使用 IWindowEvents 的自定义渲染循环不受影响。
+        if (_startupPresentation.CanPrepare(_metalLayer) && !_liveResize && CanPresentStartupContent)
+        {
+            bool enabled = SendByte(_metalLayer, Sel("presentsWithTransaction")) != 0;
+            _startupPresentation.Prepare(enabled);
+            if (!enabled) SendBool(_metalLayer, Sel("setPresentsWithTransaction:"), 1);
+        }
+    }
+
+    // NSApplication.run 之前没有事件循环及时提交隐式 CA 事务。Metal 事务模式会先提交命令、
+    // 等待调度并调用 drawable.present；宿主确认成功后，窗口与第一帧随同一事务上屏。
+    void PresentStartupFrame()
+    {
+        _startupPresentation = new MacStartupPresentation(_metalLayer);
+        try
+        {
+            DispatchFrame(tick: false);
+            if (_startupPresentation.CanFlush(_metalLayer, CanPresentStartupContent, _liveResize))
+                Send(Class("CATransaction"), Sel("flush"));
+        }
+        finally
+        {
+            if (_startupPresentation.End(_metalLayer, _liveResize))
+                SendBool(_metalLayer, Sel("setPresentsWithTransaction:"), 0);
+        }
     }
 
     public override void Hide()
@@ -1181,11 +1235,29 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome
         return new NSRect(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0));
     }
 
+    void InitializeClock()
+    {
+        _clockStartup.Initialized = true; // 包括环境变量指定 none 以及系统不支持的情况
+        var pool = objc_autoreleasePoolPush();
+        try
+        {
+            _clock = MacFrameClock.Create(_view);
+            if (_visible) _clock?.ScreenChanged(_window);
+        }
+        finally { objc_autoreleasePoolPop(pool); }
+    }
+
     /// <summary>按「是否需要帧」与可见性启停节拍源。</summary>
     void UpdateClock()
     {
         if (_closed) return;
         bool want = _frameRequested && !_occluded;
+        if (!_clockStartup.Initialized)
+        {
+            // 首次 Show 会同步呈现 Metal 内容。保留请求，若回调请求下一帧再启用节拍。
+            if (!_clockStartup.NeedsClock(want, _mode == MacPresentationMode.MetalLayer)) return;
+            InitializeClock();
+        }
         if (_clock == null)
         {
             // 没有显示器同步的节拍源：软件模式退回由 AppKit 显示周期合并的 setNeedsDisplay:；

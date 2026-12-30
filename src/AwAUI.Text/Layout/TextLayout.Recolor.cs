@@ -103,7 +103,7 @@ public sealed partial class TextLayout
     /// <summary>复制构造：共享整形与分段结果（全部不可变），换上新的样式；断行与绘制数据在新实例上重新计算。</summary>
     TextLayout(TextLayout source, ParagraphStyle style, StyleSpan[] spans, StyleInfo[] styles, StyleInfo strut, InlineBoxRun[] boxes)
     {
-        source._isShared = true;
+        source.MarkShared();
         _isShared = true;
         _engine = source._engine;
         _style = style;

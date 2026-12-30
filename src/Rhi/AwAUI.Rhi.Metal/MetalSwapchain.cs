@@ -11,14 +11,15 @@ namespace AwAUI.Rhi.Metal;
 /// 基于 CAMetalLayer 的交换链。层由平台窗口创建并挂在 NSView 上（AwAUI.MacOS 把它作为子层铺满视图的后备层，
 /// 并负责 <c>frame</c> 与 <c>contentsScale</c>）；这里只配置设备、像素格式（BGRA8Unorm）与可绘制尺寸，每帧取 nextDrawable。
 /// <c>framebufferOnly</c> 在支持片上 Framebuffer Fetch 的 Apple TBDR GPU 上默认开启，以启用无损帧缓冲压缩并节省内存带宽；
-/// 仅当本帧需要从可绘制纹理读取像素（如背景模糊/非片上混合）或开启 <see cref="CapturePresentedFrames"/> 时按帧动态关闭。
+/// 本帧需要读回或开启 <see cref="CapturePresentedFrames"/> 时动态关闭。显式启用低内存合成时，
+/// 首次处理兼容的纯色批次后保持可写，未使用分块合成的窗口继续沿用默认设置。
 /// <para>
 /// 呈现方式跟随层的 <c>presentsWithTransaction</c>（由平台层设置，例如 AwAUI.MacOS 在拖动缩放期间打开）：关闭时命令缓冲
 /// <c>presentDrawable:</c>（GPU 完成后异步上屏）；打开时提交后等待命令缓冲被调度，再在调用线程上 <c>[drawable present]</c>，
 /// 让新帧与当前 Core Animation 事务（例如窗口的新尺寸）一起上屏。
 /// </para>
 /// </summary>
-public sealed class MetalSwapchain : GpuSwapchain
+public sealed class MetalSwapchain : GpuSwapchain, ISolidFrameSurface
 {
     /// <summary>
     /// 覆盖 CAMetalLayer 可绘制缓冲数量的环境变量名（支持 <c>2</c> 或 <c>3</c>）。
@@ -33,6 +34,7 @@ public sealed class MetalSwapchain : GpuSwapchain
     IntPtr _drawable;
     MetalTexture? _texture;
     bool _framebufferOnly;
+    bool _solidFrames;
     bool _needsFramebufferRead;
     bool _capturePresentedFrames;
 
@@ -118,9 +120,22 @@ public sealed class MetalSwapchain : GpuSwapchain
         SyncFramebufferOnly();
     }
 
+    int ISolidFrameSurface.PendingSolidInstanceLimit =>
+        !_solidFrames && _device.ComputeSolidEnabled
+        && MetalCommandList.TryGetSolidGrid(_size.Width, _size.Height, out _, out _)
+            ? MetalCommandList.MaxSolidInstances : 0;
+
+    void ISolidFrameSurface.EnableSolidFrames()
+    {
+        // 只在首个兼容批次进入可写模式。混合内容不逐帧切换图层属性或丢弃已取得的 drawable。
+        if (_device.GetComputeSolidPipeline() == IntPtr.Zero) return;
+        _solidFrames = true;
+        SyncFramebufferOnly();
+    }
+
     void SyncFramebufferOnly()
     {
-        bool desired = _device.Capabilities.SupportsFramebufferFetch
+        bool desired = _device.Capabilities.SupportsFramebufferFetch && !_solidFrames
             && !_needsFramebufferRead
             && !_capturePresentedFrames;
         if (desired == _framebufferOnly) return;
@@ -205,7 +220,12 @@ public sealed class MetalSwapchain : GpuSwapchain
         var usage = _framebufferOnly
             ? GpuTextureUsage.RenderTarget
             : (GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled);
-        _texture = new MetalTexture(texture, w, h, GpuTextureFormat.Bgra8Unorm, usage, owned: true);
+        _texture = new MetalTexture(texture, w, h, GpuTextureFormat.Bgra8Unorm, usage, owned: true)
+        {
+            WritableDrawable = _solidFrames && !_framebufferOnly
+                && SendULong(texture, Sel("pixelFormat")) == Mtl.PixelFormatBgra8Unorm
+                && (SendULong(texture, Sel("usage")) & Mtl.TextureUsageShaderWrite) != 0,
+        };
         return _texture;
     }
 

@@ -13,6 +13,8 @@ namespace AwAUI.Text;
 public sealed partial class TextLayout
 {
     LiveAsciiShapeCache? _liveAsciiCache;
+    // 纯合成只更新字符缓冲与槽。重录、命中测试或派生共享布局前，再按最后一帧的文本同步段落。
+    bool _pendingLiveText;
 
     /// <summary>
     /// 尝试把当前已排版的单行、单 run、纯色水平字形串写入 <paramref name="slot"/>，
@@ -137,7 +139,8 @@ public sealed partial class TextLayout
         if (slot is null || text.IsEmpty || text.Length > 256) return false;
         if (_isShared || _rich is not null || _styles.Length != 1 || _items.Length != 1 || _lines.Count != 1)
             return false;
-        if (_singleParaLevel != 0) return false;
+        if (_singleParaLevel != 0 || _items[0].Placeholder >= 0 || (_items[0].Level & 1) != 0
+            || _layoutExtras?.PristineUnits is not null) return false;
 
         var info0 = _styles[0];
         if (info0.Style.TextTransform != TextTransform.None
@@ -219,6 +222,7 @@ public sealed partial class TextLayout
         _sourceLength = n;
         _text = _fastTextChars;
         _shapeText = _fastTextChars;
+        _pendingLiveText = true;
 
         slot.Face = face;
         slot.Variation = variation;

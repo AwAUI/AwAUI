@@ -64,7 +64,7 @@ public static class DirectBinding
     }
 
     /// <summary>
-    /// 真正零字符串分配的格式化直写器（design/39 D87）：复用 <c>char[]</c> 缓冲将 <see cref="ISpanFormattable"/>
+    /// 真正零字符串分配的格式化直写器（design/39 D87）：用栈上缓冲将 <see cref="ISpanFormattable"/>
     /// 直接写入 <see cref="TextElement.SetFormattedContent"/>，配合 <c>TextLayout.TryUpdateTextOnlyFastAscii(ReadOnlySpan&lt;char&gt;)</c>
     /// 全链路零 <see cref="string"/> 堆分配。
     /// </summary>
@@ -73,6 +73,10 @@ public static class DirectBinding
     {
         if (getter is null) throw new ArgumentNullException(nameof(getter));
         var prov = provider ?? CultureInfo.InvariantCulture;
+        if (getter is Func<double> number && ReferenceEquals(prov, CultureInfo.InvariantCulture)
+            && format is ['F' or 'f', >= '0' and <= '9'])
+            return CreateFixedWriter(number, format);
+
         return target =>
         {
             T value = getter();
@@ -82,26 +86,72 @@ public static class DirectBinding
                 target.SetFormattedContent(stackBuf[..written]);
                 return;
             }
-            int size = 256;
-            while (size <= 4096)
-            {
-                char[] rented = System.Buffers.ArrayPool<char>.Shared.Rent(size);
-                try
-                {
-                    if (value.TryFormat(rented, out written, format.AsSpan(), prov))
-                    {
-                        target.SetFormattedContent(rented.AsSpan(0, written));
-                        return;
-                    }
-                }
-                finally
-                {
-                    System.Buffers.ArrayPool<char>.Shared.Return(rented);
-                }
-                size *= 2;
-            }
-            target.SetContent(value.ToString(format, prov));
+            WriteLongValue(target, value, format, prov);
         };
+    }
+
+    // 在绑定时解析固定小数位数。缩放后小于 2^50 时，乘法的绝对舍入误差至多 1/16。
+    // 只接受离整数不到 1/4 的结果，半整数附近、极大值及非有限值均由原格式化器处理。
+    static Action<TextElement> CreateFixedWriter(Func<double> getter, string format)
+    {
+        int places = format[1] - '0';
+        int scale = 1;
+        for (int i = 0; i < places; i++) scale *= 10;
+        return target =>
+        {
+            double value = getter();
+            double scaled = Math.Abs(value) * scale;
+            double rounded = Math.Round(scaled);
+            Span<char> buffer = stackalloc char[32];
+            if (scaled < 1_125_899_906_842_624d && Math.Abs(scaled - rounded) < 0.25)
+            {
+                int end = buffer.Length;
+                ulong digits = (ulong)rounded;
+                if (places != 0)
+                {
+                    for (int i = 0; i < places; i++)
+                    {
+                        buffer[--end] = (char)('0' + digits % 10);
+                        digits /= 10;
+                    }
+                    buffer[--end] = '.';
+                }
+                do
+                {
+                    buffer[--end] = (char)('0' + digits % 10);
+                    digits /= 10;
+                } while (digits != 0);
+                if (double.IsNegative(value)) buffer[--end] = '-';
+                target.SetFormattedContent(buffer[end..]);
+            }
+            else if (value.TryFormat(buffer, out int written, format, CultureInfo.InvariantCulture))
+                target.SetFormattedContent(buffer[..written]);
+            else
+                WriteLongValue(target, value, format, CultureInfo.InvariantCulture);
+        };
+    }
+
+    // 超长文本的数组租借与异常清理单独执行，短文本无需保留池化数组的异常处理栈帧。
+    static void WriteLongValue<T>(TextElement target, T value, string? format, IFormatProvider provider)
+        where T : ISpanFormattable
+    {
+        for (int size = 256; size <= 4096; size *= 2)
+        {
+            char[] rented = System.Buffers.ArrayPool<char>.Shared.Rent(size);
+            try
+            {
+                if (value.TryFormat(rented, out int written, format.AsSpan(), provider))
+                {
+                    target.SetFormattedContent(rented.AsSpan(0, written));
+                    return;
+                }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<char>.Shared.Return(rented);
+            }
+        }
+        target.SetContent(value.ToString(format, provider));
     }
 
     static string? ToText<T>(T value)
@@ -165,14 +215,13 @@ internal sealed class ElementBindingObserver : ReactiveCell
     public Element Element => _element;
     public ElementBindingTarget Target => _target;
     public Func<string?>? Getter => _getter;
+    internal bool IsDisposed => _getter is null && _formattedWriter is null;
 
     internal override bool IsLinked => _element.IsAttached;
 
-    internal override void Schedule()
-    {
-        if (_element.Root is { } root)
-            root.ScheduleBinding(this);
-    }
+    internal override void Schedule() => Schedule(ReactiveRuntime.Current);
+
+    internal void Schedule(ReactiveRuntime rt) => _element.Root?.ScheduleAttachedBinding(this, rt);
 
     public void UpdateGetter(Func<string?> getter)
     {
@@ -202,10 +251,11 @@ internal sealed class ElementBindingObserver : ReactiveCell
         EvaluateAndApply();
     }
 
-    public void EvaluateAndApply()
+    public void EvaluateAndApply() => EvaluateAndApply(ReactiveRuntime.Current);
+
+    internal void EvaluateAndApply(ReactiveRuntime rt)
     {
         _status = CellStatus.Clean;
-        var rt = ReactiveRuntime.Current;
         var frame = rt.PushFrame(this);
         string? value = null;
         Exception? error = null;
@@ -245,13 +295,13 @@ internal sealed class ElementBindingObserver : ReactiveCell
             return;
         }
 
-        if (!handledByWriter)
+        if (!handledByWriter && (!_hasLastValue || !ReferenceEquals(_lastValue, value)))
             ApplyValue(value);
 
         if (stale && _element.Root is { } activeRoot)
         {
             _status = CellStatus.Dirty;
-            activeRoot.ScheduleBinding(this);
+            activeRoot.ScheduleAttachedBinding(this, rt);
         }
     }
 
@@ -314,7 +364,12 @@ internal sealed class ElementBindingObserver : ReactiveCell
 
     public void Dispose()
     {
+        // 协调时元素可能原地复用，根相同。让帧内已排队的旧绑定通过 ShouldRun 直接跳过。
+        _status = CellStatus.Clean;
         _queued = false;
+        _getter = null;
+        _formattedWriter = null;
+        _lastValue = null;
         ReactiveRuntime.UnlinkAll(this);
     }
 }

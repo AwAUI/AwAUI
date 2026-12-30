@@ -774,6 +774,8 @@ public sealed class UIRoot
 
     void ProcessDirtyBindings()
     {
+        if (_dirtyBindings.Count == 0) return;
+        var rt = ReactiveRuntime.Current;
         int rounds = 0;
         while (_dirtyBindings.Count > 0)
         {
@@ -787,9 +789,9 @@ public sealed class UIRoot
                 {
                     var b = batch[i];
                     b._queued = false;
-                    if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) continue;
-                    if (!ReactiveRuntime.ShouldRun(b)) continue;
-                    b.EvaluateAndApply();
+                    if (!ReferenceEquals(b.Element.Root, this)) continue;
+                    if (b._status != CellStatus.Dirty && !ReactiveRuntime.ShouldRun(b)) continue;
+                    b.EvaluateAndApply(rt);
                 }
             }
             finally
@@ -955,30 +957,48 @@ public sealed class UIRoot
         RequestFrame();
     }
 
+    // 同一状态可同时唤醒数千个绑定。与 State.Value 一样，只复用本线程已验证的同一调度器。
+    bool NeedsDispatch() => _dispatcher is not null &&
+        !ReferenceEquals(_dispatcher, ReactiveRuntime.Current.VerifiedDispatcher) && !_dispatcher.CheckAccess();
+
+    // 传播时直接从当前 Element.Root 调用。只有同一已验证调度器可以省去线程静态读取和再次核对根。
+    // CheckAccess 和 Post 都可能运行用户代码，走常规路径时仍需重新核对根。
+    internal void ScheduleAttachedBinding(ElementBindingObserver b, ReactiveRuntime rt)
+    {
+        if (_dispatcher is null || ReferenceEquals(_dispatcher, rt.VerifiedDispatcher)) EnqueueBinding(b);
+        else ScheduleBinding(b);
+    }
+
     internal void ScheduleBinding(ElementBindingObserver b)
     {
-        if (_dispatcher is not null && !_dispatcher.CheckAccess())
+        if (NeedsDispatch())
         {
             PostBinding(b);
             return;
         }
-        if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) return;
+        // 跨线程 Post 等待期间，元素可能仍在同一个根上，但直绑已被移除。
+        if (!b.IsDisposed && ReferenceEquals(b.Element.Root, this)) EnqueueBinding(b);
+    }
+
+    void EnqueueBinding(ElementBindingObserver b)
+    {
         if (!b._queued)
         {
             b._queued = true;
             _dirtyBindings.Add(b);
         }
+        // FrameRequested 可同步执行一帧并再次写入 State，保留每次入队后立即请求帧的顺序。
         RequestFrame();
     }
 
     internal void ScheduleVisualBinding(VisualBindingObserver b)
     {
-        if (_dispatcher is not null && !_dispatcher.CheckAccess())
+        if (NeedsDispatch())
         {
             PostVisualBinding(b);
             return;
         }
-        if (!b.Element.IsAttached || !ReferenceEquals(b.Element.Root, this)) return;
+        if (!ReferenceEquals(b.Element.Root, this)) return;
         if (!b._queued)
         {
             b._queued = true;
@@ -989,12 +1009,12 @@ public sealed class UIRoot
 
     internal void ScheduleComposite(Element e)
     {
-        if (_dispatcher is not null && !_dispatcher.CheckAccess())
+        if (NeedsDispatch())
         {
             PostComposite(e);
             return;
         }
-        if (!e.IsAttached || !ReferenceEquals(e.Root, this)) return;
+        if (!ReferenceEquals(e.Root, this)) return;
         if (e.Render is { } box)
         {
             if (!box.CompositeQueued)
@@ -1010,21 +1030,18 @@ public sealed class UIRoot
         RequestFrame();
     }
 
+    internal void EnqueueLiveText(Element e, RenderBox box)
+    {
+        if (box.LiveTextQueued) return;
+        box.LiveTextQueued = true;
+        _dirtyLiveText.Add(e);
+    }
+
     internal void ScheduleLiveText(Element e)
     {
-        if (!e.IsAttached || !ReferenceEquals(e.Root, this)) return;
-        if (e.Render is { } box)
-        {
-            if (!box.LiveTextQueued)
-            {
-                box.LiveTextQueued = true;
-                _dirtyLiveText.Add(e);
-            }
-        }
-        else
-        {
-            _dirtyLiveText.Add(e);
-        }
+        if (!ReferenceEquals(e.Root, this)) return;
+        if (e.Render is { } box) EnqueueLiveText(e, box);
+        else _dirtyLiveText.Add(e);
         RequestFrame();
     }
 

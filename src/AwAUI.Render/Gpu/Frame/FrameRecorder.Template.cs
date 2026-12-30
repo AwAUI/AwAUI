@@ -71,6 +71,7 @@ internal sealed partial class FrameRecorder
     GpuQuadInstance[] _tplStaticInstances = Array.Empty<GpuQuadInstance>();
     TemplateStep[] _tplSteps = Array.Empty<TemplateStep>();
     bool _tplValid;
+    bool _tplSolid;
 
     // 烘焙过程瞬态状态（仅在 _bakingTemplate == true 时使用）
     bool _bakingTemplate;
@@ -310,6 +311,8 @@ internal sealed partial class FrameRecorder
         int dstOff = 0;
         int rangeIdx = 0;
         var steps = _bakeSteps.ToArray();
+        // 静态实例和清屏随模板不变。动态槽可能在烘焙时不可见，须独立检查每个槽的所有输出。
+        _tplSolid = _supportsSolidQuads && _graph.CanUseSolidQuads();
         for (int i = 0; i < steps.Length; i++)
         {
             if (steps[i].Kind == TemplateStepKind.StaticRun)
@@ -319,6 +322,11 @@ internal sealed partial class FrameRecorder
                     srcInstances.Slice(start, count).CopyTo(staticBuf.AsSpan(dstOff, count));
                 steps[i].StaticOffset = dstOff;
                 dstOff += count;
+            }
+            else if (steps[i].ClipShapeW != 0 || !(steps[i].Kind == TemplateStepKind.LiveText
+                || (steps[i].Kind == TemplateStepKind.VisualQuad && steps[i].AntiAlias)))
+            {
+                _tplSolid = false;
             }
         }
 
@@ -456,6 +464,7 @@ internal sealed partial class FrameRecorder
             }
         }
 
+        if (_tplSolid) _graph.ConfirmSolidRun(mainFirst);
         int mainCount = _graph.InstanceCount - mainFirst;
         if (mainCount > 0)
         {

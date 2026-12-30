@@ -63,11 +63,7 @@ public sealed class State<T> : ReactiveCell
             if (rt.Top is { Observer: not null })
             {
                 var d = _pinDispatcher ? _dispatcher : (_dispatcher ?? Reactive.DefaultDispatcher);
-                if (d is not null && !ReferenceEquals(d, rt.VerifiedDispatcher) && !d.CheckAccess())
-                {
-                    throw new InvalidOperationException(
-                        "State<T> cannot be observed across different UI threads (design/38). Marshal state changes through IndependentWindowHandle.Dispatcher.Post or a thread-safe message channel.");
-                }
+                if (d is not null && !ReferenceEquals(d, rt.VerifiedDispatcher)) VerifyObservation(d);
                 if (_lazy is not null) EnsureInitialized();
                 rt.Track(this);
                 return _value;
@@ -82,8 +78,7 @@ public sealed class State<T> : ReactiveCell
             var rt = ReactiveRuntime.Current;
             if (d is not null && !ReferenceEquals(d, rt.VerifiedDispatcher) && !d.CheckAccess())
             {
-                var v = value;
-                d.Post(() => SetCore(v));
+                PostValue(d, value);
                 return;
             }
             SetCore(value);
@@ -111,7 +106,15 @@ public sealed class State<T> : ReactiveCell
         SetCore(updater(Peek()));
     }
 
-    // 单独创建闭包，避免 UI 线程上的每次 Update 也分配捕获对象
+    static void VerifyObservation(IDispatcher dispatcher)
+    {
+        if (!dispatcher.CheckAccess())
+            throw new InvalidOperationException(
+                "State<T> cannot be observed across different UI threads (design/38). Marshal state changes through IndependentWindowHandle.Dispatcher.Post or a thread-safe message channel.");
+    }
+
+    // 只在跨线程投递时创建闭包，避免 UI 线程上的写入分配捕获对象。
+    void PostValue(IDispatcher dispatcher, T value) => dispatcher.Post(() => SetCore(value));
     void PostUpdate(IDispatcher dispatcher, Func<T, T> updater) => dispatcher.Post(() => SetCore(updater(Peek())));
 
     void EnsureInitialized()

@@ -368,9 +368,15 @@ public sealed class Virtualizer
     /// <summary>需要渲染的项（含预渲染与当前粘性项，按索引升序）。返回的列表在下次调用时被复用。</summary>
     public IReadOnlyList<VirtualItem> GetVirtualItems()
     {
-        _items.Clear();
-        var range = GetRange();
-        if (range.IsEmpty) return _items;
+        FillItems(GetRange(), _items);
+        return _items;
+    }
+
+    // 宿主已计算可见范围，且有自己的复用缓冲。宿主附加的焦点项不能写入公开的结果。
+    internal void FillItems(VirtualRange range, List<VirtualItem> items)
+    {
+        items.Clear();
+        if (range.IsEmpty) return;
         int first = range.OverscanStartIndex;
         int last = range.OverscanEndIndex;
         int cap = Math.Max(1, _options.MaxRenderedItems);
@@ -411,10 +417,9 @@ public sealed class Virtualizer
                 }
             }
         }
-        if (active >= 0 && active < first) _items.Add(MakeItem(active, true, activeStart));
+        if (active >= 0 && active < first) items.Add(MakeItem(active, true, activeStart));
         for (int i = first; i <= last; i++)
-            _items.Add(MakeItem(i, i == active, activeStart));
-        return _items;
+            items.Add(MakeItem(i, i == active, activeStart));
     }
 
     /// <summary>

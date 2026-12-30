@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using AwAUI.Threading;
 
 namespace AwAUI.UI;
@@ -19,6 +20,7 @@ public abstract class ReactiveCell
 
     // ---- 作为数据源
     internal Edge? _subs;
+    internal byte _stableWrites;
     internal int _version;
 
     // ---- 作为观察者
@@ -86,7 +88,13 @@ internal sealed class ReactiveRuntime
 {
     [ThreadStatic] static ReactiveRuntime? t_current;
 
-    public static ReactiveRuntime Current => t_current ??= new ReactiveRuntime();
+    public static ReactiveRuntime Current
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => t_current ?? CreateForThread();
+    }
+
+    static ReactiveRuntime CreateForThread() => t_current = new ReactiveRuntime();
 
     /// <summary>每次写入递增：无订阅者的 Computed 用它快速判断是否可能过期。</summary>
     public long GlobalVersion;
@@ -119,9 +127,10 @@ internal sealed class ReactiveRuntime
 
     public const int MaxEffectIterations = 1000;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public TrackingFrame PushFrame(ReactiveCell? observer)
     {
-        if (_depth == _framePool.Count) _framePool.Add(new TrackingFrame());
+        if (_depth == _framePool.Count) GrowFramePool();
         var f = _framePool[_depth++];
         f.Observer = observer;
         var deps = observer?._deps;
@@ -133,9 +142,13 @@ internal sealed class ReactiveRuntime
         return f;
     }
 
+    void GrowFramePool() => _framePool.Add(new TrackingFrame());
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PopFrame()
     {
-        var f = _framePool[--_depth];
+        var f = Top!;
+        _depth--;
         f.Observer = null;
         f.ExpectedDeps = null;
         if (f.Fallback.Count > 0) f.Fallback.Clear();
@@ -145,6 +158,7 @@ internal sealed class ReactiveRuntime
     /// <summary>当前执行中的观察者（无追踪时为 null）。</summary>
     public ReactiveCell? CurrentObserver => Top?.Observer;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Track(ReactiveCell source)
     {
         var f = Top;
@@ -153,12 +167,26 @@ internal sealed class ReactiveRuntime
         {
             var deps = f.ExpectedDeps!;
             int cursor = f.MatchCursor;
-            if (cursor < deps.Count && ReferenceEquals(deps[cursor].Source, source))
+            if (cursor < deps.Count)
             {
-                deps[cursor].Version = source._version;
-                f.MatchCursor = cursor + 1;
-                return;
+                var edge = deps[cursor];
+                if (ReferenceEquals(edge.Source, source))
+                {
+                    edge.Version = source._version;
+                    f.MatchCursor = cursor + 1;
+                    return;
+                }
             }
+        }
+        TrackUnmatched(f, source);
+    }
+
+    static void TrackUnmatched(TrackingFrame f, ReactiveCell source)
+    {
+        if (!f.Mismatched)
+        {
+            var deps = f.ExpectedDeps!;
+            int cursor = f.MatchCursor;
             if (cursor > 0 && ReferenceEquals(deps[cursor - 1].Source, source))
                 return; // 连续重复读取同一 State：原地去重，仍留在零分配快速路径
             // 序列发生变化：把已匹配前缀回填到 Fallback，转入通用收尾路径
@@ -166,8 +194,6 @@ internal sealed class ReactiveRuntime
             for (int i = 0; i < cursor; i++)
                 fb.Add((deps[i].Source, deps[i].Version));
             f.Mismatched = true;
-            fb.Add((source, source._version));
-            return;
         }
         f.Fallback.Add((source, source._version));
     }
@@ -176,6 +202,7 @@ internal sealed class ReactiveRuntime
     /// 一次执行结束：把收集到的依赖与旧依赖表对比，复用未变的边、链接新增的、断开不再使用的。O(依赖数)。
     /// 返回执行期间是否有依赖被改写（读后写），此时观察者应重新排期。
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool FinishTracking(ReactiveCell observer, TrackingFrame frame)
     {
         var old = observer._deps;
@@ -184,14 +211,23 @@ internal sealed class ReactiveRuntime
         {
             if (GlobalVersion == frame.StartGlobalVersion)
                 return false; // 期间无任何 State 写入，绝不可能出现读后写过期（O(1) 零循环）
-            for (int i = 0; i < old.Count; i++)
-            {
-                var e = old[i];
-                if (e.Source._version != e.Version) return true;
-            }
-            return false;
+            return HasStaleRead(old);
         }
+        return ReconcileDependencies(observer, frame, old);
+    }
 
+    static bool HasStaleRead(List<Edge> deps)
+    {
+        for (int i = 0; i < deps.Count; i++)
+        {
+            var e = deps[i];
+            if (e.Source._version != e.Version) return true;
+        }
+        return false;
+    }
+
+    bool ReconcileDependencies(ReactiveCell observer, TrackingFrame frame, List<Edge>? old)
+    {
         // 若未触发 Mismatched 但读取的依赖变少了（MatchCursor < old.Count），先把已匹配前缀拷入 Fallback
         var collected = frame.Fallback;
         if (!frame.Mismatched && old is not null)
@@ -265,6 +301,7 @@ internal sealed class ReactiveRuntime
     {
         if (e.Linked) return;
         var s = e.Source;
+        if (s._stableWrites != 0) InvalidateBindings(s);
         bool first = s._subs is null;
         e.Prev = null;
         e.Next = s._subs;
@@ -278,6 +315,7 @@ internal sealed class ReactiveRuntime
     {
         if (!e.Linked) return;
         var s = e.Source;
+        if (s._stableWrites != 0) InvalidateBindings(s);
         if (e.Prev is not null) e.Prev.Next = e.Next;
         else s._subs = e.Next;
         if (e.Next is not null) e.Next.Prev = e.Prev;
@@ -296,13 +334,81 @@ internal sealed class ReactiveRuntime
         observer._deps = null;
     }
 
+    // 频繁写入同一数据源时，沿 Edge.Next 串行追踪大量离散对象的开销明显。
+    // 只给订阅关系稳定的高扇出元素绑定建连续索引，弱键避免延长图的生命周期。
+    const byte StableWrites = 8;
+    const byte SkipIndex = byte.MaxValue;
+
+    sealed class BindingFanout(int count)
+    {
+        public static readonly ConditionalWeakTable<ReactiveCell, BindingFanout> Table = new();
+        public readonly (ElementBindingObserver Binding, Element Element, Edge Edge)[] Items =
+            new (ElementBindingObserver, Element, Edge)[count];
+        public bool Valid = true;
+    }
+
+    static void InvalidateBindings(ReactiveCell source)
+    {
+        if (source._stableWrites == StableWrites && BindingFanout.Table.TryGetValue(source, out var old))
+        {
+            old.Valid = false;
+            BindingFanout.Table.Remove(source);
+        }
+        source._stableWrites = 0;
+    }
+
+    static BindingFanout? GetBindings(ReactiveCell source)
+    {
+        if (source._stableWrites == StableWrites)
+            return BindingFanout.Table.TryGetValue(source, out var cached) ? cached : null;
+        if (++source._stableWrites < StableWrites) return null;
+
+        // 单项三个引用，64 位平台下整个数组最多 72 KiB。混合订阅保留通用的传播栈。
+        source._stableWrites = SkipIndex;
+        int count = 0;
+        for (var e = source._subs; e is not null; e = e.Next)
+            if (e.Target is not ElementBindingObserver || ++count > 3072) return null;
+        if (count < 256) return null;
+
+        var fanout = new BindingFanout(count);
+        int index = 0;
+        for (var e = source._subs; e is not null; e = e.Next)
+        {
+            if (index == count || e.Target is not ElementBindingObserver target) return null;
+            fanout.Items[index++] = (target, target.Element, e);
+        }
+        if (index != count || source._stableWrites != SkipIndex) return null;
+        BindingFanout.Table.Add(source, fanout);
+        source._stableWrites = StableWrites;
+        return fanout;
+    }
+
+    Edge? MarkBindings(BindingFanout fanout)
+    {
+        foreach (ref readonly var item in fanout.Items.AsSpan())
+        {
+            var binding = item.Binding;
+            var previous = binding._status;
+            if (previous == CellStatus.Dirty) continue;
+            binding._status = CellStatus.Dirty;
+            if (previous > CellStatus.Unverified) continue;
+            // Element 不变，根和线程调度器仍须逐次判断。请求帧可同步执行用户代码，甚至注销当前边。
+            item.Element.Root?.ScheduleAttachedBinding(binding, this);
+            if (!fanout.Valid) return item.Edge.Next;
+        }
+        return null;
+    }
+
     /// <summary>数据源变化：直接观察者标 Dirty，其后的标 Check；副作用与组件排期。迭代实现，不受链长限制。</summary>
     public void Propagate(ReactiveCell source)
     {
         GlobalVersion++;
         var stack = _propagateStack;
         int baseCount = stack.Count;
-        for (var e = source._subs; e is not null; e = e.Next) Mark(e.Target, CellStatus.Dirty, stack);
+        var next = source._subs;
+        if (next?.Next is not null && source._stableWrites != SkipIndex && GetBindings(source) is { } bindings)
+            next = MarkBindings(bindings);
+        for (var e = next; e is not null; e = e.Next) Mark(e.Target, CellStatus.Dirty, stack);
         while (stack.Count > baseCount)
         {
             var c = stack[stack.Count - 1];
@@ -311,13 +417,15 @@ internal sealed class ReactiveRuntime
         }
     }
 
-    static void Mark(ReactiveCell target, CellStatus level, List<ReactiveCell> stack)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void Mark(ReactiveCell target, CellStatus level, List<ReactiveCell> stack)
     {
-        if (target._status >= level) return;
-        bool needsNotify = target._status <= CellStatus.Unverified;
+        var previous = target._status;
+        if (previous >= level) return;
         target._status = level;
-        if (!needsNotify) return;
-        if ((target._cellFlags & ReactiveCell.CellFlagIsComputed) != 0) stack.Add(target);
+        if (previous > CellStatus.Unverified) return;
+        if (target is ElementBindingObserver binding) binding.Schedule(this);
+        else if ((target._cellFlags & ReactiveCell.CellFlagIsComputed) != 0) stack.Add(target);
         else target.Schedule();
     }
 

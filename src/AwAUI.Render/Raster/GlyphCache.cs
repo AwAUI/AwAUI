@@ -434,13 +434,27 @@ internal sealed class GlyphCache
         }
     }
 
+    // 高编号字形的直接映射表可能发生碰撞。先探测主表，确认图集槽可用后再记账，避免回退时重复计数。
+    internal GlyphMask? PeekHigh(FaceFastBucket bucket, ushort glyph, int phase)
+    {
+        var key = new GlyphKey(bucket.Face, bucket.Variation, glyph, bucket.SizeBucket,
+            (byte)phase, bucket.Style, bucket.BoldBucket);
+        return _map.TryGetValue(key, out var mask) ? mask : null;
+    }
+
+    // 主表命中总是提升至链首，包括同一帧内重复发生的冲突，保持常规路径的淘汰顺序。
+    internal void RecordLookupHit(GlyphMask mask)
+    {
+        Hits++;
+        mask.LastTouchEpoch = _touchEpoch;
+        MoveToFront(mask);
+    }
+
     public bool TryGet(in GlyphKey key, out GlyphMask mask)
     {
         if (_map.TryGetValue(key, out var found))
         {
-            Hits++;
-            found.LastTouchEpoch = _touchEpoch;
-            MoveToFront(found);
+            RecordLookupHit(found);
             mask = found;
             return true;
         }

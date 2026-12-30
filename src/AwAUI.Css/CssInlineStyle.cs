@@ -124,6 +124,46 @@ public sealed class CssInlineStyle
         return true;
     }
 
+    internal bool IsOffsetVariant { get; private init; }
+
+    // 虚拟列表等会生成大量只有定位像素不同的长内联样式。仅复用已无诊断地解析过的模板，
+    // 并要求新旧坐标都是同长的 ASCII 整数 px：不改变后续声明的源位置、词法边界或单位。
+    internal CssInlineStyle? WithPixelOffset(string text)
+    {
+        if (Text is not { } old || old.Length != text.Length || old.Length > 256
+            || Block.Important.Length != 0 || Block.Rejected.Length != 0) return null;
+        var normal = Block.Normal;
+        for (int i = 0; i < normal.Length; i++)
+        {
+            ref readonly var p = ref normal[i];
+            if (p.Id is not (CssPropertyId.Top or CssPropertyId.Left or CssPropertyId.Right or CssPropertyId.Bottom
+                or CssPropertyId.InsetInlineStart or CssPropertyId.InsetInlineEnd)) continue;
+            var source = p.Source;
+            var range = source.ValueRange;
+            int start = range.Start.Offset, length = range.Length - 2;
+            if (length is < 1 or > 7 || p.Name != source.Name || source.ValueText.Length != range.Length
+                || !source.ValueText.EndsWith("px", StringComparison.Ordinal)
+                || start < 0 || start > old.Length - range.Length
+                || !old.AsSpan(start, range.Length).SequenceEqual(source.ValueText.AsSpan())
+                || !old.AsSpan(0, start).SequenceEqual(text.AsSpan(0, start))
+                || !old.AsSpan(start + length).SequenceEqual(text.AsSpan(start + length))) continue;
+            int px = 0;
+            for (int j = start; j < start + length; j++)
+            {
+                if (old[j] is < '0' or > '9' || text[j] is < '0' or > '9') return null;
+                px = px * 10 + (text[j] - '0');
+            }
+            var d = new CssDeclaration(source.Name, null!, false, text.Substring(start, range.Length), source.Range, source.NameRange, range);
+            var declarations = new CssDeclaration[Declarations.Count];
+            for (int j = 0; j < declarations.Length; j++)
+                declarations[j] = ReferenceEquals(Declarations[j], source) ? d : Declarations[j];
+            var parsed = (ParsedDeclaration[])normal.Clone();
+            parsed[i] = new ParsedDeclaration(p.Id, null, SizeSpecifiedValue.FromPrecomputed(LengthPercentage.FromPx(px)), d);
+            return new CssInlineStyle(text, declarations, PropertyDeclarationBlock.CreateSimple(parsed)) { IsOffsetVariant = true };
+        }
+        return null;
+    }
+
     enum FastPropKind : byte
     {
         LengthPercentageSigned,

@@ -137,6 +137,28 @@
                                     Condition="'$(AwAUIHeadless)' != 'true' and !('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Desktop.Headless.Enabled')))" />
   </ItemGroup>
 
+  <!--
+    macOS 桌面 NativeAOT 小堆应用可选 -p:AwAUILowMemory=true，独立于 SizeOptimized。
+    让运行时数据留在可执行文件中，减少启动时写入的私有页，代价是文件较大。
+    限制第 0 代分配预算为 2 MiB 可能增加回收次数，应用可自行指定 System.GC.Gen0MaxBudget。
+    对支持的 Metal 设备，允许简单的单批画面使用计算管线，避免初始化完整渲染管线。
+    NuGet props 早于应用项目导入，示例则在项目之后导入。写入 ILC 参数前再读取最终 RID 和用户配置。
+  -->
+  <Target Name="AwAUIApplyLowMemoryPreset" BeforeTargets="WriteIlcRspFileForCompilation"
+          Condition="'$(AwAUILowMemory)' == 'true' and '$(PublishAot)' == 'true'
+                     and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe')
+                     and $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx-'))">
+    <PropertyGroup>
+      <IlcDehydrate Condition="'$(IlcDehydrate)' == ''">false</IlcDehydrate>
+    </PropertyGroup>
+    <ItemGroup>
+      <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="2097152"
+          Condition="@(RuntimeHostConfigurationOption->WithMetadataValue('Identity', 'System.GC.Gen0MaxBudget')->Count()) == 0" />
+      <RuntimeHostConfigurationOption Include="AwAUI.Rhi.Metal.ComputeSolid.Enabled" Value="true"
+          Condition="@(RuntimeHostConfigurationOption->WithMetadataValue('Identity', 'AwAUI.Rhi.Metal.ComputeSolid.Enabled')->Count()) == 0" />
+    </ItemGroup>
+  </Target>
+
   <!-- 预设让发布版与 Debug 的行为不同，发布时说明一次；应用在项目文件里改回后不再提示。 -->
   <Target Name="AwAUIReportSizeOptimizedPreset" BeforeTargets="PrepareForPublish"
           Condition="'$(PublishAot)' == 'true' and '$(SizeOptimized)' == 'true'">

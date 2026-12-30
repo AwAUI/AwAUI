@@ -266,6 +266,7 @@ public sealed partial class TextLayout
     public TextRange GetGraphemeAt(int offset)
     {
         if (_sourceLength == 0) return default;
+        if (_pendingLiveText) Layout(_maxWidth);
         int o = Math.Min(ClampOffset(offset), _sourceLength - 1);
         ref readonly var u = ref _units[UnitOfChar(o)];
         return new TextRange(u.Start, u.End);

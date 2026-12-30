@@ -136,7 +136,11 @@ public sealed partial class TextLayout
 
     /// <summary>将本布局标记为共享只读模板。</summary>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
-    public void MarkShared() => _isShared = true;
+    public void MarkShared()
+    {
+        if (_pendingLiveText) Layout(_maxWidth);
+        _isShared = true;
+    }
 
     /// <summary>富文本/多段落/行内盒/占位盒状态按需分配：普通单段纯文本为 null（每段省 64 B）。</summary>
     sealed class RichData
@@ -1010,6 +1014,7 @@ public sealed partial class TextLayout
         _sourceLength = text.Length;
         _text = text;
         _shapeText = text;
+        _pendingLiveText = false;
         _strutStyle = strutFast;
         _styles = stylesFast;
         _strutAbove = fastAbove;
@@ -1035,6 +1040,7 @@ public sealed partial class TextLayout
         if (_layoutExtras is { } ex)
         {
             ex.PrevPaintRuns = null;
+            ex.Reflow = null;
             ex.SegmentPaintData = null;
             ex.SegmentBreaks = null;
             ex.RangeMaskData = null;
@@ -1155,6 +1161,7 @@ public sealed partial class TextLayout
         Item[] items, ushort[] directGlyphs, Unit[] units, int unitCount, Segment[] segments, int segCount,
         float strutAbove, float strutBelow, float strutXHeight)
     {
+        _pendingLiveText = false;
         _strutAbove = strutAbove;
         _strutBelow = strutBelow;
         _strutXHeight = strutXHeight;
@@ -1175,6 +1182,7 @@ public sealed partial class TextLayout
         if (_layoutExtras is { } ex)
         {
             ex.PrevPaintRuns = null;
+            ex.Reflow = null;
             ex.SegmentPaintData = null;
             ex.SegmentBreaks = null;
             ex.RangeMaskData = null;

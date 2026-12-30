@@ -21,6 +21,9 @@ internal sealed class MaskAtlas : IDisposable
     public const int DefaultPageSize = 1024;
     public const int DefaultMaxPages = 4;
 
+    // 小窗口常只用几十个字形。首页先分配 64 行，装不下时一次扩至常规尺寸，避免拆批。
+    const int InitialPageRows = 64;
+
     /// <summary>
     /// 每帧在常规页之外（专用页 + 超出上限的临时页）最多分配的字节数。超出时分配失败，调用方跳过该绘制并上报降级：
     /// 一帧里本帧用到的掩码都不能被淘汰，没有这个上限，恶意构造的内容（大量互不相同的大路径）可以让显存无界增长。
@@ -145,7 +148,7 @@ internal sealed class MaskAtlas : IDisposable
         AtlasPage page;
         if (_pages.Count < MaxPages)
         {
-            page = AddPage();
+            page = AddPage(height);
         }
         else if (OldestEvictable() is { } oldest)
         {
@@ -164,7 +167,7 @@ internal sealed class MaskAtlas : IDisposable
                 return false;
             }
             FrameOverflowBytes += bytes;
-            page = AddPage();
+            page = AddPage(height);
         }
         if (!TryPack(page, width, height, out slot))
             throw new InvalidOperationException("A fresh atlas page could not hold the allocation.");
@@ -193,16 +196,23 @@ internal sealed class MaskAtlas : IDisposable
         return best;
     }
 
-    AtlasPage AddPage()
+    AtlasPage AddPage(int firstHeight)
     {
-        var page = new AtlasPage(_device, PageSize, PageSize, _pages.Count, transient: false, _format) { RetainSince = _retainSince };
+        int rows = _pages.Count == 0 && PageSize >= 512 && firstHeight <= InitialPageRows ? InitialPageRows : PageSize;
+        var page = new AtlasPage(_device, PageSize, rows, _pages.Count, transient: false, _format) { RetainSince = _retainSince };
         _pages.Add(page);
         return page;
     }
 
     bool TryPack(AtlasPage page, int width, int height, out AtlasSlot slot)
     {
-        if (!page.Packer.TryPack(width, height, out int x, out int y))
+        bool packed = page.Packer.TryPack(width, height, out int x, out int y);
+        if (!packed && page.Height < PageSize)
+        {
+            page.GrowHeight(PageSize);
+            packed = page.Packer.TryPack(width, height, out x, out y);
+        }
+        if (!packed)
         {
             slot = default;
             return false;
@@ -435,34 +445,23 @@ internal sealed class AtlasPage : IDisposable
     readonly List<PixelRect> _dirtyRects = new(16);
     GpuTexture? _texture;
     PixelRect _dirty;
-    bool _shadowPooled;
 
     public AtlasPage(GpuDevice? device, int width, int height, int index, bool transient, GpuTextureFormat format = GpuTextureFormat.R8Unorm)
     {
         _device = device;
         _uploadCallCost = device?.TextureUploadCallCost ?? 2048;
         Width = width;
-        Height = height;
         Index = index;
         IsTransient = transient;
         Format = format;
         BytesPerPixel = GpuTexture.BytesPerPixel(format);
         RowBytes = width * BytesPerPixel;
-        int byteCount = RowBytes * height;
-        if (byteCount <= MaxPooledShadowBytes)
-        {
-            Shadow = s_shadowPool.Rent(byteCount);
-            _shadowPooled = true;
-        }
-        else
-        {
-            Shadow = new byte[byteCount];
-        }
+        Shadow = s_shadowPool.Rent(checked(RowBytes * height));
         Packer = new SkylinePacker(width, height);
     }
 
     public int Width { get; }
-    public int Height { get; }
+    public int Height => Packer.Height;
     public int Index { get; }
     public bool IsTransient { get; }
     public GpuTextureFormat Format { get; }
@@ -473,6 +472,24 @@ internal sealed class AtlasPage : IDisposable
     public byte[] Shadow { get; private set; }
 
     public SkylinePacker Packer { get; }
+
+    /// <summary>纹理按整数纹素寻址。纵向扩容不改变任何槽的坐标、行距与代数。</summary>
+    internal void GrowHeight(int height)
+    {
+        var old = Shadow;
+        int rows = Height;
+        var larger = s_shadowPool.Rent(checked(RowBytes * height));
+        old.AsSpan(0, RowBytes * rows).CopyTo(larger);
+        Packer.GrowHeight(height);
+        Shadow = larger;
+        s_shadowPool.Return(old);
+        if (_texture is not null)
+        {
+            // 旧纹理由在途帧保活。新纹理在上传时创建，需要补传之前帧已提交过的行。
+            RetireTextureForOverwrite();
+            MarkDirty(new PixelRect(0, 0, Width, rows));
+        }
+    }
 
     /// <summary>每次清空加一；条目记录分配时的代数，不相等即失效。</summary>
     public int Generation { get; private set; }
@@ -606,11 +623,7 @@ internal sealed class AtlasPage : IDisposable
         if (shadow.Length > 0)
         {
             Shadow = Array.Empty<byte>();
-            if (_shadowPooled)
-            {
-                _shadowPooled = false;
-                s_shadowPool.Return(shadow);
-            }
+            s_shadowPool.Return(shadow);
         }
         Packer.Clear();
     }

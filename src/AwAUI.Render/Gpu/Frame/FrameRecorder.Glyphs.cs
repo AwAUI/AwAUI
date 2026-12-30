@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
 using AwAUI.Graphics.Text;
@@ -55,7 +56,6 @@ internal sealed partial class FrameRecorder
 
         var bucket = LookupGlyphBucket(face, variation, plan.SizeBucket, style, plan.BoldBucket);
 
-        var fastMasks = bucket.Masks;
         var bounds = clip.Bounds;
         float scale = plan.Scale;
         float tx = origin.X * scale + plan.TranslateX;
@@ -63,17 +63,29 @@ internal sealed partial class FrameRecorder
         if (!(Math.Abs(dy) < 1e7f)) return;
         int iy = (int)MathF.Floor(dy + 0.5f);
 
+        bool allowFastBatch = !clip.HasMask && _cachedBackdropTarget is null;
+        int glyphStart = _graph.InstanceCount;
+        int clipShapeW = clip.ShapeIndex >= 0 ? clip.ShapeIndex + 1 : 0;
+        DrawFrameOp? batchOp = null;
+        Atlas.AtlasPage? batchPage = null;
+        int start = allowFastBatch && !lcd && clipShapeW == 0 && count >= 3
+            && paint.IsSolid && paint.BlendMode == BlendMode.SrcOver && brush is null
+            ? AppendCachedGlyphs(glyphs, xs, default, scale, tx, iy, bounds, bucket, paint.Color,
+                ref batchOp, ref batchPage) : 0;
+        // 完整命中的水平字形串已经写入实例流，无需再准备逐字形的画刷与临时实例。
+        if (start == count)
+        {
+            if (_supportsSolidQuads) _graph.ConfirmSolidRun(glyphStart);
+            return;
+        }
+
         var q = new GpuQuadInstance();
         bool hasPaint = false;
         LutSource lut = default;
         BlendMode mode = default;
-        bool allowFastBatch = !clip.HasMask && _cachedBackdropTarget is null;
-        int clipShapeW = clip.ShapeIndex >= 0 ? clip.ShapeIndex + 1 : 0;
-        DrawFrameOp? batchOp = null;
-        Atlas.AtlasPage? batchPage = null;
+        var fastMasks = bucket.Masks;
         var ops = _target.Ops;
-
-        for (int i = 0; i < count; i++)
+        for (int i = start; i < count; i++)
         {
             float dx = xs[i] * scale + tx;
             if (!(Math.Abs(dx) < 1e7f)) continue;
@@ -108,6 +120,7 @@ internal sealed partial class FrameRecorder
                 batchOp = null;
                 batchPage = null;
                 DrawGlyphsAsPath(MaterializeInlineGlyphRun(face, size, runFlags, glyphs.Slice(i, 1), xs.Slice(i, 1), variation), origin, 0, 1, paint, brush, aa);
+                glyphStart = _graph.InstanceCount; // 路径回退可能写入其他类型的实例。
                 continue;
             }
             if (mask.IsEmpty) continue;
@@ -140,13 +153,13 @@ internal sealed partial class FrameRecorder
                 if (allowFastBatch && batchOp is not null && ReferenceEquals(lcdSlot.Page, batchPage))
                 {
                     ref var dst = ref _graph.ReserveUninit(out int idx);
-                    dst.Bounds = new System.Numerics.Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
+                    dst.Bounds = new Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
                     dst.Color = q.Color;
                     dst.Paint0 = q.Paint0;
                     dst.Paint1 = q.Paint1;
                     dst.Extra = q.Extra;
-                    dst.Texture = new System.Numerics.Vector4(lcdSlot.X - left, lcdSlot.Y - top, 0, bgr ? 1f : 0f);
-                    dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new System.Numerics.Vector4(0f, 0f, 0f, clipShapeW) : default;
+                    dst.Texture = new Vector4(lcdSlot.X - left, lcdSlot.Y - top, 0, bgr ? 1f : 0f);
+                    dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new Vector4(0f, 0f, 0f, clipShapeW) : default;
                     dst.Kinds = q.Kinds;
                     _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
                     _instancePixels += (long)rect.Width * rect.Height;
@@ -175,13 +188,13 @@ internal sealed partial class FrameRecorder
             if (allowFastBatch && batchOp is not null && ReferenceEquals(slot.Page, batchPage))
             {
                 ref var dst = ref _graph.ReserveUninit(out int idx);
-                dst.Bounds = new System.Numerics.Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
+                dst.Bounds = new Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
                 dst.Color = q.Color;
                 dst.Paint0 = q.Paint0;
                 dst.Paint1 = q.Paint1;
                 dst.Extra = q.Extra;
-                dst.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
-                dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new System.Numerics.Vector4(0f, 0f, 0f, clipShapeW) : default;
+                dst.Texture = new Vector4(slot.X - left, slot.Y - top, 0, 0);
+                dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new Vector4(0f, 0f, 0f, clipShapeW) : default;
                 dst.Kinds = q.Kinds;
                 _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
                 _instancePixels += (long)rect.Width * rect.Height;
@@ -204,6 +217,8 @@ internal sealed partial class FrameRecorder
                 }
             }
         }
+        if (_supportsSolidQuads && allowFastBatch && !lcd && clipShapeW == 0 && q.Kinds.Paint == QuadPaint.Solid)
+            _graph.ConfirmSolidRun(glyphStart);
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -305,12 +320,17 @@ internal sealed partial class FrameRecorder
             float tx = origin.X * scale + plan.TranslateX;
             float ty = origin.Y * scale + plan.TranslateY;
             bool allowFastBatch = !clip.HasMask && _cachedBackdropTarget is null;
+            int glyphStart = _graph.InstanceCount;
             int clipShapeW = clip.ShapeIndex >= 0 ? clip.ShapeIndex + 1 : 0;
             DrawFrameOp? batchOp = null;
             Atlas.AtlasPage? batchPage = null;
             var ops = _target.Ops;
+            int start = allowFastBatch && !lcd && clipShapeW == 0 && count >= 3
+                && paint.IsSolid && paint.BlendMode == BlendMode.SrcOver && brush is null
+                ? AppendCachedGlyphs(glyphs, default, positions, scale, tx, ty, bounds, bucket, paint.Color,
+                    ref batchOp, ref batchPage, run, style) : 0;
 
-            for (int i = 0; i < count; i++)
+            for (int i = start; i < count; i++)
             {
                 var pos = positions[i];
                 float dx = pos.X * scale + tx;
@@ -348,6 +368,7 @@ internal sealed partial class FrameRecorder
                     batchOp = null;
                     batchPage = null;
                     DrawGlyphsAsPath(run, origin, i, 1, paint, brush, aa);
+                    glyphStart = _graph.InstanceCount;
                     continue;
                 }
                 if (mask.IsEmpty) continue;
@@ -379,13 +400,13 @@ internal sealed partial class FrameRecorder
                     if (allowFastBatch && batchOp is not null && ReferenceEquals(lcdSlot.Page, batchPage))
                     {
                         ref var dst = ref _graph.ReserveUninit(out int idx);
-                        dst.Bounds = new System.Numerics.Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
+                        dst.Bounds = new Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
                         dst.Color = q.Color;
                         dst.Paint0 = q.Paint0;
                         dst.Paint1 = q.Paint1;
                         dst.Extra = q.Extra;
-                        dst.Texture = new System.Numerics.Vector4(lcdSlot.X - left, lcdSlot.Y - top, 0, bgr ? 1f : 0f);
-                        dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new System.Numerics.Vector4(0f, 0f, 0f, clipShapeW) : default;
+                        dst.Texture = new Vector4(lcdSlot.X - left, lcdSlot.Y - top, 0, bgr ? 1f : 0f);
+                        dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new Vector4(0f, 0f, 0f, clipShapeW) : default;
                         dst.Kinds = q.Kinds;
                         _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
                         _instancePixels += (long)rect.Width * rect.Height;
@@ -414,13 +435,13 @@ internal sealed partial class FrameRecorder
                 if (allowFastBatch && batchOp is not null && ReferenceEquals(slot.Page, batchPage))
                 {
                     ref var dst = ref _graph.ReserveUninit(out int idx);
-                    dst.Bounds = new System.Numerics.Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
+                    dst.Bounds = new Vector4(rect.X, rect.Y, rect.Right, rect.Bottom);
                     dst.Color = q.Color;
                     dst.Paint0 = q.Paint0;
                     dst.Paint1 = q.Paint1;
                     dst.Extra = q.Extra;
-                    dst.Texture = new System.Numerics.Vector4(slot.X - left, slot.Y - top, 0, 0);
-                    dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new System.Numerics.Vector4(0f, 0f, 0f, clipShapeW) : default;
+                    dst.Texture = new Vector4(slot.X - left, slot.Y - top, 0, 0);
+                    dst.Clip = clipShapeW != 0 && !clip.IsInsideSafeCore(rect) ? new Vector4(0f, 0f, 0f, clipShapeW) : default;
                     dst.Kinds = q.Kinds;
                     _graph.AppendContiguousToDrawOp(batchOp, idx, rect);
                     _instancePixels += (long)rect.Width * rect.Height;
@@ -443,6 +464,8 @@ internal sealed partial class FrameRecorder
                     }
                 }
             }
+            if (_supportsSolidQuads && allowFastBatch && !lcd && clipShapeW == 0 && q.Kinds.Paint == QuadPaint.Solid)
+                _graph.ConfirmSolidRun(glyphStart);
             return;
         }
 
@@ -530,6 +553,213 @@ internal sealed partial class FrameRecorder
             }
             if (GlyphSlot(mask, out var slot)) EmitMask(ref q, slot, left, top, rect, lut, mode);
         }
+    }
+
+    // 系统字体的数字和拉丁字母也可能使用高编号。二级表会核对完整字形编号和相位，
+    // 槽冲突时由调用方在首个未命中处退回逐字形处理，不扩大每个字型的常驻表。
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    static GlyphMask? LookupMask(GlyphCache.FaceFastBucket bucket, int key) =>
+        key < bucket.Masks.Length ? bucket.Masks[key] : bucket.LookupHigh((ushort)(key >> 2), key & 3);
+
+    // 滚动时，多数字形来自同一张已绑定的图集。就地提交连续的缓存命中前缀，包围盒、
+    // 图集热度与像素预算各更新一次。换页、未命中或实例缓冲耗尽时，余下部分仍走原录制路径。
+    int AppendCachedGlyphs(ReadOnlySpan<ushort> glyphs, ReadOnlySpan<float> xs, ReadOnlySpan<Point> positions,
+        float scale, float tx, float ty, PixelRect bounds, GlyphCache.FaceFastBucket bucket, Color color,
+        ref DrawFrameOp? batchOp, ref Atlas.AtlasPage? batchPage, GlyphRun? run = null, GlyphStyle style = default)
+    {
+        var ops = _target.Ops;
+        var pipeline = _supportsSpecializedPipelines ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad;
+        if (ops.Count == 0 || ops[^1] is not DrawFrameOp tail || tail.Last != _graph.InstanceCount - 1
+            || tail.CopyOp is not null || tail.Pipeline != pipeline || tail.Blend != GpuBlendState.PremultipliedOver
+            || tail.Coverage is not Atlas.AtlasPage page)
+            return 0;
+        var solid = Atlas.GradientLuts.Premultiply(color);
+        if (_state.Opacity < 1f) solid *= _state.Opacity;
+        if (solid.W <= 0) return 0;
+
+        var output = _graph.AvailableInstances;
+        var kinds = new QuadKinds { Shape = QuadShape.Mask, Paint = QuadPaint.Solid };
+        if (run is { Count: >= 16 and <= 64 } && Math.Abs(ty) < 1e7f
+            && TryAppendHorizontalRun(run, style, bucket, scale, tx, (int)MathF.Floor(ty + 0.5f),
+                bounds, page, tail, output, solid, kinds))
+        {
+            batchOp = tail;
+            batchPage = page;
+            return glyphs.Length;
+        }
+        int x0 = int.MaxValue, y0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue;
+        int right = bounds.Right, bottom = bounds.Bottom;
+        int generation = page.Generation;
+        long pixels = 0, touched = 0;
+        int written = 0, i = 0;
+        for (; i < glyphs.Length && written < output.Length; i++)
+        {
+            float dx;
+            int iy;
+            if (!xs.IsEmpty)
+            {
+                dx = xs[i] * scale + tx;
+                iy = (int)ty; // 内联水平串已在外层完成 y 对齐。
+            }
+            else
+            {
+                var pos = positions[i];
+                dx = pos.X * scale + tx;
+                float dy = pos.Y * scale + ty;
+                if (!(Math.Abs(dy) < 1e7f)) continue;
+                iy = (int)MathF.Floor(dy + 0.5f);
+            }
+            if (!(Math.Abs(dx) < 1e7f)) continue;
+            float fx = MathF.Floor(dx);
+            int ix = (int)fx;
+            int sub = (int)((dx - fx) * GlyphKey.SubpixelSteps + 0.5f);
+            if (sub >= GlyphKey.SubpixelSteps) { ix++; sub = 0; }
+            int key = (glyphs[i] << 2) | sub;
+            var mask = LookupMask(bucket, key);
+            bool fromMap = mask is null;
+            if (mask is null && key >= bucket.Masks.Length) mask = _glyphCache.PeekHigh(bucket, glyphs[i], sub);
+            if (mask is null || mask.TooLarge) break;
+            ref readonly var slot = ref mask.Slot;
+            if (!mask.IsEmpty && (!ReferenceEquals(slot.Page, page) || slot.Generation != generation)) break;
+            if (fromMap)
+            {
+                _glyphCache.RecordLookupHit(mask);
+                bucket.Store(mask);
+            }
+            else _glyphCache.RecordFastHit(mask);
+            if (mask.IsEmpty) continue;
+            int left = ix + mask.Left, top = iy + mask.Top;
+            int l = Math.Max(left, bounds.X), t = Math.Max(top, bounds.Y);
+            int r = Math.Min(left + mask.Width, right), b = Math.Min(top + mask.Height, bottom);
+            if (l >= r || t >= b) continue;
+
+            // 首个可见字形在常规路径中分别经 GlyphSlot 和 EmitMask 使用一次。
+            long area = (long)slot.Width * slot.Height;
+            touched += written == 0 ? area * 2 : area;
+            pixels += (long)(r - l) * (b - t);
+            x0 = Math.Min(x0, l);
+            y0 = Math.Min(y0, t);
+            x1 = Math.Max(x1, r);
+            y1 = Math.Max(y1, b);
+            ref var dst = ref output[written++];
+            dst.Bounds = new Vector4(l, t, r, b);
+            dst.Color = solid;
+            dst.Paint0 = dst.Paint1 = dst.Extra = default;
+            dst.Texture = new Vector4(slot.X - left, slot.Y - top, 0, 0);
+            dst.Clip = default;
+            dst.Kinds = kinds;
+        }
+        if (written > 0)
+        {
+            page.Touch(_frame, touched * page.BytesPerPixel);
+            _instancePixels += pixels;
+            _graph.CommitInstanceRun(written, tail, PixelRect.FromLTRB(x0, y0, x1, y1));
+            batchOp = tail;
+            batchPage = page;
+        }
+        return i;
+    }
+
+    // 垂直滚动只改变基线。只缓存不可变 GlyphRun 的几何，不保存图集页、掩码或可变的内联文本。
+    // 首次遇到只登记，第二次才构建。每槽至多 64 个位置，换行、缩放和横向滚动自动失配。
+    HorizontalRun?[]? _horizontalRuns;
+
+    sealed class HorizontalRun(GlyphRun run)
+    {
+        public readonly WeakReference<GlyphRun> Run = new(run);
+        public float Scale, Tx;
+        public GlyphStyle Style;
+        public PixelRect Bounds;
+        public long Pixels, Touched;
+        public readonly (int Key, Vector4 Rect)[] Glyphs = new (int, Vector4)[64];
+
+        public bool Prepare(GlyphRun source, GlyphStyle style, GlyphCache.FaceFastBucket bucket, float scale, float tx)
+        {
+            Scale = 0;
+            var ids = source.Glyphs;
+            var positions = source.Positions;
+            int x0 = int.MaxValue, y0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue;
+            long pixels = 0, first = 0;
+            for (int i = 0; i < ids.Length; i++)
+            {
+                var pos = positions[i];
+                float dx = pos.X * scale + tx;
+                if (pos.Y != 0 || !(Math.Abs(dx) < 1e7f)) return false;
+                float fx = MathF.Floor(dx);
+                int ix = (int)fx;
+                int sub = (int)((dx - fx) * GlyphKey.SubpixelSteps + 0.5f);
+                if (sub >= GlyphKey.SubpixelSteps) { ix++; sub = 0; }
+                int key = (ids[i] << 2) | sub;
+                if (LookupMask(bucket, key) is not { } mask || mask.TooLarge) return false;
+                if (mask.IsEmpty) { Glyphs[i] = (key, default); continue; }
+                int l = ix + mask.Left, t = mask.Top, r = l + mask.Width, b = t + mask.Height;
+                Glyphs[i] = (key, new Vector4(l, t, r, b));
+                x0 = Math.Min(x0, l);
+                y0 = Math.Min(y0, t);
+                x1 = Math.Max(x1, r);
+                y1 = Math.Max(y1, b);
+                long area = (long)mask.Width * mask.Height;
+                if (pixels == 0) first = area;
+                pixels += area;
+            }
+            if (pixels == 0) return false;
+            Scale = scale;
+            Tx = tx;
+            Style = style;
+            Bounds = PixelRect.FromLTRB(x0, y0, x1, y1);
+            Pixels = pixels;
+            Touched = pixels + first;
+            return true;
+        }
+    }
+
+    bool TryAppendHorizontalRun(GlyphRun source, GlyphStyle style, GlyphCache.FaceFastBucket bucket, float scale, float tx, int iy,
+        PixelRect clip, Atlas.AtlasPage page, DrawFrameOp tail, Span<GpuQuadInstance> output, Vector4 solid, QuadKinds kinds)
+    {
+        if (output.Length < source.Count) return false;
+        var cache = _horizontalRuns ??= new HorizontalRun?[32];
+        ref var entry = ref cache[System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(source) & 31];
+        if (entry is not { } run)
+        {
+            entry = new HorizontalRun(source);
+            return false;
+        }
+        if (!run.Run.TryGetTarget(out var previous) || !ReferenceEquals(previous, source))
+        {
+            run.Run.SetTarget(source);
+            run.Scale = 0;
+            return false;
+        }
+        if ((scale != run.Scale || tx != run.Tx || style != run.Style)
+            && !run.Prepare(source, style, bucket, scale, tx)) return false;
+        var box = run.Bounds;
+        if (box.X < clip.X || box.Right > clip.Right || box.Y + iy < clip.Y || box.Bottom + iy > clip.Bottom)
+            return false;
+
+        // 掩码可能在两帧之间被回收。验证完当前槽位后才提交实例、命中计数及图集热度。
+        var offset = new Vector4(0, iy, 0, iy);
+        var items = run.Glyphs.AsSpan(0, source.Count);
+        int written = 0;
+        foreach (ref readonly var item in items)
+        {
+            if (LookupMask(bucket, item.Key) is not { } mask || mask.TooLarge) return false;
+            if (mask.IsEmpty) continue;
+            ref readonly var slot = ref mask.Slot;
+            if (!ReferenceEquals(slot.Page, page) || slot.Generation != page.Generation) return false;
+            var rect = item.Rect + offset;
+            ref var dst = ref output[written++];
+            dst.Bounds = rect;
+            dst.Color = solid;
+            dst.Paint0 = dst.Paint1 = dst.Extra = default;
+            dst.Texture = new Vector4(slot.X - rect.X, slot.Y - rect.Y, 0, 0);
+            dst.Clip = default;
+            dst.Kinds = kinds;
+        }
+        foreach (ref readonly var item in items) _glyphCache.RecordFastHit(LookupMask(bucket, item.Key)!);
+        page.Touch(_frame, run.Touched * page.BytesPerPixel);
+        _instancePixels += run.Pixels;
+        _graph.CommitInstanceRun(written, tail, new PixelRect(box.X, box.Y + iy, box.Width, box.Height));
+        return true;
     }
 
     /// <summary>字形掩码在图集中的位置；所在页被淘汰后从缓存的字节重新上传。</summary>

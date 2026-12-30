@@ -7,6 +7,25 @@ namespace AwAUI.Controls.UnitTests.Virtualization;
 public class VirtualizerTests
 {
     [Fact]
+    public void Host_reuses_its_range_and_preserves_the_public_buffer_when_adding_focus()
+    {
+        var host = new VirtualizerHost(static () => { });
+        host.SetOptions(new VirtualizerOptions { ItemSize = 20, Overscan = 2, MaxRenderedItems = 4, StickyIndices = [0, 10] });
+        var v = host.Virtualizer;
+        v.SetCount(100);
+        v.ViewportSize = 80;
+        v.ScrollOffset = 255;
+        var prior = v.GetVirtualItems();
+        var original = prior.ToArray();
+        var visible = host.Begin(100, includeIndex: 99);
+        Assert.Equal(original, prior);
+        Assert.Equal(99, visible[^1].Index);
+        Assert.Equal(v.GetVirtualItems(), visible.Take(visible.Count - 1));
+        Assert.Same(visible, host.Begin(0));
+        Assert.Empty(visible);
+    }
+
+    [Fact]
     public void Fixed_size_range_and_total()
     {
         var v = new Virtualizer(100, new VirtualizerOptions { ItemSize = 20, Overscan = 2 }) { ViewportSize = 100, ScrollOffset = 205 };

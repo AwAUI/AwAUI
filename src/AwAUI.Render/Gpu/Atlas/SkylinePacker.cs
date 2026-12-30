@@ -28,7 +28,14 @@ internal sealed class SkylinePacker
     }
 
     public int Width { get; }
-    public int Height { get; }
+    public int Height { get; private set; }
+
+    /// <summary>保持行宽和现有天际线，向下扩展可用区域。</summary>
+    public void GrowHeight(int height)
+    {
+        if (height < Height) throw new ArgumentOutOfRangeException(nameof(height));
+        Height = height;
+    }
 
     /// <summary>已放入矩形的总面积（像素）。</summary>
     public long UsedArea { get; private set; }

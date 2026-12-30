@@ -45,6 +45,7 @@ public sealed partial class TextLayout
     {
         public Rect[]? PlaceholderRects;
         public GlyphRunOp[]? PrevPaintRuns;
+        public ReflowCache? Reflow;
         public PaintData? SegmentPaintData;
         public int[]? SegmentBreaks;
         public PaintData? RangeMaskData;
@@ -98,6 +99,13 @@ public sealed partial class TextLayout
     /// </summary>
     public void Layout(float maxWidth)
     {
+        if (_pendingLiveText)
+        {
+            // 槽写入时已验证单个 LTR 文本项及每个字形、字距。必须先刷新分段和绘制数据，
+            // 否则同宽提前返回后，下一次录制会用旧的 _directGlyphs 或 _paintData 覆盖新槽。
+            bool updated = TryUpdateTextOnlyFastAscii(SourceSpan);
+            System.Diagnostics.Debug.Assert(updated);
+        }
         maxWidth = NormalizeMaxWidth(maxWidth);
         if (_laidOut && maxWidth.Equals(_maxWidth)) return;
         // 单行未折行且无截断的左对齐（LTR Start/Left）文本在新旧可用宽度都足以容纳整行时，断行结果、片段位置、行高基线与 _paintData 完全不变。
@@ -437,10 +445,13 @@ public sealed partial class TextLayout
     {
         if (_paintData is { Runs.Length: > 0 } prevPaint)
         {
-            if (_directGlyphs is not null && _lines.Count == 1 && _layoutExtras is null)
-                _reusableFastPaintData = prevPaint;
-            else
-                Extras.PrevPaintRuns = prevPaint.Runs;
+            var extras = Extras;
+            extras.PrevPaintRuns = prevPaint.Runs;
+            if (prevPaint.ActiveRuns.Length is >= 2 and <= 32 && _unitCount <= 2048
+                && _rich is null && _items.Length == 1 && _items[0].Level == 0
+                && string.IsNullOrEmpty(_style.Ellipsis) && _style.TextAlign != TextAlign.Justify
+                && prevPaint.Under.Length == 0 && prevPaint.Through.Length == 0 && prevPaint.Shadows.Length == 0)
+                (extras.Reflow ??= new ReflowCache(_unitCount)).Remember(prevPaint);
         }
         _paintData = null;
         if (_layoutExtras is { } ex)
@@ -481,6 +492,10 @@ public sealed partial class TextLayout
         // 行数此时已知：行数组按恰好的大小准备；行片段数至少包含各样式项与间距标记，避免多样式段落在每次重排时从行数反复倍增扩容
         _lines.Reset(ranges.Count);
         int expectedFrags = ranges.Count + Math.Max(0, _items.Length - 1) + _edgeMarks.Length;
+        // Wrapped lines often have a second fragment for hanging whitespace. Reusing
+        // its existing capacity avoids shrinking and immediately growing the array.
+        if (_items.Length == 1 && ranges.Count > 1)
+            expectedFrags = Math.Max(expectedFrags, Math.Min(_frags.Capacity, ranges.Count * 2));
         _frags.Reset(expectedFrags);
         bool hasEllipsis = !string.IsNullOrEmpty(_style.Ellipsis);
         for (int i = 0; i < ranges.Count; i++)
@@ -532,9 +547,11 @@ public sealed partial class TextLayout
         return v;
     }
 
-    void EnsureLayout()
+    void EnsureLayout(bool metricsOnly = false)
     {
         if (!_laidOut) Layout(float.PositiveInfinity);
+        // 轻量度量读取不提交槽的试更新。混合帧回退仍需比较旧段落的固有宽度。
+        else if (_pendingLiveText && !metricsOnly) Layout(_maxWidth);
     }
 
     /// <summary><see cref="Layout"/> 接受的最大有限宽度（逻辑像素）；更大的值按不限宽度处理。</summary>
@@ -548,7 +565,7 @@ public sealed partial class TextLayout
     {
         get
         {
-            EnsureLayout();
+            EnsureLayout(metricsOnly: true);
             return _width;
         }
     }
@@ -558,7 +575,7 @@ public sealed partial class TextLayout
     {
         get
         {
-            EnsureLayout();
+            EnsureLayout(metricsOnly: true);
             return _height;
         }
     }
@@ -567,7 +584,7 @@ public sealed partial class TextLayout
     {
         get
         {
-            EnsureLayout();
+            EnsureLayout(metricsOnly: true);
             return _lines.Count;
         }
     }
@@ -577,7 +594,7 @@ public sealed partial class TextLayout
     {
         get
         {
-            EnsureLayout();
+            EnsureLayout(metricsOnly: true);
             return _exceeded;
         }
     }
@@ -587,7 +604,7 @@ public sealed partial class TextLayout
     {
         get
         {
-            EnsureLayout();
+            EnsureLayout(metricsOnly: true);
             return _lines[0].Baseline;
         }
     }
@@ -600,7 +617,7 @@ public sealed partial class TextLayout
     {
         get
         {
-            EnsureLayout();
+            EnsureLayout(metricsOnly: true);
             return _lines[_lines.Count - 1].Baseline;
         }
     }
@@ -749,6 +766,29 @@ public sealed partial class TextLayout
         line.ContentEnd = contentEnd;
         line.HangStart = hangStart;
         line.LastContentUnit = hangStart - 1;
+
+        // 直接 ASCII 段落是单个 LTR 项，没有嵌入层级、占位盒和行内边距。
+        // 上面已按单元顺序精确累加正文与悬挂空白，直接作为两个片段宽度，避免逐字重扫。
+        if (_directGlyphs is not null && !_directGlyphsHasSkipped && _rich is null && _levels is null
+            && _items.Length == 1 && _items[0].Level == 0 && line.ParaLevel == 0 && start < end && !line.HardBreak
+            && string.IsNullOrEmpty(_style.Ellipsis) && _style.TextAlign != TextAlign.Justify)
+        {
+            line.FragStart = _frags.Count;
+            if (start < hangStart)
+                _frags.Add(new Frag { UnitStart = start, UnitEnd = hangStart, Width = width });
+            if (hangStart < end)
+                _frags.Add(new Frag { UnitStart = hangStart, UnitEnd = end, Width = hangWidth, Hang = true });
+            line.FragCount = _frags.Count - line.FragStart;
+            line.Width = width;
+            line.HangWidth = hangWidth;
+            line.Above = Math.Max(_strutAbove, _items[0].Above);
+            line.Below = Math.Max(_strutBelow, _items[0].Below);
+            // 与通用路径 topAligned == 0 的修正一致；零行高可能因上下半行舍入而得到负值。
+            if (line.Above + line.Below < 0) line.Below = 0f - line.Above;
+            line.Height = line.Above + line.Below;
+            _lines.Add(line);
+            return;
+        }
 
         // UAX #9 L1：行尾（与制表符之前）的空白、隔离控制符等取段落层级
         int levelCount = _levels is null || contentEnd <= start ? 0 : _units[contentEnd - 1].End - line.StartOffset;

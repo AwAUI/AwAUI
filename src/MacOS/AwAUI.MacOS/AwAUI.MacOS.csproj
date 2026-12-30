@@ -5,6 +5,7 @@
     <RootNamespace>AwAUI.MacOS</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="$(RepoRoot)src/Shared/Platform/ObjCNameCache.cs" Link="Shared/Platform/ObjCNameCache.cs" />
     <InternalsVisibleTo Include="AwAUI.Platform.UnitTests" />
     <InternalsVisibleTo Include="AwAUI.Text.UnitTests" />
   </ItemGroup>

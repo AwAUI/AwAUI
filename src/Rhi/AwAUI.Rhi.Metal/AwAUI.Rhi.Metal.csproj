@@ -11,6 +11,7 @@
     <RootNamespace>AwAUI.Rhi.Metal</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="$(RepoRoot)src/Shared/Platform/ObjCNameCache.cs" Link="Shared/Platform/ObjCNameCache.cs" />
     <ProjectReference Include="../../AwAUI.Render/AwAUI.Render.csproj" />
   </ItemGroup>
   <ItemGroup>

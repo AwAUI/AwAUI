@@ -668,11 +668,20 @@ public sealed class NthSelector : SimpleSelector
         A = a;
         B = b;
         Of = of;
-        if (of is not null)
-            foreach (var s in of.Selectors) if (s.ContainsHas) _filterHas = true;
+        if (of is null) return;
+        // 单个局部测试（如 of .eligible）不需要遍历列表或回溯组合器。
+        _singleLocalFilter = of is [{ Compounds: [{ Selectors.Count: 1 } compound] }]
+            && SiblingWalk.IsBatchLocal(compound);
+        for (int i = 0; i < of.Count; i++)
+            if (of[i].ContainsHas) { _filterHas = true; break; }
     }
 
     readonly bool _filterHas;
+    readonly bool _singleLocalFilter;
+
+    internal bool MatchesFilter(StyleElement element, ref MatchContext context)
+        => _singleLocalFilter ? Of![0].Subject.Selectors[0].Matches(element, ref context)
+            : SelectorMatcher.MatchesAny(Of!, element, ref context);
 
     public NthKind NthKind { get; }
 
@@ -731,14 +740,22 @@ public sealed class NthSelector : SimpleSelector
         // 无过滤条件时保留宿主的索引接口（UI 中为 O(1)）；匹配器自身的兄弟遍历纳入 :has() 预算。
         if (!ofType && Of is null)
             return MatchesIndex(A, B, forward ? e.GetChildIndexFromEnd() : e.GetChildIndex());
-        if (Of is not null && !SelectorMatcher.MatchesAny(Of, e, ref context)) return false;
-        if (!_filterHas && !context.InsideHas && context.ScopeRoot is null && context.HasCache is { BatchActive: true } batch)
+        var batch = !_filterHas && !context.InsideHas && context.ScopeRoot is null
+            && context.HasCache is { BatchActive: true } cache ? cache : null;
+        if (Of is not null)
+        {
+            if (!forward && _singleLocalFilter && batch?.ExistingSiblings is { } walks
+                && walks.TryAdvanceReverse(this, e, out int known))
+                return MatchesIndex(A, B, known);
+            if (!MatchesFilter(e, ref context)) return false;
+        }
+        if (batch is not null)
             return MatchesIndex(A, B, BatchRank(e, forward, ofType, batch.Siblings, ref context));
         int index = 1;
         for (var s = forward ? e.NextSibling : e.PreviousSibling; s is not null; s = forward ? s.NextSibling : s.PreviousSibling)
         {
             if (!context.VisitSelectorWalkStep()) return false;
-            if (ofType ? AsciiCase.EqualsIgnoreCase(s.Tag, e.Tag) : SelectorMatcher.MatchesAny(Of!, s, ref context)) index++;
+            if (ofType ? AsciiCase.EqualsIgnoreCase(s.Tag, e.Tag) : MatchesFilter(s, ref context)) index++;
             if (context.HasBudgetExceeded) return false;
         }
         return MatchesIndex(A, B, index);
@@ -782,7 +799,7 @@ public sealed class NthSelector : SimpleSelector
                     walks.Store(new(this, tag, e, rank, previous));
                     return rank;
                 }
-                if (ofType ? AsciiCase.EqualsIgnoreCase(near.Tag, tag) : SelectorMatcher.MatchesAny(Of!, near, ref context)) distance++;
+                if (ofType ? AsciiCase.EqualsIgnoreCase(near.Tag, tag) : MatchesFilter(near, ref context)) distance++;
             }
         }
         else if (!fromEnd) previous = e.PreviousSibling;
@@ -793,7 +810,13 @@ public sealed class NthSelector : SimpleSelector
             if (ReferenceEquals(x, prior.Anchor)) { rank += prior.Rank; visited = 0; break; }
             if (ranks is not null && ranks.TryGetValue(x, out int known)) { rank += known; break; }
             visited++;
-            if (ofType ? AsciiCase.EqualsIgnoreCase(x.Tag, tag) : SelectorMatcher.MatchesAny(Of!, x, ref context)) rank++;
+            if (ofType ? AsciiCase.EqualsIgnoreCase(x.Tag, tag) : MatchesFilter(x, ref context)) rank++;
+        }
+        // 首次从头计数，且每个前驱都通过了过滤。逆序逐个取回时无需再次求值。
+        if (!fromEnd && _singleLocalFilter && prior.Anchor is null && ranks is null && visited > 0 && rank == visited + 1)
+        {
+            walks.StoreVerifiedPrefix(this, e, rank, previous!);
+            return rank;
         }
         // 顺序访问即使跳过很远，只要碰到上次锚点，仍然无需为整组建表。
         if (ranks is null && visited > 32 && prior.Anchor is not null && ReferenceEquals(e.Parent, prior.Anchor.Parent))

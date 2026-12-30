@@ -82,10 +82,36 @@ internal sealed class SiblingWalk
 
     internal readonly record struct Entry(object Key, string? Tag, StyleElement? Anchor, int Rank, StyleElement? Witness);
 
+    // 只为最近一次完整计数保留一个逆序游标。直接定位槽位，其他查询无需再遍历槽表。
+    int _reverseSlot = -1;
+    internal bool HasVerifiedPrefix => _reverseSlot >= 0;
+
+    internal void StoreVerifiedPrefix(NthSelector key, StyleElement row, int rank, StyleElement previous)
+        => _reverseSlot = Store(new(key, null, row, rank, previous));
+
+    internal bool TryAdvanceReverse(NthSelector key, StyleElement row, out int rank)
+    {
+        if (HasVerifiedPrefix)
+        {
+            ref var prior = ref _entries[_reverseSlot];
+            // 必须是同一条查询，且正好访问上次沿兄弟链读到的直接前驱。
+            if (ReferenceEquals(prior.Key, key) && ReferenceEquals(prior.Witness, row))
+            {
+                rank = prior.Rank - 1;
+                if (rank == 1) _reverseSlot = -1;
+                prior = prior with { Anchor = row, Rank = rank, Witness = rank > 1 ? row.PreviousSibling : null };
+                return true;
+            }
+        }
+        rank = 0;
+        return false;
+    }
+
     internal void Clear()
     {
         Array.Clear(_entries, 0, _used);
         _used = 0;
+        _reverseSlot = -1;
         if (_suspended is not null) Array.Clear(_suspended);
         _next = 0;
         _overflow?.Clear();
@@ -112,6 +138,7 @@ internal sealed class SiblingWalk
 
     Entry SwitchGroup(int slot, StyleElement? previous, StyleElement? parent)
     {
+        if (_reverseSlot == slot) _reverseSlot = -1;
         var history = _suspended ??= new Suspended[MaxSuspended];
         var old = new Suspended { Slot = slot, Parent = previous, Position = _entries[slot] };
         for (int i = 0; i < history.Length; i++)
@@ -130,22 +157,25 @@ internal sealed class SiblingWalk
         return default;
     }
 
-    internal void Store(in Entry entry)
+    // 返回实际保存的槽号，超过上限时返回 -1。覆盖槽位同时撤销原有的前缀证明。
+    internal int Store(in Entry entry)
     {
         for (int i = 0; i < _used; i++)
             if (ReferenceEquals(_entries[i].Key, entry.Key) && AsciiCase.EqualsIgnoreCase(_entries[i].Tag, entry.Tag))
             {
+                if (_reverseSlot == i) _reverseSlot = -1;
                 _entries[i] = entry;
-                return;
+                return i;
             }
         // 超限查询不驱逐已有项，避免第 9 / 65 个查询使整个工作集循环未命中。
         if (_used == MaxKeys)
         {
             RememberOverflow(entry);
-            return;
+            return -1;
         }
         if (_used == _entries.Length) Array.Resize(ref _entries, _used * 2);
-        _entries[_used++] = entry;
+        _entries[_used] = entry;
+        return _used++;
     }
 
     // 回溯过程中也会查表，必须同时匹配查询、父节点和类型，不能借用另一种标签的名次。
@@ -208,7 +238,7 @@ internal sealed class SiblingWalk
                 if (x is null) break;
                 left--;
                 gap++;
-                if (tag is not null ? !AsciiCase.EqualsIgnoreCase(x.Tag, tag) : !SelectorMatcher.MatchesAny(key.Of!, x, ref context))
+                if (tag is not null ? !AsciiCase.EqualsIgnoreCase(x.Tag, tag) : !key.MatchesFilter(x, ref context))
                     continue;
                 value += step;
                 // 沿物理兄弟链至少间隔 16 项才记录下一个通过过滤的位置，一张表最多 2048 项。

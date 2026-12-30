@@ -1,5 +1,6 @@
 using AwAUI.Graphics;
 using AwAUI.Render.Gpu.Atlas;
+using AwAUI.Render.Rhi;
 
 namespace AwAUI.Rhi.Metal.Tests;
 
@@ -59,6 +60,45 @@ public class AtlasTests
         // 现在最低的是 (60, 20)，宽 40
         Assert.True(packer.TryPack(50, 5, out x, out y));
         Assert.Equal((0, 50), (x, y));
+    }
+
+    [Fact]
+    public void Compact_page_can_still_exhaust_its_budget_without_invalidating_existing_slots()
+    {
+        using var atlas = new MaskAtlas(null, 1024, maxPages: 1, frameOverflowBudget: 0);
+        atlas.BeginFrame(1);
+        Assert.True(atlas.TryAllocate(16, 16, out var glyph));
+        glyph.Page.Shadow[glyph.ByteOffset] = 42;
+        Assert.False(atlas.TryAllocate(1024, 1024, out _));
+        Assert.True(glyph.IsValid);
+        Assert.Equal(42, glyph.Page.Shadow[glyph.ByteOffset]);
+        Assert.Single(atlas.Pages);
+        Assert.Equal(0, atlas.FrameOverflowBytes);
+        Assert.True(atlas.TryAllocate(1024, 1008, out var rest));
+        Assert.Equal(16, rest.Y);
+    }
+
+    [Theory]
+    [InlineData(1024, GpuTextureFormat.R8Unorm)]
+    [InlineData(512, GpuTextureFormat.Rgba8Unorm)]
+    public void Compact_page_grows_in_place_and_preserves_pending_writes(int size, GpuTextureFormat format)
+    {
+        using var atlas = new MaskAtlas(null, size, maxPages: 1, frameOverflowBudget: 0, format: format);
+        atlas.BeginFrame(1);
+        Assert.True(atlas.TryAllocate(size, 64, out var first));
+        var page = first.Page;
+        Assert.Equal(64 * page.RowBytes, page.Shadow.Length);
+        page.Shadow.AsSpan().Fill(29);
+        first.Commit();
+        Assert.True(atlas.TryAllocate(size, size - 64, out var rest));
+        Assert.Same(page, rest.Page);
+        Assert.True(first.IsValid);
+        Assert.Equal(size * page.RowBytes, page.Shadow.Length);
+        Assert.Equal(64 * page.RowBytes, rest.ByteOffset);
+        rest.Clear();
+        Assert.False(page.Shadow.AsSpan(0, rest.ByteOffset).ContainsAnyExcept((byte)29));
+        Assert.Equal(new PixelRect(0, 0, size, 64), page.Dirty);
+        Assert.Equal(0, atlas.Evictions);
     }
 
     [Fact]

@@ -765,13 +765,14 @@ public sealed partial class StyleEngine
 
         try
         {
-            CollectBlocks(element, parentStyle, pseudoElement, record, startingStyle);
+            var inline = CollectBlocks(element, parentStyle, pseudoElement, record, startingStyle);
             // 与元素当前的样式对齐（见 Compute 的末尾）。按内容比较，所以动画的基础样式解析（levels / early）同样适用；
             // 伪元素（当前样式属于原始元素）、起始样式（过渡起点，单独的实例）与 DevTools 记录不参与
             _previous = pseudoElement == PseudoElementKind.None && !startingStyle && record is null ? element.CurrentStyle : null;
             // 匹配结果缓存（见 StyleEngine.MatchedCache）：普通解析才查（含根元素与 dir 提示，跳过过渡/动画中间帧）
             sbyte dirHint = -1;
-            int slot = pseudoElement == PseudoElementKind.None && !startingStyle && record is null && early is null
+            // 坐标变体的声明数组仅由单个元素持有，不作为长寿命匹配缓存的键。
+            int slot = inline is not { IsOffsetVariant: true } && pseudoElement == PseudoElementKind.None && !startingStyle && record is null && early is null
                 ? MatchedCacheSlot(element, parent, isRoot, out dirHint) : -1;
             if (slot >= 0 && MatchedCacheLookup(slot, parent, isRoot, (byte)dirHint) is { } cached)
             {
@@ -807,7 +808,7 @@ public sealed partial class StyleEngine
     bool _evaluatedHas;
     bool _blocksHaveLogicalInline;
 
-    void CollectBlocks(StyleElement element, ComputedStyle? parentStyle, PseudoElementKind pseudo, StyleMatchRecord? record, bool startingStyle, bool skipInline = false)
+    CssInlineStyle? CollectBlocks(StyleElement element, ComputedStyle? parentStyle, PseudoElementKind pseudo, StyleMatchRecord? record, bool startingStyle, bool skipInline = false)
     {
         MatchPasses++;
         _entries.Clear();
@@ -888,7 +889,8 @@ public sealed partial class StyleEngine
             }
         }
 
-        if (!skipInline && pseudo == PseudoElementKind.None && element.InlineStyle is { } inline)
+        var inline = !skipInline && pseudo == PseudoElementKind.None ? element.InlineStyle : null;
+        if (inline is not null)
         {
             var block = inline.Block;
             if (!block.IsEmpty || (record is not null && block.Rejected.Length > 0))
@@ -913,6 +915,7 @@ public sealed partial class StyleEngine
                 if (rec is not null && _recordedRules.Add(rec)) record.Rules.Add(rec);
             }
         }
+        return inline;
     }
 
     /// <summary>同一规则又有一个选择器命中：其块（普通与 !important）取更高的特异性；记录模式下匹配记录也随之更新。</summary>

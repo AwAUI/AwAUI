@@ -64,6 +64,20 @@ public abstract class GpuCommandList : IDisposable
     public abstract void Dispose();
 }
 
+/// <summary>只有首次出现适合分块合成的帧才切换交换链，不影响普通渲染窗口。</summary>
+internal interface ISolidFrameSurface
+{
+    int PendingSolidInstanceLimit { get; }
+    void EnableSolidFrames();
+}
+
+/// <summary>可选的整帧纯色合成。只接收从原点清屏的完整单批，返回 false 时仍应允许常规渲染。</summary>
+internal interface ISolidFrameEncoder
+{
+    bool TryEncodeSolidFrame(GpuTexture target, GpuTexture coverage, Color clear,
+        ReadOnlySpan<GpuQuadInstance> instances, out int uploadBytes);
+}
+
 /// <summary>渲染通道描述：单个颜色附件。</summary>
 public readonly struct GpuRenderPassDesc
 {

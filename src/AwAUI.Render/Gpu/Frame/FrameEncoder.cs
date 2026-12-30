@@ -28,6 +28,7 @@ internal sealed class FrameEncoder : IDisposable
     GpuBufferRange _perspectiveInstances;
     GpuBufferRange _circleInstances;
     GpuBufferRange _clipShapes;
+    GpuPipelineKind _fastPipeline;
     long _frame;
 
     public FrameEncoder(GpuDevice device, TexturePool pool, Action<string>? degraded = null)
@@ -75,6 +76,20 @@ internal sealed class FrameEncoder : IDisposable
         lcdAtlas?.Upload(commands, ref uploaded);
         luts.Upload(commands, ref uploaded);
         images?.Upload(commands, ref uploaded);
+        // 实例合批及模板重放完成后统一选择，避免按字形切换管线。任一复杂实例都沿用原管线。
+        _fastPipeline = _device.Capabilities.SupportsSolidQuads && graph.CanUseSolidQuads()
+            ? GpuPipelineKind.QuadSolid : GpuPipelineKind.QuadFast;
+        // 仅限无图层、无额外依赖的完整单批。必须保持原始叠放顺序和清屏语义。
+        if (_fastPipeline == GpuPipelineKind.QuadSolid && mainLoad == GpuLoadAction.Clear
+            && commands is ISolidFrameEncoder encoder
+            && GetSingleSolidDraw(graph, mainTexture.Size) is { } draw
+            && encoder.TryEncodeSolidFrame(mainTexture, draw.Coverage.Texture ?? _placeholder!, clear, graph.Instances, out int bytes))
+        {
+            DrawCalls = RenderPasses = 1;
+            UploadBytes = uploaded + bytes;
+            _commands = null!;
+            return;
+        }
         var instances = MemoryMarshal.AsBytes(graph.Instances);
         _instances = instances.Length > 0 ? commands.Upload(instances) : default;
         uploaded += instances.Length;
@@ -127,6 +142,26 @@ internal sealed class FrameEncoder : IDisposable
             _commands = null!;
             _instances = _perspectiveInstances = _circleInstances = _clipShapes = default;
         }
+    }
+
+    // 录制完成后才知道整帧是否仅有这一批。开启可写交换链和实际编码共用同一前置条件。
+    internal static DrawFrameOp? GetSingleSolidDraw(FrameGraph graph, PixelSize size) =>
+        graph.Layers.Count == 0 && graph.ExternalSurfaces.Count == 0 && graph.FallbackConsumedFrames.Count == 0
+        && graph.Main.Rect == new PixelRect(0, 0, size.Width, size.Height)
+        && graph.Main.Ops is [DrawFrameOp { Pipeline: GpuPipelineKind.QuadFast, Blend: GpuBlendState.PremultipliedOver,
+            First: 0, CopyOp: null, Clip: null } draw] && draw.Count == graph.InstanceCount && draw.Lut.IsEmpty
+            ? draw : null;
+
+    internal static bool CanUseSolidQuads(ReadOnlySpan<GpuQuadInstance> instances)
+    {
+        foreach (ref readonly var q in instances)
+        {
+            if (q.Kinds.Paint != QuadPaint.Solid || q.Kinds.Blend != 0 || q.Clip.Z != 0 || q.Clip.W != 0)
+                return false;
+            if (q.Kinds.Shape is QuadShape.Rect or QuadShape.RoundRect) continue;
+            if (q.Kinds.Shape != QuadShape.Mask || q.Texture.Z != 0) return false;
+        }
+        return !instances.IsEmpty;
     }
 
     /// <summary>
@@ -382,7 +417,7 @@ internal sealed class FrameEncoder : IDisposable
                     }
                     if (st.Pipeline != draw.Pipeline || st.Blend != draw.Blend || !st.HasPipeline)
                     {
-                        pass.SetPipeline(draw.Pipeline, draw.Blend);
+                        pass.SetPipeline(draw.Pipeline == GpuPipelineKind.QuadFast ? _fastPipeline : draw.Pipeline, draw.Blend);
                         st.Pipeline = draw.Pipeline;
                         st.Blend = draw.Blend;
                         st.HasPipeline = true;
