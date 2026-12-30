@@ -1204,6 +1204,8 @@ public class Element
         to._appliedY = from._appliedY;
         to._viewportW = from._viewportW;
         to._viewportH = from._viewportH;
+        to._gutterW = from._gutterW;
+        to._gutterH = from._gutterH;
         to._contentW = from._contentW;
         to._contentH = from._contentH;
         to._hasMetrics = from._hasMetrics;

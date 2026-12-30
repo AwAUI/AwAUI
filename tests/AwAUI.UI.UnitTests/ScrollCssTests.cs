@@ -124,6 +124,17 @@ public class ScrollbarGutterTests
     }
 
     [Fact]
+    public void Client_size_leaves_out_the_space_of_classic_scrollbars()
+    {
+        static Size Client(string style, int rows, bool classic = true) => Harness(style, rows, classic).El("s").ScrollController.ClientSize;
+        Assert.Equal(new Size(88, 100), Client("overflow-y: auto", 10));
+        Assert.Equal(new Size(100, 100), Client("overflow-y: auto", 2));
+        Assert.Equal(new Size(88, 88), Client("overflow: scroll", 1));
+        Assert.Equal(new Size(76, 100), Client("overflow-y: auto; scrollbar-gutter: stable both-edges", 1));
+        Assert.Equal(new Size(100, 100), Client("overflow-y: scroll", 10, classic: false));
+    }
+
+    [Fact]
     public void Overflow_auto_reserves_space_only_when_content_overflows_and_follows_style_switches()
     {
         Assert.Equal(100, Harness("overflow-y: auto", 2).Box("r0").Width);

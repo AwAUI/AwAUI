@@ -40,6 +40,7 @@ public sealed class ScrollController
 
     // 度量（最近一次布局）；double 使很大的内容尺寸仍能区分整数偏移
     internal double _viewportW, _viewportH, _contentW, _contentH;
+    internal double _gutterW, _gutterH;
     internal bool _hasMetrics;
 
     // 上次 scroll 事件报告的偏移
@@ -178,6 +179,9 @@ public sealed class ScrollController
 
     /// <summary>视口（滚动容器的内边距盒）尺寸。尚未布局时为 0。</summary>
     public Size ViewportSize => new((float)_viewportW, (float)_viewportH);
+
+    /// <summary>视口中不被滚动条占用的尺寸：<see cref="ViewportSize"/> 减去经典（占位）滚动条的槽；覆盖式滚动条不占空间，两者相等。尚未布局时为 0。</summary>
+    public Size ClientSize => new((float)Math.Max(0, _viewportW - _gutterW), (float)Math.Max(0, _viewportH - _gutterH));
 
     /// <summary>最大偏移（内容尺寸 − 视口尺寸，不小于 0）。这是 <see cref="MaxOffsetX"/> / <see cref="MaxOffsetY"/> 转成单精度的结果。</summary>
     public Point MaxOffset => new((float)MaxOffsetX, (float)MaxOffsetY);

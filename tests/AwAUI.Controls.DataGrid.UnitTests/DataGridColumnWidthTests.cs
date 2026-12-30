@@ -1,4 +1,5 @@
 using AwAUI.Controls.UnitTests.Integration;
+using AwAUI.Platform;
 using AwAUI.UI;
 
 namespace AwAUI.Controls.DataGrid.UnitTests;
@@ -136,6 +137,33 @@ public partial class DataGridColumnWidthTests
             Assert.Equal(200.0, cell.GetBoundingClientRect().Width, 1);
         foreach (var cell in rowCells)
             Assert.Equal(200.0, cell.GetBoundingClientRect().Width, 1);
+    }
+
+    [Fact]
+    public void Star_columns_leave_room_for_a_classic_vertical_scrollbar()
+    {
+        static List<Item> Items(int count) => Enumerable.Range(0, count).Select(i => new Item { Name = "row " + i }).ToList();
+        var grid = new DataGrid { Style = "height:120px;width:300px;", ItemsSource = Items(2) };
+        grid.Columns.Add(new DataGridTextColumn { Header = "A", Binding = "Name", Width = DataGridLength.Star(1) });
+        grid.Columns.Add(new DataGridTextColumn { Header = "B", Binding = "Name", Width = DataGridLength.Star(1) });
+        var h = new UIHarness(() => grid, beforeMount: root => ((RenderPipeline)root.Pipeline!).ScrollbarStyle = ScrollbarStyle.Classic);
+        var scroll = GridTest.GridRoot(h).ScrollController;
+        Assert.Equal(300, grid.ColumnActualWidths.Sum(), 1);
+
+        // 行溢出：列让出 12px 的纵向滚动条，不出现横向滚动
+        grid.ItemsSource = Items(100);
+        h.Frame();
+        Assert.Equal(288, scroll.ClientSize.Width, 1);
+        Assert.Equal(144, grid.ColumnActualWidths[0], 1);
+        Assert.Equal(144, grid.ColumnActualWidths[1], 1);
+        Assert.Equal(0, scroll.MaxOffset.X, 1);
+        Assert.Equal(120, scroll.ClientSize.Height, 1);
+
+        // 不再溢出：滚动条消失，列重新占满
+        grid.ItemsSource = Items(2);
+        h.Frame();
+        Assert.Equal(300, grid.ColumnActualWidths.Sum(), 1);
+        Assert.Equal(0, scroll.MaxOffset.X, 1);
     }
 
     [Fact]
