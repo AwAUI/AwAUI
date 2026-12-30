@@ -116,6 +116,71 @@ public class ControlsAInteractionTests
     }
 
     [Fact]
+    public void ContextMenu_wrapping_input_preserves_caret_selection_and_supports_edit_actions()
+    {
+        var inputRef = new Ref<Element>();
+        var text = new State<string>("0123456789");
+        string? copied = null;
+        var h = new UIHarness(() => new ContextMenu
+        {
+            Children = [new Input { Id = "editor", Ref = inputRef, Value = text.Value, OnInput = e => text.Value = e.Value }],
+            Items =
+            [
+                new MenuItem
+                {
+                    Header = "Copy",
+                    OnClick = _ =>
+                    {
+                        if (inputRef.Current is InputElement ed) copied = ed.SelectedText;
+                    },
+                },
+                new MenuItem
+                {
+                    Header = "Paste",
+                    OnClick = _ =>
+                    {
+                        if (inputRef.Current is InputElement ed)
+                            ed.ReplaceRange(ed.SelectionStart, ed.SelectionEnd, "XY");
+                    },
+                },
+            ],
+        });
+
+        var editor = Assert.IsType<InputElement>(h.ById("editor"));
+        editor.Focus();
+        editor.SetSelectionRange(3, 3);
+
+        // 1. Opening and dismissing with Escape restores focus AND exact caret position (3, not end 10)
+        h.RightClick(editor);
+        Assert.Single(Popups(h));
+        Assert.False(editor.IsFocused);
+        h.Escape();
+        Assert.Empty(Popups(h));
+        Assert.True(editor.IsFocused);
+        Assert.Equal((3, 3), (editor.SelectionStart, editor.SelectionEnd));
+
+        // 2. Non-empty selection stays accessible to MenuItem.OnClick and is restored when menu closes
+        editor.SetSelectionRange(2, 6);
+        h.RightClick(editor);
+        Assert.Single(Popups(h));
+        h.Click(h.FindAll(e => e.Role == Role.MenuItem)[0]);
+        Assert.Equal("2345", copied);
+        Assert.Empty(Popups(h));
+        Assert.True(editor.IsFocused);
+        Assert.Equal((2, 6), (editor.SelectionStart, editor.SelectionEnd));
+
+        // 3. Replacing range from MenuItem.OnClick updates text and leaves caret right after pasted text
+        editor.SetSelectionRange(3, 3);
+        h.RightClick(editor);
+        Assert.Single(Popups(h));
+        h.Click(h.FindAll(e => e.Role == Role.MenuItem)[1]);
+        Assert.Equal("012XY3456789", editor.Value);
+        Assert.Empty(Popups(h));
+        Assert.True(editor.IsFocused);
+        Assert.Equal((5, 5), (editor.SelectionStart, editor.SelectionEnd));
+    }
+
+    [Fact]
     public void SplitButton_runs_primary_click_and_opens_the_dropdown()
     {
         int clicks = 0;

@@ -753,7 +753,19 @@ public sealed partial class InputManager
 
     void TextPointerDown(InputElement input, in RawPointerEvent raw, bool alreadyFocused)
     {
+        if (raw.Device == PointerType.Mouse && raw.ChangedButton == PointerButtons.Right)
+        {
+            // 未被自定义 ContextMenu 或用户处理器 PreventDefault() 拦截的右键按下：
+            // 保留当前选区与插入点，请求平台原生文本编辑菜单（支持该能力的后端如 HarmonyOS 会弹出编辑栏）。
+            if (ReferenceEquals(_activeClient?.Element, input))
+            {
+                var anchor = UIHost.ScaleRect(new Rect(raw.Position.X, raw.Position.Y, 1, 1), _contentScale);
+                _textInput?.ShowContextMenu(anchor);
+            }
+            return;
+        }
         if (raw.Device == PointerType.Mouse && raw.ChangedButton != PointerButtons.Left) return;
+        _textInput?.HideContextMenu();
         // 再次点击已持焦的可编辑输入框（例如软键盘被收起或跨原生控件切回同一输入框）：
         // FocusManager.Focus 对同一元素会提前返回，这里通知输入法桥重新确保会话已附着/显示。
         if (alreadyFocused && !input.ReadOnly && !input.IsDisabled && ReferenceEquals(_activeClient?.Element, input))

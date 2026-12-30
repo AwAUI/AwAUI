@@ -1011,7 +1011,11 @@ public sealed partial class InputManager
                 CancelInProcessDrag();
                 return true;
             }
-            if (!PhysicalKeys.IsModifier(raw.Key)) _root.FocusManager.LastInteractionWasKeyboard = true;
+            if (!PhysicalKeys.IsModifier(raw.Key))
+            {
+                _root.FocusManager.LastInteractionWasKeyboard = true;
+                if (down) _textInput?.HideContextMenu();
+            }
             Element? focused = null;
             if (nativeTarget is null)
             {

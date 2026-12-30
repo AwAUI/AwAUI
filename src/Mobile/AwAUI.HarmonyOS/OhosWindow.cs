@@ -2128,7 +2128,7 @@ public sealed class OhosTextInput : TextInputMethod
     }
 
     /// <summary>在指定锚点弹出系统浮动文本编辑菜单（剪切/复制/粘贴/全选）。</summary>
-    public void ShowContextMenu(Rect anchor)
+    public override void ShowContextMenu(Rect anchor)
     {
         var client = Client;
         if (client is null) return;
@@ -2144,7 +2144,7 @@ public sealed class OhosTextInput : TextInputMethod
         _hostBridge.ShowTextEditMenu(new OhosTextEditMenuRequest(anchor, canCut, canCopy, canPaste, canSelectAll));
     }
 
-    public void HideContextMenu()
+    public override void HideContextMenu()
     {
         if (!_menuVisible) return;
         _menuVisible = false;

@@ -20,6 +20,8 @@ public sealed partial class ContextMenu : Control
     readonly ControllableState<bool> _open = new();
     readonly Ref<Element> _content = new();
     readonly Ref<Element> _targetRef = new();
+    Ref<Element>? _childRef;
+    Element? _lastTarget;
     readonly string _contentId = PrimitiveIds.Next("context-menu");
     readonly MenuLevel _level;
     Rect _anchorRect;
@@ -64,6 +66,7 @@ public sealed partial class ContextMenu : Control
         if (Children.Count != 1 || (child is not (UI.Button or Div or Span or UI.Text or Image) && child?.GetType() != typeof(Input)))
             throw new InvalidOperationException("ContextMenu requires a single built-in button, input, div, span, text or img as its child.");
 
+        _childRef = (child as ElementNode)?.Ref;
         bool open = _open.Sync(IsOpen, DefaultIsOpen, IsOpenChanged);
 
         var target = (ElementNode)Slot.Merge(new Div
@@ -115,7 +118,7 @@ public sealed partial class ContextMenu : Control
             OnInteractOutside = e =>
             {
                 // The target press opens the menu; do not treat it as outside.
-                if (_targetRef.Current?.IsInclusiveAncestorOf(e.Target) == true) e.PreventDefault();
+                if (TargetElement?.IsInclusiveAncestorOf(e.Target) == true) e.PreventDefault();
             },
             OnDismiss = _ =>
             {
@@ -148,15 +151,34 @@ public sealed partial class ContextMenu : Control
             if (root is null) return;
             var focused = root.FocusManager.FocusedElement;
             if (focused is not null && !e.Container.IsInclusiveAncestorOf(focused)) return;
-            if (_targetRef.Current is { IsVisible: true, IsFocusable: true } target)
-                target.Focus(new FocusOptions { Origin = FocusOrigin.Programmatic, PreventScroll = true });
+            if (TargetElement is { IsVisible: true, IsFocusable: true } target)
+            {
+                if (target is InputElement inputTarget)
+                {
+                    int anchor = inputTarget.SelectionAnchor;
+                    int focus = inputTarget.SelectionFocus;
+                    if (inputTarget.Focus(new FocusOptions { Origin = FocusOrigin.Programmatic, PreventScroll = true })
+                        && inputTarget.IsFocused)
+                    {
+                        inputTarget.SetSelectionRange(anchor, focus);
+                    }
+                }
+                else
+                {
+                    target.Focus(new FocusOptions { Origin = FocusOrigin.Programmatic, PreventScroll = true });
+                }
+            }
         },
         Children = [layer],
     };
 
+    Element? TargetElement =>
+        _targetRef.Current ?? _childRef?.Current ?? (_lastTarget is { IsAttached: true } last ? last : null);
+
     void OnTargetPointerDown(PointerEvent e)
     {
         if (e.DefaultPrevented || e.CurrentTarget is not { IsDisabled: false } target) return;
+        _lastTarget = target;
         bool rightClick = e.Button == PointerButtons.Right
             || (e.Button == PointerButtons.Left && (e.Modifiers & KeyModifiers.Control) != 0);
         if (rightClick)
@@ -197,6 +219,7 @@ public sealed partial class ContextMenu : Control
     void OnTargetKeyDown(KeyEvent e)
     {
         if (e.DefaultPrevented || e.CurrentTarget is not { IsDisabled: false } target) return;
+        _lastTarget = target;
         if (e.Key != "ContextMenu" && !(e.Key == "F10" && (e.Modifiers & KeyModifiers.Shift) != 0)) return;
         e.PreventDefault();
         var rect = target.GetBoundingClientRect();
@@ -223,7 +246,12 @@ public sealed partial class ContextMenu : Control
         _longPress = null;
     }
 
-    void Reset() => CancelLongPress();
+    void Reset()
+    {
+        CancelLongPress();
+        _childRef = null;
+        _lastTarget = null;
+    }
 
     protected override void OnUnmount() => Reset();
 }
