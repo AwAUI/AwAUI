@@ -36,6 +36,8 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
     AccessibilityNode? _rootNode;
     long _version = 1;
     int _buildCount;
+    long _layoutRevision;
+    bool _hoverChanged;
     bool _dirty = true;
     bool _building;
     AccessibilityBridge? _bridge;
@@ -237,8 +239,17 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         _scrollPushTimer?.Dispose();
         _scrollPushTimer = null;
         _rapidPushStreak = withinInterval ? Math.Min(_rapidPushStreak + 1, 16) : 0;
-        Invalidate();
-        EnsureBuilt();
+        // 重复 ID 的原有行为是查找时返回第一个节点。不能靠 ID 还原这些节点的父子关系。
+        if (pureScroll && _rootNode is not null && _nodes.Count == _byId.Count && _selectionVersion == _root.Selection.SelectionVersion
+            && _layoutRevision == LayoutRevision && !StyleVisibilityChanged())
+        {
+            RefreshScrolledNodes();
+        }
+        else
+        {
+            Invalidate();
+            EnsureBuilt();
+        }
         _bridge.Update(BuildSnapshotCore(BridgeBoundsScale));
         _lastPushTicks = now;
         _pushPending = false;
@@ -277,15 +288,23 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
     /// <summary>平台桥使用窗口客户区坐标：内容坐标乘以宿主的内容缩放。</summary>
     double BridgeBoundsScale => _root.Host?.ContentScale ?? 1.0;
 
+    long LayoutRevision => (_root.Pipeline as RenderPipeline)?.LayoutRevision ?? 0;
+
     bool BoundsChanged()
     {
+        _clipCache.Clear();
+        // :hover 可以改变非语义祖先的布局（例如使其成为可滚动容器）。
+        // 仅比较上次公开的节点会漏掉这类新增的语义节点。
+        if (_hoverChanged && _layoutRevision != LayoutRevision) return true;
+        _hoverChanged = false;
         const AccessibilityAction scrollPageMask = AccessibilityAction.ScrollForward | AccessibilityAction.ScrollBackward;
         foreach (var node in _nodes)
         {
             var bounds = node.Element.GetBoundingClientRect();
+            if (node.Bounds != bounds) return true;
             // 祖先折叠、滚动范围或当前可见裁剪区域变化时，元素自身的边界可能不变
             ComputeVisibility(node.Element, bounds, out bool isOffscreen, out var visibleBounds);
-            if (node.Bounds != bounds || node.IsOffscreen != isOffscreen || node.VisibleBounds != visibleBounds) return true;
+            if (node.IsOffscreen != isOffscreen || node.VisibleBounds != visibleBounds) return true;
             var expectedScroll = isOffscreen || (node.State & AccessibilityState.Hidden) != 0
                 ? AccessibilityAction.None
                 : ComputeScrollPageActions(node.Element);
@@ -427,7 +446,14 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
     public override void OnClassesChanged(Element element) => Invalidate();
     public override void OnAttributeChanged(Element element, string name, string? oldValue) => Invalidate();
     public override void OnInlineStyleChanged(Element element) => Invalidate();
-    public override void OnPseudoStatesChanged(Element element, PseudoStates oldStates) => Invalidate();
+    public override void OnPseudoStatesChanged(Element element, PseudoStates oldStates)
+    {
+        // 单独的悬停不是语义状态。等样式生效后再检查布局、可见性和边界。
+        if ((oldStates ^ element.States) == PseudoStates.Hover && _root.Pipeline is RenderPipeline)
+            _hoverChanged = true;
+        else
+            Invalidate();
+    }
     public override void OnTextChanged(Element element) => Invalidate();
     public override void OnPropertyChanged(Element element, string name) => Invalidate();
 

@@ -23,7 +23,8 @@ public sealed class BrowserAccessibilityBridge : AccessibilityBridge, IDisposabl
 {
     readonly int _handle;
     Dictionary<string, List<AccessibilityActionKind>> _actions = new Dictionary<string, List<AccessibilityActionKind>>(StringComparer.Ordinal);
-    string? _lastJson;
+    BrowserAriaCache? _cache;
+    bool _supportsPatches = true;
     bool _enabled;
     bool _disposed;
 
@@ -73,48 +74,53 @@ public sealed class BrowserAccessibilityBridge : AccessibilityBridge, IDisposabl
         if (!_enabled || _disposed || snapshot is null) return;
 
         string json;
+        BrowserAriaCache? next;
+        Dictionary<string, List<AccessibilityActionKind>> actions;
         try
         {
-            json = BrowserAriaCodec.Encode(snapshot);
+            if (_cache is { } cache && cache.EncodeChanges(snapshot, _supportsPatches) is { } changes)
+            {
+                if (changes.Length == 0) return;
+                if (TryPublish(changes))
+                {
+                    cache.CommitChanges(snapshot);
+                    return;
+                }
+                // A cached, older JS module only accepts full models. Re-sync now.
+                _supportsPatches = false;
+            }
+            next = BrowserAriaCache.Capture(snapshot);
+            json = next?.EncodeFull(snapshot.Version) ?? BrowserAriaCodec.Encode(snapshot);
+            actions = BrowserAriaCodec.CollectActions(snapshot);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             return; // 编码失败时不把半截 JSON 交给 DOM
         }
 
-        if (string.Equals(json, _lastJson, StringComparison.Ordinal)) return;
-
-        Dictionary<string, List<AccessibilityActionKind>> actions;
-        try
-        {
-            actions = BrowserAriaCodec.CollectActions(snapshot);
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            return;
-        }
-
-        bool ok;
-        try
-        {
-            ok = BrowserInterop.A11yUpdate(_handle, json);
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            ok = false;
-        }
-
-        if (!ok)
+        if (!TryPublish(json))
         {
             // 窗口已销毁或 JS 端拒绝模型：停止推送，避免每帧重复跨边界。
             _enabled = false;
-            _lastJson = null;
+            _cache = null;
             _actions.Clear();
             return;
         }
 
-        _lastJson = json;
+        _cache = next;
         _actions = actions;
+    }
+
+    bool TryPublish(string json)
+    {
+        try
+        {
+            return BrowserInterop.A11yUpdate(_handle, json);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            return false;
+        }
     }
 
     /// <summary>DOM 侧发起动作（由 <see cref="BrowserCallbacks"/> 转入）。只接受已知编号与快照中声明过的动作。</summary>
@@ -141,7 +147,7 @@ public sealed class BrowserAccessibilityBridge : AccessibilityBridge, IDisposabl
         _disposed = true;
         _enabled = false;
         _actions.Clear();
-        _lastJson = null;
+        _cache = null;
         try
         {
             BrowserInterop.A11yDetach(_handle);
