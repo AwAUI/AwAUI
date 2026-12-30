@@ -63,7 +63,7 @@
     <EnableAwAUILinkedMarkupDiscovery Condition="'$(EnableAwAUILinkedMarkupDiscovery)' == ''">true</EnableAwAUILinkedMarkupDiscovery>
   </PropertyGroup>
   <Target Name="_AwAUICollectLinkedMarkupFiles"
-          BeforeTargets="GenerateMSBuildEditorConfigFileCore;CoreCompile"
+          BeforeTargets="ResolveReferences;GenerateMSBuildEditorConfigFileCore;CoreCompile"
           Condition="'$(EnableAwAUILinkedMarkupDiscovery)' == 'true'">
     <ItemGroup>
       <_AwAUIMarkupSourceDirItem Include="$(AwAUIMarkupSourceDir)" Condition="'$(AwAUIMarkupSourceDir)' != ''" />

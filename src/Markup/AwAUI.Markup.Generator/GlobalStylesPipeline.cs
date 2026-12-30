@@ -106,7 +106,7 @@ internal static class GlobalStylesPipeline
     {
         options.TryGetValue("build_property.RootNamespace", out var root);
         if (string.IsNullOrWhiteSpace(root)) root = assemblyName;
-        string ns = MarkupSourceGenerator.SanitizeNamespace(root!.Trim());
+        string ns = MarkupDeclarations.SanitizeNamespace(root!.Trim());
         bool register = !string.Equals(Get(options, "AwAUIGlobalStylesRegister")?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
         bool minifyCss = !string.Equals(Get(options, "AwAUICssMinify")?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
         return new Settings(ns.Length > 0 ? ns : "AwAUI.Generated", register, minifyCss);

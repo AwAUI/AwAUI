@@ -16,8 +16,11 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="$(RepoRoot)src/Shared/CodeGen/ComponentGlue.cs" Link="Shared/CodeGen/ComponentGlue.cs" />
-    <Compile Include="$(RepoRoot)src/Shared/CodeGen/ReactiveMemberCodeGen.cs" Link="Shared/CodeGen/ReactiveMemberCodeGen.cs" />
+    <Compile Include="../../Markup/AwAUI.Markup.Generator/MarkupDeclarations.cs" Link="Shared/Markup/MarkupDeclarations.cs" />
+    <Compile Include="../../Markup/AwAUI.Markup.Generator/ComponentResolver.cs" Link="Shared/Markup/ComponentResolver.cs" />
+    <Compile Include="../../Markup/AwAUI.Markup.Generator/Models.cs" Link="Shared/Markup/Models.cs" />
+    <Compile Include="../../Markup/AwAUI.Markup.Generator/GlobalImports.cs" Link="Shared/Markup/GlobalImports.cs" />
+    <Compile Include="../../Markup/AwAUI.Markup.Generator/HotReloadFeatureDetection.cs" Link="Shared/Markup/HotReloadFeatureDetection.cs" />
     <Compile Include="$(RepoRoot)src/Shared/Roslyn/IComponentSymbolContract.cs" Link="Shared/Roslyn/IComponentSymbolContract.cs" />
   </ItemGroup>
   <ItemGroup>

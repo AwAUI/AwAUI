@@ -137,7 +137,7 @@ internal static class TailwindPipeline
         options.TryGetValue("build_property.RootNamespace", out var root);
         options.TryGetValue("build_property.ProjectDir", out var dir);
         if (string.IsNullOrWhiteSpace(root)) root = assemblyName;
-        string ns = MarkupSourceGenerator.SanitizeNamespace(root!.Trim());
+        string ns = MarkupDeclarations.SanitizeNamespace(root!.Trim());
         string? themeRoot = Get(options, "AwAUITailwindThemeRoot");
         string? tailwindMinify = Get(options, "AwAUITailwindMinify");
         bool minify = !string.IsNullOrWhiteSpace(tailwindMinify)
@@ -609,7 +609,7 @@ internal static class TailwindPipeline
 
     internal static string HintName(TailwindEntry entry)
     {
-        string hint = MarkupSourceGenerator.HintName(entry.RelativePath);
+        string hint = MarkupDeclarations.HintName(entry.RelativePath);
         return "TailwindStyles." + hint;
     }
 

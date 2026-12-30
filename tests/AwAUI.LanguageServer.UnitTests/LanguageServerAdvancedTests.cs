@@ -1629,6 +1629,41 @@ public class LanguageServerAdvancedTests
             && d.Range.Start.Line == expectedLine);
     }
 
+    [Fact]
+    public void LinkedMarkup_MsBuildProjectionPreservesSourceRootAndAncestorImports()
+    {
+        var repo = FindRepoRoot();
+        Assert.NotNull(repo);
+        var targets = Path.Combine(repo!, "src", "Markup", "AwAUI.Markup.Generator", "buildTransitive", "AwAUI.Markup.targets");
+        string dir = Path.Combine(Path.GetTempPath(), "awaui-linked-lsp-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var host = Directory.CreateDirectory(Path.Combine(dir, "Host")).FullName;
+            var screens = Directory.CreateDirectory(Path.Combine(dir, "Shared", "Screens")).FullName;
+            var path = Path.Combine(screens, "Page.awaui");
+            File.WriteAllText(path, "<div />");
+            File.WriteAllText(Path.Combine(dir, "Shared", "_Imports.awaui"), "@using Shared.Models");
+            string project = Path.Combine(host, "Host.csproj");
+            File.WriteAllText(project, $"""
+                <Project>
+                  <ItemGroup>
+                    <AwAUIMarkupSourceDir Include="../Shared" RootNamespace="Demo.Views" />
+                  </ItemGroup>
+                  <Import Project="{targets}" />
+                  <Target Name="ResolveReferences" />
+                </Project>
+                """);
+            var service = new AwAuiLanguageService();
+            service.SetWorkspaceRoot(dir);
+            var context = service.Workspace.ReloadProject(project);
+            Assert.NotNull(context);
+            Assert.Same(context, service.Workspace.GetOrLoadProjectForFile(path));
+            Assert.Equal("Demo.Views.Screens", context.InferNamespace(path));
+            Assert.Contains("Shared.Models", context.GetImportsForFile(path));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
     static string? FindRepoRoot()
     {
         string? dir = AppContext.BaseDirectory;

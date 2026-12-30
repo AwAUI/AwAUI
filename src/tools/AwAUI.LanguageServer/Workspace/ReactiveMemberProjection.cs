@@ -84,6 +84,23 @@ internal static class ReactiveMemberProjection
         return result;
     }
 
+    // F7 starts on the backing field, whereas markup normally uses the generated property.
+    public static string? ProjectedName(CSharpCompilation? compilation, string path, int offset, string identifier)
+    {
+        var tree = compilation?.SyntaxTrees.FirstOrDefault(t =>
+            string.Equals(t.FilePath, path, StringComparison.OrdinalIgnoreCase));
+        if (tree is null || offset >= tree.Length) return null;
+        var token = tree.GetRoot().FindToken(offset);
+        if (token.ValueText != identifier || token.Parent is not { } node) return null;
+        var member = compilation!.GetSemanticModel(tree).GetDeclaredSymbol(node);
+        if (member is IFieldSymbol && (TryFindAttribute(member, "StateAttribute") is not null
+            || TryFindAttribute(member, "MotionAttribute") is not null))
+            return ReactiveMemberEmitter.DerivePropertyName(identifier);
+        if (member is IMethodSymbol && TryFindAttribute(member, "ComputedAttribute") is { } attr)
+            return ReactiveMemberEmitter.DeriveComputedPropertyName(identifier, GetNamedString(attr, "Name"));
+        return null;
+    }
+
     /// <summary>
     /// Maps a synthesized reactive property (declared in a <c>*.AwAUIReactive.g.cs</c> tree) back to its
     /// source <c>[State]</c>/<c>[Motion]</c>/<c>[Computed]</c> field, property, or method in C# source.

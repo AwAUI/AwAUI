@@ -85,9 +85,9 @@ internal static class ComponentResolver
                 }
             }
             var classInfo = ClassInfo(f, trees[i], withSkeletons, known, awauiTypes, resolvedTagTypes, hasCodeBehind[i], omitBaseType[i], ct);
-            string hint = MarkupSourceGenerator.HintName(f.Input.RelativePath);
+            string hint = MarkupDeclarations.HintName(f.Input.RelativePath);
             for (int n = 2; !hintNames.Add(hint); n++)
-                hint = MarkupSourceGenerator.HintName(f.Input.RelativePath, n);
+                hint = MarkupDeclarations.HintName(f.Input.RelativePath, n);
             bool emitHr = f.Input.HotReloadHooks && supportsHotReloadHooks;
             result.Add(new ResolvedFile(f, new EquatableArray<ResolvedTag>(tags), classInfo, nullable, hint, emitHr));
         }

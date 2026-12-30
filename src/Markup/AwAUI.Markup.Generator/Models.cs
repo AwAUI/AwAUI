@@ -144,7 +144,7 @@ internal sealed record FileInput
                 relative = normalized.Substring(sd.Length);
                 matchedSourceDir = true;
                 if (!string.IsNullOrWhiteSpace(sourceRootNamespace))
-                    effectiveRoot = MarkupSourceGenerator.SanitizeNamespace(sourceRootNamespace!.Trim());
+                    effectiveRoot = MarkupDeclarations.SanitizeNamespace(sourceRootNamespace!.Trim());
             }
         }
         if (!matchedSourceDir && settings.ProjectDir is { Length: > 0 } dir)

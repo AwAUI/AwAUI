@@ -10,6 +10,7 @@
   <ItemGroup>
     <!-- 测试项目按 design 命名为 AwAUI.Markup.UnitTests，与程序集名不同，这里显式授予 -->
     <InternalsVisibleTo Include="AwAUI.Markup.UnitTests" />
+    <InternalsVisibleTo Include="awaui-lsp" />
   </ItemGroup>
   <ItemGroup>
     <!-- 组件胶水的发射逻辑与 C# 源生成器（src/tools/AwAUI.Generators）共用同一份源码（design/14「生成器之间互不可见」） -->

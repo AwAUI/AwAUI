@@ -48,6 +48,57 @@ public class CrossFileStateTests
     }
 
     [Fact]
+    public void InternalComponent_ProjectsHelperAndComponentRef_AndNavigatesStateBothWays()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "awaui-ide-cross-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            CreateProject(dir);
+            var path = Path.Combine(dir, "Page.awaui");
+            const string code = """
+                using AwAUI.UI;
+                namespace StateDemoApp;
+                internal abstract class PageBase : Component { }
+                internal partial class Page : PageBase
+                {
+                    [State] private int _count;
+                    private readonly Ref<Child> _child = new();
+                    private Node Wrap(params Node[] children) => new Div();
+                }
+                internal class Child : Component
+                {
+                    public Ref<Element>? Ref { get; set; }
+                    protected override Node Build() => new Div();
+                }
+                """;
+            const string text = """
+                <Wrap>
+                    <Child @ref="_child" />
+                    <text>@Count</text>
+                </Wrap>
+                """;
+            File.WriteAllText(path, text);
+            File.WriteAllText(path + ".cs", code);
+            var svc = new AwAuiLanguageService();
+            svc.SetWorkspaceRoot(dir);
+            var uri = new Uri(path).AbsoluteUri;
+            Assert.Empty(svc.OpenDocument(uri, text));
+            var field = FindPosition(code, "_count", 2);
+            var use = FindPosition(text, "@Count", 2);
+            var toSource = svc.ToggleView(uri, use, target: "codeBehind");
+            Assert.Equal(field.Line, toSource.Range!.Value.Start.Line);
+            var toView = svc.ToggleView(new Uri(path + ".cs").AbsoluteUri, field, target: "auto");
+            Assert.Equal(use.Line, toView.Range!.Value.Start.Line);
+            var generated = svc.ToggleView(uri, use, target: "generated");
+            string result = File.ReadAllText(new Uri(generated.Uri!).LocalPath);
+            Assert.Contains("Wrap(", result);
+            Assert.Contains("SetRef", result);
+            Assert.DoesNotContain("public partial class Page", result);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
     public void CodeBehindState_DiagnosticsCompletionsHoverAndDefinition_WorkAcrossAwauiMarkupAndCodeBlock()
     {
         // Regression test for Issue #340:

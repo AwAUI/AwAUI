@@ -994,6 +994,11 @@ public sealed class AwAuiLanguageService
             return fallback;
         }
 
+        string? projected = ReactiveMemberProjection.ProjectedName(awauiDoc.RoslynCompilation,
+            codeBehindPath, cbOffset, ident);
+        if (projected is not null && IndexOfWholeIdentifier(awauiDoc.Text, projected) >= 0)
+            ident = projected;
+
         // Prefer first occurrence inside mapped markup expressions/attributes in the .awaui file
         SourceText awauiSource = awauiDoc.Mapper.AwauiSource;
         foreach (SourceMapping m in awauiDoc.Mapper.Mappings)
