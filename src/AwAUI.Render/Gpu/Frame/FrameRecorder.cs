@@ -201,6 +201,10 @@ internal sealed partial class FrameRecorder
     const int BackdropClipEvictFrames = 8;
 
     readonly List<ShadowSlotEntry> _shadowSlots = new();
+    const int MaxTransformedShadows = 24;
+    const int TransformedShadowEvictFrames = 8;
+    readonly List<TransformedShadow> _transformedShadows = new();
+    readonly record struct TransformedShadow(ShadowRasterizer.CacheKey Key, PixelRect LocalBounds, AtlasSlot Slot, long Frame);
     readonly List<NestedRoundClipEntry> _nestedRoundClips = new();
     readonly List<NestedMaskRoundClipEntry> _nestedMaskRoundClips = new();
     readonly List<BackdropClipEntry> _backdropClips = new();
@@ -1593,18 +1597,25 @@ internal sealed partial class FrameRecorder
         }
 
         var outerShape = _graph.ClipShapes[clip.ShapeIndex];
-        var key = new NestedRoundClipKey(rect, outerShape.Rect, outerShape.RadiiX, outerShape.RadiiY, outerShape.Flags.X, shape, ctm, aa);
+        // Drop only the common integer translation. Coverage depends on both
+        // clips' relative positions, including their subpixel offsets.
+        NormalizeMask(ctm, rect, out var localCtm, out var localRect);
+        int dx = rect.X - localRect.X, dy = rect.Y - localRect.Y;
+        var localOuter = outerShape.Rect - new Vector4(dx, dy, dx, dy);
+        var key = new NestedRoundClipKey(localRect, localOuter, outerShape.RadiiX, outerShape.RadiiY, outerShape.Flags.X, shape, localCtm, aa);
 
         for (int i = 0; i < _nestedRoundClips.Count; i++)
         {
             var entry = _nestedRoundClips[i];
             // 蒙版只取决于几何；局部重画需要的是整块蒙版的一部分，直接引用已缓存的那一块
-            if (ContainsRect(entry.Key.Rect, rect) && entry.Slot.IsValid && entry.Key.Equals(key with { Rect = entry.Key.Rect }))
+            if (ContainsRect(entry.Key.Rect, localRect) && entry.Slot.IsValid && entry.Key.Equals(key with { Rect = entry.Key.Rect }))
             {
                 entry.Slot.Touch(_frame);
                 entry.LastUsed = _frame;
                 _nestedRoundClips[i] = entry;
-                var hit = RentClip(rect, mask: null, maskRect: entry.Key.Rect);
+                var stored = entry.Key.Rect;
+                var maskRect = new PixelRect(stored.X + dx, stored.Y + dy, stored.Width, stored.Height);
+                var hit = RentClip(rect, mask: null, maskRect: maskRect);
                 hit.Slot = entry.Slot;
                 hit.SlotFrame = _frame;
                 _state = _state.With(hit);
@@ -3617,6 +3628,13 @@ internal sealed partial class FrameRecorder
             if (!e.Slot.IsValid || (e.LastUsed < retainSince && currentFrame - e.LastUsed > maxIdleFrames))
                 _shadowSlots.RemoveAt(i);
         }
+        for (int i = _transformedShadows.Count - 1; i >= 0; i--)
+        {
+            var e = _transformedShadows[i];
+            if (!e.Slot.IsValid || currentFrame - e.Frame > TransformedShadowEvictFrames ||
+                (e.Frame < retainSince && currentFrame - e.Frame > maxIdleFrames))
+                _transformedShadows.RemoveAt(i);
+        }
         PruneSeenShadows(currentFrame);
     }
 
@@ -3709,6 +3727,7 @@ internal sealed partial class FrameRecorder
     internal void ClearShadowSlots()
     {
         _shadowSlots.Clear();
+        _transformedShadows.Clear();
         ClearSeenShadows();
         _nestedRoundClips.Clear();
         _nestedMaskRoundClips.Clear();
@@ -3727,9 +3746,55 @@ internal sealed partial class FrameRecorder
     /// <summary>本录制器在当前帧是否租用过 CPU 裁剪蒙版缓冲（即走了蒙版回退）。按实例记录，不受并行录制的其他实例影响。</summary>
     internal bool RentedClipMaskThisFrame => _lastClipMaskRentFrame >= 0 && _lastClipMaskRentFrame == _frame;
 
+    // 只复用完全可见、未降采样的小型外阴影。矩阵保留小数平移，颜色在合成时单独传入。
+    bool TryTransformedShadowKey(in BoxShadowCmd c, out ShadowRasterizer.CacheKey key, out PixelRect bounds, out int dx, out int dy)
+    {
+        key = default;
+        bounds = default;
+        dx = dy = 0;
+        var ctm = _state.Ctm;
+        if (c.Inset != 0 || ShadowRasterizer.WorkPixelsOverride is not null ||
+            !(MathF.Abs(ctm.M31) < 1e6f && MathF.Abs(ctm.M32) < 1e6f)) return false;
+        float sigma = ShadowRasterizer.Sigma(c, ctm);
+        if (!(sigma is >= 0.3f and < 4f) || Blur.DownsampleFactor(sigma) != 1) return false;
+
+        var shadow = c.Shape.Rect.Offset(c.OffsetX, c.OffsetY).Inflate(c.Spread);
+        bounds = Inflate(PixelRect.RoundOut(shadow.TransformBounds(ctm)), ShadowMargin(sigma) + 1);
+        if (bounds.Width is <= 0 or > 512 || bounds.Height is <= 0 or > 512 ||
+            !ContainsRect(_state.Clip.Bounds, bounds) || !ContainsRect(_window, bounds)) return false;
+        NormalizeMask(ctm, bounds, out var localCtm, out var area);
+        dx = bounds.X - area.X;
+        dy = bounds.Y - area.Y;
+        key = new ShadowRasterizer.CacheKey(c, localCtm, area, ShadowRasterizer.MaxShadowWorkPixels);
+        return true;
+    }
+
+    bool TryEmitTransformedShadow(ref GpuQuadInstance q, in ShadowRasterizer.CacheKey key, int dx, int dy)
+    {
+        for (int i = _transformedShadows.Count - 1; i >= 0; --i)
+        {
+            var item = _transformedShadows[i];
+            if (!item.Slot.IsValid || _frame - item.Frame > TransformedShadowEvictFrames)
+            {
+                _transformedShadows.RemoveAt(i);
+                continue;
+            }
+            if (!item.Key.Equals(key)) continue;
+            var r = item.LocalBounds;
+            var placed = new PixelRect(r.X + dx, r.Y + dy, r.Width, r.Height);
+            _transformedShadows[i] = item with { Frame = _frame };
+            EmitMask(ref q, item.Slot, placed.X, placed.Y, placed, default, BlendMode.SrcOver);
+            return true;
+        }
+        return false;
+    }
+
     /// <summary>旋转、错切或翻转下的盒阴影：用软件后端的同一实现（<see cref="ShadowRasterizer"/>）在 CPU 上生成覆盖率，再作为 A8 掩码绘制。</summary>
     void BoxShadowOnCpu(in BoxShadowCmd c)
     {
+        var q = new GpuQuadInstance { Color = GradientLuts.Premultiply(c.Color) };
+        bool reuse = TryTransformedShadowKey(c, out var key, out var bounds, out int dx, out int dy);
+        if (reuse && TryEmitTransformedShadow(ref q, key, dx, dy)) return;
         if (!_shadows.Compute(c, _state.Ctm, _state.Clip.Bounds, _window, out var mask, out var maskRect, out var outRect, _degraded)) return;
         if (!Allocate(outRect.Width, outRect.Height, out var slot)) return;
         var data = slot.Page.Shadow;
@@ -3740,7 +3805,12 @@ internal sealed partial class FrameRecorder
             for (int x = 0; x < outRect.Width; x++) data[o + x] = ScalarKernels.ToByte(mask[m + x]);
         }
         slot.Commit();
-        var q = new GpuQuadInstance { Color = GradientLuts.Premultiply(c.Color) };
+        if (reuse && ContainsRect(bounds, outRect))
+        {
+            if (_transformedShadows.Count >= MaxTransformedShadows) _transformedShadows.RemoveAt(0);
+            var area = new PixelRect(outRect.X - dx, outRect.Y - dy, outRect.Width, outRect.Height);
+            _transformedShadows.Add(new TransformedShadow(key, area, slot, _frame));
+        }
         EmitMask(ref q, slot, outRect.X, outRect.Y, outRect, default, BlendMode.SrcOver);
     }
 
