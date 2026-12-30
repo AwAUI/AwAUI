@@ -75,6 +75,31 @@ public class StickyScrollTests
         }
     }
 
+    [Theory]
+    [InlineData(-400)]
+    [InlineData(200)]
+    public void Scrolling_a_projected_sibling_of_a_sticky_row_matches_full_ink(int z)
+    {
+        string css = ScrollSupport.Css + $$"""
+            .scroller { perspective: 400px; }
+            #row-0 { position: sticky; top: 0; }
+            #row-7 { transform: translateZ({{z}}px); background-color: red; }
+            """;
+        var (host, window, _) = ScrollSupport.Create(new ScrollSupport.ListApp(), css: css);
+        var (full, reference, _) = ScrollSupport.Create(new ScrollSupport.ListApp(), css: css);
+        full.Pipeline.ForceFullGeometryWalk = true;
+
+        foreach (int y in new[] { 60, 100, 150, 190, 220, 250, 300, 190, 0 })
+        {
+            Scroll(host, 0, y);
+            Scroll(full, 0, y);
+            Assert.False(host.LastFrame.Pipeline.LayoutRan);
+            Assert.Equal(ScrollSupport.Pixels(reference), ScrollSupport.Pixels(window));
+            foreach (string id in new[] { "row-7", "scroller" })
+                Assert.Equal(full.Root.RootElement.ById(id).Render!.Ink, host.Root.RootElement.ById(id).Render!.Ink);
+        }
+    }
+
     // ------------------------------------------------------------ 纵向
 
     [Fact]

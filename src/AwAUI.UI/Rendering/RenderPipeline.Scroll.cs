@@ -63,6 +63,7 @@ public sealed partial class RenderPipeline
     readonly List<ScrollController> _anchorCandidates = new();
     bool _scrollRepaint;
     bool _scrollInkMixed;
+    bool _scrollPerspectiveMoved;
     ScrollbarStyle _scrollbarStyle = ScrollbarStyle.Overlay;
     bool _lastPointerWasTouch;
     readonly List<ScrollController> _scrollDirtyScratch = new();

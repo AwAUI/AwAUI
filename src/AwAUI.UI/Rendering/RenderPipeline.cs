@@ -564,7 +564,7 @@ public sealed partial class RenderPipeline : FramePipeline
         {
             // _lastGeometryFullWalk 仅描述最近一次布局遍历，不能把旧值带到后续纯滚动帧。
             PaintPass(root, geometryChanged || _scrollInkMixed,
-                fullInk: layoutRan || (geometryChanged && _lastGeometryFullWalk) || ForceFullGeometryWalk);
+                fullInk: layoutRan || _scrollPerspectiveMoved || (geometryChanged && _lastGeometryFullWalk) || ForceFullGeometryWalk);
         }
         else
         {
@@ -575,7 +575,7 @@ public sealed partial class RenderPipeline : FramePipeline
         _textColorDamage?.Clear();
         if (root.HasDirtyComposite) ClearCompositeQueueFlags(root.SwapDirtyComposite());
         if (root.HasDirtyLiveText) ClearLiveTextQueueFlags(root.SwapDirtyLiveText());
-        _scrollRepaint = _scrollInkMixed = false;
+        _scrollRepaint = _scrollInkMixed = _scrollPerspectiveMoved = false;
         _scrollbarVisualChanged = false;
         ClearAllFlags(root.RootElement);
         // 动画事件与下一帧的请求（继续采样进行中的动画，或为延迟阶段安排定时器）

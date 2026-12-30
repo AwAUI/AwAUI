@@ -1087,6 +1087,10 @@ public sealed partial class RenderPipeline
             float offX = abs.X - w.PX, offY = abs.Y - w.PY;
             if (offX != box.OffsetX || offY != box.OffsetY)
             {
+                // 相对父盒的透视原点移动时，投影位移取决于深度。平移后代墨迹的舍入误差也会
+                // 改变投影图层的像素边界，因此这一帧从叶子重算墨迹，并禁止等距搬移视口像素。
+                if (scrollOnly && box.HasParentPerspective)
+                    _scrollInkMixed = _scrollPerspectiveMoved = true;
                 // 只是两个绝对坐标相减的末位噪声（设备像素偏移不变）：父单元平移复用仍逐位相同，不重录（见 SameDeviceOffset）
                 bool noise = ToleratesOffsetNoise(box) && SameDeviceOffset(box.OffsetX, box.OffsetY, offX, offY, abs.X, abs.Y, w.PX, w.PY);
                 box.OffsetX = offX;
