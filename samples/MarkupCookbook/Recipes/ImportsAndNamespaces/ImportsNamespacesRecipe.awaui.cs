@@ -3,7 +3,7 @@ using AwAUI.UI;
 
 namespace MarkupCookbook.Recipes.ImportsAndNamespaces;
 
-public sealed partial class ImportsNamespacesRecipe
+internal sealed partial class ImportsNamespacesRecipe
 {
     int _count;
 

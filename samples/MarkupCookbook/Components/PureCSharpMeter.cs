@@ -12,6 +12,14 @@ public sealed partial class PureCSharpMeter : Component
     public int Value { get; set; }
     public int Max { get; set; } = 100;
 
+    /// <summary>供父级经组件 <c>@ref</c>（Issue #330）命令式读取存活实例状态。</summary>
+    public string DescribeState()
+    {
+        int clamped = Math.Clamp(Value, 0, Math.Max(1, Max));
+        int percent = (int)Math.Round(clamped * 100.0 / Math.Max(1, Max));
+        return $"Live PureCSharpMeter: \"{Label}\" = {percent}% (Mounted={IsMounted})";
+    }
+
     protected override Node Build()
     {
         int clamped = Math.Clamp(Value, 0, Math.Max(1, Max));

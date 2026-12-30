@@ -396,5 +396,6 @@ awaui check Pages/                  # 仅运行 .awaui 编译诊断（含 AW4012
 
 ## 下一步
 
+- [AwAUI.Markup 编译器与构建集成](markup.md)：组件实例 `@ref`、`Node` 辅助方法容器标签、`internal` 组件与跨项目链接 / `_Imports.awaui`。
 - [平台服务参考](platform-services.md)：文件选择器、剪贴板、打开链接、通知、消息框、分享、托盘等跨平台 API 与各平台支持情况。
 - [示例索引](../samples/README.md)。`samples/MobileServices` 是 iOS / Android 平台服务的验收页，`samples/_tools/RemoteDevTools` 是远程检查的桌面连接工具。

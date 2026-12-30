@@ -1,18 +1,22 @@
 @using AwAUI.Mvvm
 
 <div class="cb-card" id="recipe-interop">
-    <text class="cb-section-title">10. Pure C# Component Interop &amp; MVVM Adapter</text>
-    <text class="cb-lead">Combines a pure C# Component (&lt;PureCSharpMeter&gt;) with ObservableObject, ObservableStateAdapter.For, and RelayCommand.</text>
+    <text class="cb-section-title">10. Pure C# Component Interop, @("@ref") &amp; Node Helper</text>
+    <text class="cb-lead">Combines a pure C# Component (&lt;PureCSharpMeter @("@ref")&gt;), a C# Node helper container (&lt;SectionBox&gt;), ObservableObject, and RelayCommand.</text>
 
-    <PureCSharpMeter Label="@VmTitle.Value" Value="@VmProgress.Value" Max="100" />
+    <SectionBox Gap="10">
+        <PureCSharpMeter @ref="_meter" Label="@VmTitle.Value" Value="@VmProgress.Value" Max="100" />
 
-    <div class="cb-row">
-        <input id="mvvm-title-input" class="cb-input" @bind="VmTitle.State" placeholder="Meter label..." />
-        <Button id="mvvm-step-btn" IsAccent="true" Command="@Vm.StepCommand">+15%</Button>
-        <Button id="mvvm-reset-btn" Command="@Vm.ResetCommand">Reset</Button>
-    </div>
+        <div class="cb-row">
+            <input id="mvvm-title-input" class="cb-input" @bind="VmTitle.State" placeholder="Meter label..." />
+            <Button id="mvvm-step-btn" IsAccent="true" Command="@Vm.StepCommand">+15%</Button>
+            <Button id="mvvm-reset-btn" Command="@Vm.ResetCommand">Reset</Button>
+            <Button id="mvvm-inspect-ref" @onclick="InspectLiveMeter">Inspect @("@ref")</Button>
+        </div>
 
-    <text id="mvvm-summary" class="cb-mono">ViewModel: @VmTitle.Value · @VmProgress.Value%</text>
+        <text id="mvvm-summary" class="cb-mono">ViewModel: @VmTitle.Value · @VmProgress.Value%</text>
+        <text id="mvvm-ref-status" class="cb-mono">@_refStatus.Value</text>
+    </SectionBox>
 </div>
 
 @code {
@@ -47,9 +51,22 @@
         public RelayCommand ResetCommand { get; }
     }
 
+    readonly Ref<PureCSharpMeter> _meter = new();
+    readonly State<string> _refStatus = new("Click 'Inspect @ref' to query the live PureCSharpMeter instance.");
     DeploymentViewModel? _vm;
     ObservableStateAdapter<string>? _vmTitle;
     ObservableStateAdapter<int>? _vmProgress;
+
+    void InspectLiveMeter() =>
+        _refStatus.Value = _meter.Current?.DescribeState() ?? "Meter not mounted.";
+
+    static Node SectionBox(int gap = 8, params Node[] children) =>
+        new Div
+        {
+            Id = "mvvm-helper-box",
+            Style = $"display: flex; flex-direction: column; gap: {gap}px;",
+            Children = new NodeList(children),
+        };
 
     void EnsureVm()
     {

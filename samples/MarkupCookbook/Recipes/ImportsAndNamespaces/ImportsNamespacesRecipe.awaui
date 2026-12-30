@@ -1,6 +1,6 @@
 <div class="cb-card" id="recipe-imports">
     <text class="cb-section-title">9. Layered _Imports.awaui, Code-Behind &amp; Tag Disambiguation</text>
-    <text class="cb-lead">Demonstrates nearest-directory _Imports.awaui accumulation, .awaui.cs partial code-behind, and fully-qualified tag disambiguation between AwAUI.Controls.Button and AwAUI.UI.Button.</text>
+    <text class="cb-lead">Demonstrates nearest-directory _Imports.awaui accumulation, internal sealed .awaui.cs partial code-behind, and fully-qualified tag disambiguation between AwAUI.Controls.Button and AwAUI.UI.Button.</text>
 
     <div class="cb-row">
         <AwAUI.Controls.Button id="ns-fluent-btn" IsAccent="true" @onclick="RecordFluent">
