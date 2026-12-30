@@ -101,6 +101,7 @@ internal static unsafe class Program
         Section("9. share (WinRT DataTransferManager, hand-written vtables)", CheckShare);
         Section("10. notifications (WinRT Toast, unpackaged AUMID, COM CustomActivator)", CheckNotifications);
         Section("11. ExcludeFromCapture geometry preservation (#315)", CheckExcludeFromCapture);
+        Section("12. ExtendClientArea Snap Layouts top inset & hit-test (#289)", CheckExtendClientAreaSnapLayouts);
 
         // 关掉所有剩余窗口
         while (s_platform.Windows.Count > 0)
@@ -196,6 +197,114 @@ internal static unsafe class Program
             "11.13 deferred display-affinity nudge runs and resets presentation after Show()",
             $"hidden={genWhileHidden} shown={surface.PresentationResetGeneration}");
         Check(win.SetExcludeFromCapture(false), "11.14 SetExcludeFromCapture(false) restores default affinity");
+        win.Close();
+        Pump(50);
+    }
+
+    static void CheckExtendClientAreaSnapLayouts()
+    {
+        bool isWin11 = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
+        int expectedNormalTopInset = Win32WindowChromeLogic.ComputeNormalTopBorderInset(isWin11);
+
+        using var win = NewWindow(new WindowOptions
+        {
+            Title = "AwAUI ExtendClientArea Snap Layouts smoke",
+            Size = new Size(720, 440),
+            MinWidth = 330,
+            MinHeight = 250,
+            Resizable = true,
+            StartupLocation = WindowStartupLocation.CenterScreen,
+            Decorations = WindowDecorations.ExtendClientArea,
+        });
+        win.NonClientHitTest = pt =>
+        {
+            var size = win.ClientSize;
+            if (pt.X >= size.Width - 92f && pt.X < size.Width - 46f && pt.Y >= 0f && pt.Y < 42f)
+                return WindowHitTestKind.MaximizeButton;
+            if (pt.Y >= 0f && pt.Y < 42f)
+                return WindowHitTestKind.Caption;
+            return WindowHitTestKind.Default;
+        };
+
+        win.Show();
+        Pump(80);
+
+        // 1. 普通态：Windows 11 必须保留 1px 顶部非客户区留白（clientTop - windowTop == 1），Windows 10 为 0；
+        //    WM_NCCALCSIZE(wParam=0) 与实际客户区一致，且自定义最大化按钮在中心与上缘均返回 HTMAXBUTTON。
+        RECT winRect;
+        NativeSmoke.GetWindowRect(win.Handle, &winRect);
+        var clientOrigin = new POINT { X = 0, Y = 0 };
+        User32.ClientToScreen(win.Handle, &clientOrigin);
+        int actualNormalTopInset = clientOrigin.Y - winRect.Top;
+        Check(actualNormalTopInset == expectedNormalTopInset,
+            "12.1 normal ExtendClientArea top non-client inset matches OS expectation",
+            $"isWin11={isWin11} expected={expectedNormalTopInset} actual={actualNormalTopInset}");
+
+        RECT probeRect = winRect;
+        User32.SendMessageW(win.Handle, WM_NCCALCSIZE, IntPtr.Zero, (IntPtr)(&probeRect));
+        Check(probeRect.Top - winRect.Top == expectedNormalTopInset,
+            "12.2 WM_NCCALCSIZE(wParam=0) matches normal top inset",
+            $"expected={expectedNormalTopInset} actual={probeRect.Top - winRect.Top}");
+
+        double scale = win.RenderScale;
+        int maxBtnScreenX = clientOrigin.X + (int)Math.Round((win.ClientSize.Width - 69.0) * scale);
+        int maxBtnCenterY = clientOrigin.Y + (int)Math.Round(21.0 * scale);
+        int maxBtnTopEdgeY = clientOrigin.Y + 1;
+        IntPtr htNormalCenter = User32.SendMessageW(win.Handle, WM_NCHITTEST, IntPtr.Zero,
+            Win32WindowChromeLogic.PackScreenPointLParam(maxBtnScreenX, maxBtnCenterY));
+        IntPtr htNormalTopEdge = User32.SendMessageW(win.Handle, WM_NCHITTEST, IntPtr.Zero,
+            Win32WindowChromeLogic.PackScreenPointLParam(maxBtnScreenX, maxBtnTopEdgeY));
+        Check((int)(long)htNormalCenter == HTMAXBUTTON,
+            "12.3 normal WM_NCHITTEST over maximize button center returns HTMAXBUTTON",
+            $"ht={(long)htNormalCenter}");
+        Check((int)(long)htNormalTopEdge == HTMAXBUTTON,
+            "12.4 normal WM_NCHITTEST over maximize button top edge returns HTMAXBUTTON",
+            $"ht={(long)htNormalTopEdge}");
+
+        if (expectedNormalTopInset > 0)
+        {
+            IntPtr htOuterTop = User32.SendMessageW(win.Handle, WM_NCHITTEST, IntPtr.Zero,
+                Win32WindowChromeLogic.PackScreenPointLParam(maxBtnScreenX, winRect.Top));
+            Check((int)(long)htOuterTop == HTTOP,
+                "12.5 normal WM_NCHITTEST on 1px outer top frame returns HTTOP",
+                $"ht={(long)htOuterTop}");
+        }
+
+        // 2. 最大化态：clientOrigin.Y > winRect.Top 且最大化按钮仍返回 HTMAXBUTTON
+        win.SetWindowState(WindowState.Maximized);
+        Pump(80);
+        NativeSmoke.GetWindowRect(win.Handle, &winRect);
+        clientOrigin = new POINT { X = 0, Y = 0 };
+        User32.ClientToScreen(win.Handle, &clientOrigin);
+        Check(clientOrigin.Y > winRect.Top,
+            "12.6 maximized ExtendClientArea preserves positive top frame offset above work area",
+            $"winTop={winRect.Top} clientTop={clientOrigin.Y}");
+        int maxStateBtnX = clientOrigin.X + (int)Math.Round((win.ClientSize.Width - 69.0) * win.RenderScale);
+        int maxStateBtnY = clientOrigin.Y + (int)Math.Round(21.0 * win.RenderScale);
+        IntPtr htMaximized = User32.SendMessageW(win.Handle, WM_NCHITTEST, IntPtr.Zero,
+            Win32WindowChromeLogic.PackScreenPointLParam(maxStateBtnX, maxStateBtnY));
+        Check((int)(long)htMaximized == HTMAXBUTTON,
+            "12.7 maximized WM_NCHITTEST over maximize button returns HTMAXBUTTON",
+            $"ht={(long)htMaximized}");
+
+        // 3. 从最大化还原回普通态：顶部留白与 HTMAXBUTTON 命中必须保持一致
+        win.SetWindowState(WindowState.Normal);
+        Pump(80);
+        NativeSmoke.GetWindowRect(win.Handle, &winRect);
+        clientOrigin = new POINT { X = 0, Y = 0 };
+        User32.ClientToScreen(win.Handle, &clientOrigin);
+        int restoredTopInset = clientOrigin.Y - winRect.Top;
+        Check(restoredTopInset == expectedNormalTopInset,
+            "12.8 restored ExtendClientArea keeps expected normal top inset",
+            $"expected={expectedNormalTopInset} actual={restoredTopInset}");
+        int restoredBtnX = clientOrigin.X + (int)Math.Round((win.ClientSize.Width - 69.0) * win.RenderScale);
+        int restoredBtnY = clientOrigin.Y + (int)Math.Round(21.0 * win.RenderScale);
+        IntPtr htRestored = User32.SendMessageW(win.Handle, WM_NCHITTEST, IntPtr.Zero,
+            Win32WindowChromeLogic.PackScreenPointLParam(restoredBtnX, restoredBtnY));
+        Check((int)(long)htRestored == HTMAXBUTTON,
+            "12.9 restored WM_NCHITTEST over maximize button returns HTMAXBUTTON",
+            $"ht={(long)htRestored}");
+
         win.Close();
         Pump(50);
     }

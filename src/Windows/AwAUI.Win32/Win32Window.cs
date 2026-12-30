@@ -297,8 +297,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         {
             int originalTop = rect->Top;
             Win32Platform.AdjustWindowRect(rect, _style, _exStyle, dpi);
+            int topInset = Win32WindowChromeLogic.ComputeNormalTopBorderInset(IsWindows11);
             var (l, t, r, b) = Win32WindowChromeLogic.AdjustExtendedWindowRect(
-                originalTop, rect->Left, rect->Right, rect->Bottom);
+                originalTop, rect->Left, rect->Right, rect->Bottom, topInset);
             *rect = new RECT(l, t, r, b);
         }
     }
@@ -2395,12 +2396,14 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
             case WM_NCCALCSIZE:
                 if (_inBorderlessResize) return IntPtr.Zero;
-                if (_extendedClientArea && !_fullScreen && wParam != IntPtr.Zero && User32.IsIconic(hwnd) == 0)
+                if (_extendedClientArea && !_fullScreen && lParam != IntPtr.Zero && User32.IsIconic(hwnd) == 0)
                 {
-                    var calc = (NCCALCSIZE_PARAMS*)lParam.ToPointer();
-                    RECT originalRect = calc->rgrc0;
+                    RECT* targetRect = wParam != IntPtr.Zero
+                        ? &((NCCALCSIZE_PARAMS*)lParam.ToPointer())->rgrc0
+                        : (RECT*)lParam.ToPointer();
+                    RECT originalRect = *targetRect;
                     IntPtr defResult = User32.DefWindowProcW(hwnd, msg, wParam, lParam);
-                    if (defResult != IntPtr.Zero) return defResult;
+                    if (wParam != IntPtr.Zero && defResult != IntPtr.Zero) return defResult;
                     bool maximized = User32.IsZoomed(hwnd) != 0;
                     if (maximized && TryGetMaximizedWorkArea(originalRect, out RECT workArea, out int autoHideEdge))
                     {
@@ -2414,18 +2417,20 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                             workArea.Right,
                             workArea.Bottom,
                             autoHideEdge);
-                        calc->rgrc0 = new RECT(ml, mt, mr, mb);
+                        *targetRect = new RECT(ml, mt, mr, mb);
                         return IntPtr.Zero;
                     }
+                    int normalTopInset = Win32WindowChromeLogic.ComputeNormalTopBorderInset(IsWindows11);
                     var (l, t, r, b) = Win32WindowChromeLogic.ComputeExtendedClientRect(
                         originalRect.Top,
-                        calc->rgrc0.Left,
-                        calc->rgrc0.Top,
-                        calc->rgrc0.Right,
-                        calc->rgrc0.Bottom,
+                        targetRect->Left,
+                        targetRect->Top,
+                        targetRect->Right,
+                        targetRect->Bottom,
                         maximized,
-                        GetMaximizedFrameInsetY());
-                    calc->rgrc0 = new RECT(l, t, r, b);
+                        GetMaximizedFrameInsetY(),
+                        normalTopInset);
+                    *targetRect = new RECT(l, t, r, b);
                     return IntPtr.Zero;
                 }
                 break;
