@@ -40,7 +40,7 @@ internal static class GlobalImports
     public static bool IsImportsFile(string path) =>
         FileNameFrom(path).Equals(FileName, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>解析一个 <c>_Imports.awaui</c>：只取可导入命名空间的 <c>@using</c>（忽略别名与 <c>static</c>）。</summary>
+    /// <summary>解析一个 <c>_Imports.awaui</c>：收集命名空间与 <c>static</c> 导入（忽略别名 <c>=</c>）。</summary>
     public static ImportFile Create(string path, string text)
     {
         var usings = new List<string>();
@@ -50,8 +50,9 @@ internal static class GlobalImports
         foreach (var item in analysis.NormalizedRoot.Items)
         {
             if (item is not DirectiveSyntax { DirectiveKind: DirectiveKind.Using } d) continue;
-            if (d.Value.IndexOf('=') >= 0 || d.Value.StartsWith("static ", StringComparison.Ordinal)) continue;
-            if (seen.Add(d.Value.Trim())) usings.Add(d.Value.Trim());
+            if (d.Value.IndexOf('=') >= 0) continue;
+            string trimmed = d.Value.Trim();
+            if (trimmed.Length > 0 && seen.Add(trimmed)) usings.Add(trimmed);
         }
         return new ImportFile(DirectoryOf(path), new EquatableArray<string>(usings));
     }

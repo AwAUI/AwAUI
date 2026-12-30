@@ -47,18 +47,132 @@ public sealed class PropInfo : IEquatable<PropInfo>
     public override int GetHashCode() => (Name.GetHashCode() * 31 + (int)Kind) * 31 + (TypeName?.GetHashCode() ?? 0);
 }
 
+/// <summary>辅助方法接收标记子节点时的参数形态（Issue #309）。</summary>
+public enum HelperChildrenKind
+{
+    /// <summary>不是子节点容器参数。</summary>
+    None,
+    /// <summary><see cref="AwAUI.UI.NodeList"/>。</summary>
+    NodeList,
+    /// <summary><c>Node[]</c> / <c>params Node[]</c> / <c>ReadOnlySpan&lt;Node&gt;</c>。</summary>
+    NodeArray,
+    /// <summary><c>IEnumerable&lt;Node&gt;</c> / <c>IReadOnlyList&lt;Node&gt;</c> / <c>IReadOnlyCollection&lt;Node&gt;</c>。</summary>
+    NodeEnumerable,
+    /// <summary>单个 <c>Node</c>（单个子节点时直接传入，0 个或多个子节点时包成 <c>Fragment</c>）。</summary>
+    Node,
+    /// <summary><c>Fragment</c>。</summary>
+    Fragment,
+}
+
+/// <summary>Node 辅助方法的一个参数（用于标签调用时的参数映射与重载选择）。值相等。</summary>
+public sealed class HelperParamInfo : IEquatable<HelperParamInfo>
+{
+    public HelperParamInfo(
+        string name,
+        PropKind kind,
+        string? typeName = null,
+        bool hasDefaultValue = false,
+        bool isParams = false,
+        HelperChildrenKind childrenKind = HelperChildrenKind.None)
+    {
+        Name = name ?? throw new ArgumentNullException(nameof(name));
+        Kind = kind;
+        TypeName = typeName;
+        HasDefaultValue = hasDefaultValue;
+        IsParams = isParams;
+        ChildrenKind = childrenKind;
+    }
+
+    public string Name { get; }
+    public PropKind Kind { get; }
+    public string? TypeName { get; }
+    public bool HasDefaultValue { get; }
+    public bool IsParams { get; }
+    public HelperChildrenKind ChildrenKind { get; }
+
+    public bool Equals(HelperParamInfo? other) =>
+        other is not null && Name == other.Name && Kind == other.Kind && TypeName == other.TypeName
+        && HasDefaultValue == other.HasDefaultValue && IsParams == other.IsParams && ChildrenKind == other.ChildrenKind;
+
+    public override bool Equals(object? obj) => Equals(obj as HelperParamInfo);
+
+    public override int GetHashCode() =>
+        ((Name.GetHashCode() * 31 + (int)Kind) * 31 + (int)ChildrenKind) * 31 + (HasDefaultValue ? 2 : 0) + (IsParams ? 1 : 0);
+}
+
+/// <summary>Node 辅助方法的一个可用重载。值相等。</summary>
+public sealed class HelperOverloadInfo : IEquatable<HelperOverloadInfo>
+{
+    public HelperOverloadInfo(IReadOnlyList<HelperParamInfo> parameters, bool returnsElement = false, bool returnsNullable = false)
+    {
+        Parameters = parameters ?? throw new ArgumentNullException(nameof(parameters));
+        ReturnsElement = returnsElement;
+        ReturnsNullable = returnsNullable;
+    }
+
+    public IReadOnlyList<HelperParamInfo> Parameters { get; }
+    public bool ReturnsElement { get; }
+    public bool ReturnsNullable { get; }
+
+    public bool Equals(HelperOverloadInfo? other)
+    {
+        if (other is null || ReturnsElement != other.ReturnsElement || ReturnsNullable != other.ReturnsNullable
+            || Parameters.Count != other.Parameters.Count) return false;
+        for (int i = 0; i < Parameters.Count; i++)
+            if (!Parameters[i].Equals(other.Parameters[i])) return false;
+        return true;
+    }
+
+    public override bool Equals(object? obj) => Equals(obj as HelperOverloadInfo);
+
+    public override int GetHashCode() =>
+        (Parameters.Count * 31 + (ReturnsElement ? 2 : 0)) + (ReturnsNullable ? 1 : 0);
+}
+
+/// <summary>解析为 Node 辅助方法（而非 Component/ElementNode 类型）的标签信息（Issue #309）。值相等。</summary>
+public sealed class HelperMethodInfo : IEquatable<HelperMethodInfo>
+{
+    public HelperMethodInfo(string callExpression, IReadOnlyList<HelperOverloadInfo> overloads)
+    {
+        CallExpression = callExpression ?? throw new ArgumentNullException(nameof(callExpression));
+        Overloads = overloads ?? throw new ArgumentNullException(nameof(overloads));
+    }
+
+    /// <summary>生成代码中调用该方法的前缀表达式（如 <c>Column</c> 或 <c>global::MyApp.Layout.Column</c>）。</summary>
+    public string CallExpression { get; }
+
+    public IReadOnlyList<HelperOverloadInfo> Overloads { get; }
+
+    public bool Equals(HelperMethodInfo? other)
+    {
+        if (other is null || CallExpression != other.CallExpression || Overloads.Count != other.Overloads.Count) return false;
+        for (int i = 0; i < Overloads.Count; i++)
+            if (!Overloads[i].Equals(other.Overloads[i])) return false;
+        return true;
+    }
+
+    public override bool Equals(object? obj) => Equals(obj as HelperMethodInfo);
+
+    public override int GetHashCode() => CallExpression.GetHashCode() * 31 + Overloads.Count;
+}
+
 /// <summary>组件信息：全名与 Props。值相等（供源生成器的增量缓存比较）。</summary>
 public sealed class ComponentInfo : IEquatable<ComponentInfo>
 {
     Dictionary<string, PropInfo>? _byName;
 
-    public ComponentInfo(string fullName, IReadOnlyList<PropInfo> props, bool isElement = false, string? captureUnmatchedProp = null)
+    public ComponentInfo(string fullName, IReadOnlyList<PropInfo> props, bool isElement = false, string? captureUnmatchedProp = null,
+        HelperMethodInfo? helperMethod = null)
     {
         FullName = fullName ?? throw new ArgumentNullException(nameof(fullName));
         Props = props ?? throw new ArgumentNullException(nameof(props));
         IsElement = isElement;
         CaptureUnmatchedProp = captureUnmatchedProp;
+        HelperMethod = helperMethod;
     }
+
+    /// <summary>标签解析到的是返回 <c>Node</c> 的 C# 辅助方法（而非 <c>Node</c> 派生类型）时非 null。</summary>
+    public HelperMethodInfo? HelperMethod { get; }
 
     /// <summary>
     /// 标了 <c>[CaptureUnmatchedAttributes]</c> 的 Prop 名（类型为 <c>AwAUI.UI.AttributeDictionary</c>）：标签上小写开头、没有对应 Prop 的属性、
@@ -99,7 +213,7 @@ public sealed class ComponentInfo : IEquatable<ComponentInfo>
     {
         if (other is null) return false;
         if (FullName != other.FullName || IsElement != other.IsElement || CaptureUnmatchedProp != other.CaptureUnmatchedProp
-            || Props.Count != other.Props.Count) return false;
+            || Props.Count != other.Props.Count || !Equals(HelperMethod, other.HelperMethod)) return false;
         for (int i = 0; i < Props.Count; i++)
             if (!Props[i].Equals(other.Props[i])) return false;
         return true;
@@ -107,7 +221,7 @@ public sealed class ComponentInfo : IEquatable<ComponentInfo>
 
     public override bool Equals(object? obj) => Equals(obj as ComponentInfo);
 
-    public override int GetHashCode() => FullName.GetHashCode() * 31 + Props.Count;
+    public override int GetHashCode() => (FullName.GetHashCode() * 31 + Props.Count) * 31 + (HelperMethod?.GetHashCode() ?? 0);
 }
 
 /// <summary>解析标签名时可见的命名空间：当前文件的命名空间与 @using。</summary>

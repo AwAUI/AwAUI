@@ -295,7 +295,12 @@ public static class CSharpEmitter
                     usings.Add(d.Value);
                 if (item is DirectiveSyntax n && n.DirectiveKind == DirectiveKind.Namespace) ns = n.Value;
             }
-            if (options.Imports != null) usings.AddRange(options.Imports);
+            if (options.Imports != null)
+            {
+                foreach (var imp in options.Imports)
+                    if (imp.IndexOf('=') < 0 && !imp.StartsWith("static ", StringComparison.Ordinal))
+                        usings.Add(imp);
+            }
             usings.AddRange(DefaultUsings);
             _scope = new ImportScope(ns ?? options.Namespace, usings);
         }
@@ -861,7 +866,7 @@ public static class CSharpEmitter
         /// </summary>
         string? EmitElement(ElementSyntax e, string? target)
         {
-            string? v = e.ElementKind == ElementKind.Intrinsic ? EmitIntrinsic(e) : EmitComponent(e);
+            string? v = e.ElementKind == ElementKind.Intrinsic ? EmitIntrinsic(e) : EmitComponent(e, isRoot: target == null);
             if (v != null && target != null) Line($"{target}.Add({v});");
             return v;
         }
@@ -1379,9 +1384,11 @@ public static class CSharpEmitter
 
         // ------------------------------------------------------------ 组件
 
-        string? EmitComponent(ElementSyntax e)
+        string? EmitComponent(ElementSyntax e, bool isRoot = false)
         {
             ComponentInfo? info = _options.Catalog?.Resolve(CatalogKey(e), _scope);
+            if (info?.HelperMethod is { } helper)
+                return EmitHelperCall(e, info, helper, isRoot);
             string typeName = info != null ? "global::" + info.FullName : e.Name;
             string type = typeName + (e.TypeArguments != null ? "<" + e.TypeArguments + ">" : "");
             string v = Next("__n");
@@ -1441,6 +1448,418 @@ public static class CSharpEmitter
             }
             EmitChildren(e, v, rest);
             return v;
+        }
+
+        // ------------------------------------------------------------ Node 辅助方法容器标签（Issue #309）
+
+        string? EmitHelperCall(ElementSyntax e, ComponentInfo info, HelperMethodInfo helper, bool isRoot)
+        {
+            var overload = SelectHelperOverload(e, helper.Overloads);
+            var attrBindings = new List<(AttributeSyntax Attr, HelperParamInfo? Param)>();
+            var boundParams = new HashSet<string>(StringComparer.Ordinal);
+            AttributeSyntax? keyAttr = null;
+            AttributeSyntax? refAttr = null;
+
+            foreach (var a in e.Attributes)
+            {
+                if (a.IsDirective)
+                {
+                    if (a.Name == "key" && a.Parameter == null)
+                    {
+                        keyAttr = a;
+                        continue;
+                    }
+                    if (a.Name == "ref" && a.Parameter == null)
+                    {
+                        var refParam = MatchHelperParam(overload, "ref", boundParams);
+                        if (refParam != null)
+                        {
+                            boundParams.Add(refParam.Name);
+                            attrBindings.Add((a, refParam));
+                        }
+                        else
+                        {
+                            refAttr = a;
+                        }
+                        continue;
+                    }
+                    if (a.Parameter == null && a.Name.StartsWith("on", StringComparison.Ordinal) && a.Name.Length > 2)
+                    {
+                        string evt = a.Name.Substring(2);
+                        var known = RuntimeElements.AnyEvent(evt);
+                        var evtParam = MatchHelperParam(overload, known?.Member ?? ("On" + Pascal(evt)), boundParams)
+                            ?? MatchHelperParam(overload, a.Name, boundParams);
+                        if (evtParam != null)
+                        {
+                            boundParams.Add(evtParam.Name);
+                            attrBindings.Add((a, evtParam));
+                            continue;
+                        }
+                    }
+                    // 其他指令属性若未匹配参数则忽略/交给后续诊断
+                    continue;
+                }
+
+                var matched = MatchHelperParam(overload, a.Name, boundParams);
+                if (matched != null) boundParams.Add(matched.Name);
+                attrBindings.Add((a, matched));
+            }
+
+            // 具名插槽与模板参数（子标签名匹配 Slot / Template 参数）
+            var slotArgs = new List<(HelperParamInfo Param, string Expr)>();
+            var rest = new List<SyntaxNode>();
+            foreach (var c in e.Children)
+            {
+                HelperParamInfo? slotParam = c is ElementSyntax ce && ce.ElementKind == ElementKind.Component
+                    ? MatchHelperSlotParam(overload, ce.Name, boundParams)
+                    : null;
+                if (slotParam != null)
+                {
+                    boundParams.Add(slotParam.Name);
+                    slotArgs.Add((slotParam, EmitHelperSlotValue((ElementSyntax)c, slotParam)));
+                }
+                else
+                {
+                    rest.Add(c);
+                }
+            }
+
+            // 默认子节点容器参数
+            HelperParamInfo? childrenParam = FindHelperChildrenParam(overload, boundParams);
+            string? childrenArgExpr = null;
+            if (rest.Count > 0)
+            {
+                string list = Next("__c");
+                int cap = StaticChildCapacity(rest);
+                Line(cap > 0 ? $"var {list} = new {UI}NodeList({cap});" : $"var {list} = new {UI}NodeList();");
+                EmitNodes(rest, list);
+                if (childrenParam != null)
+                {
+                    boundParams.Add(childrenParam.Name);
+                    childrenArgExpr = FormatHelperChildrenExpr(list, childrenParam.ChildrenKind);
+                }
+            }
+            else if (childrenParam != null && !childrenParam.HasDefaultValue && !childrenParam.IsParams)
+            {
+                boundParams.Add(childrenParam.Name);
+                childrenArgExpr = FormatEmptyHelperChildrenExpr(childrenParam.ChildrenKind);
+            }
+
+            // 为每个实参准备（参数名、表达式、映射位置）
+            var args = new List<(string? ParamName, string Expr, int Offset, int FallbackOffset, AttributeSyntax? Attr, string? AttrMember)>();
+            foreach (var (a, param) in attrBindings)
+            {
+                string? paramName = param != null ? ComponentGlueEmitter.Escape(param.Name) : (a.IsDirective ? null : ComponentGlueEmitter.Escape(a.Name));
+                var (expr, offset) = BuildHelperAttrArg(a, param);
+                args.Add((paramName, expr, offset, a.Span.Start, a, param?.Name ?? a.Name));
+            }
+            foreach (var (param, expr) in slotArgs)
+                args.Add((ComponentGlueEmitter.Escape(param.Name), expr, -1, -1, null, null));
+            if (childrenParam != null && childrenArgExpr != null)
+                args.Add((ComponentGlueEmitter.Escape(childrenParam.Name), childrenArgExpr, -1, -1, null, null));
+
+            string v = Next("__n");
+            string callName = helper.CallExpression + (e.TypeArguments != null ? "<" + e.TypeArguments + ">" : "");
+            int creationStart = _sb.Length;
+            if (args.Count == 0)
+            {
+                Mapped($"var {v} = ", callName + "()", e.NameSpan.Start, ";", record: false);
+            }
+            else if (!_lines)
+            {
+                var callSb = new StringBuilder($"var {v} = {callName}(");
+                for (int i = 0; i < args.Count; i++)
+                {
+                    if (i > 0) callSb.Append(", ");
+                    var arg = args[i];
+                    if (arg.ParamName != null) callSb.Append(arg.ParamName).Append(": ");
+                    callSb.Append(arg.Expr);
+                }
+                callSb.Append(");");
+                Line(callSb.ToString());
+            }
+            else
+            {
+                Mapped($"var {v} = ", callName + "(", e.NameSpan.Start, "", record: false);
+                _indent++;
+                for (int i = 0; i < args.Count; i++)
+                {
+                    var arg = args[i];
+                    string sep = i + 1 < args.Count ? "," : ");";
+                    string prefix = arg.ParamName != null ? arg.ParamName + ": " : "";
+                    int argStart = _sb.Length;
+                    _attributeDepth++;
+                    try
+                    {
+                        if (arg.Offset >= 0)
+                            Mapped(prefix, arg.Expr, arg.Offset, sep, arg.FallbackOffset);
+                        else if (arg.FallbackOffset >= 0)
+                        {
+                            Map(arg.FallbackOffset);
+                            Line(prefix + arg.Expr + sep);
+                            Hidden();
+                        }
+                        else
+                        {
+                            Line(prefix + arg.Expr + sep);
+                        }
+                    }
+                    finally
+                    {
+                        _attributeDepth--;
+                        if (arg.Attr != null && arg.AttrMember != null)
+                            RecordToken(argStart, arg.AttrMember, arg.Attr.NameSpan, SourceMappingKind.AttributeName, arg.Attr.FullName);
+                    }
+                }
+                _indent--;
+            }
+            RecordElementName(creationStart, e, helper.CallExpression);
+
+            if (keyAttr != null && keyAttr.Value != null && keyAttr.Value.Parts.Count > 0)
+            {
+                var code = CodeValue(keyAttr.Value);
+                string trimmed = code.Text.Trim();
+                if (trimmed == "null" || trimmed == "default")
+                    Mapped($"if ({v} != null) {v}.Key = ", code.Text, code.Offset, ";", keyAttr.Span.Start);
+                else
+                    Mapped($"if ({v} != null) {v}.Key = {UI}Node.KeyOf(", code.Text, code.Offset, ");", keyAttr.Span.Start);
+            }
+            if (refAttr != null && refAttr.Value != null && refAttr.Value.Parts.Count > 0)
+            {
+                var code = CodeValue(refAttr.Value);
+                if (overload.ReturnsElement)
+                {
+                    Mapped($"if ({v} != null) {v}.Ref = ", code.Text, code.Offset, ";", refAttr.Span.Start);
+                }
+                else
+                {
+                    _diagnostics.Error(DiagnosticCodes.NotSupportedByRuntime, refAttr.NameSpan,
+                        $"@ref：辅助方法 {helper.CallExpression} 返回非元素节点，且没有名为 ref 的参数");
+                }
+            }
+            if (_scoped && overload.ReturnsElement) Line($"if ({v} != null) {v}.__Scope = __StyleScope;");
+            return isRoot && overload.ReturnsNullable ? $"{v} ?? new {UI}Fragment()" : v;
+        }
+
+        HelperOverloadInfo SelectHelperOverload(ElementSyntax e, IReadOnlyList<HelperOverloadInfo> overloads)
+        {
+            if (overloads.Count == 1) return overloads[0];
+            HelperOverloadInfo best = overloads[0];
+            int bestScore = int.MaxValue;
+            foreach (var ov in overloads)
+            {
+                int score = ScoreHelperOverload(e, ov);
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    best = ov;
+                }
+            }
+            return best;
+        }
+
+        static int ScoreHelperOverload(ElementSyntax e, HelperOverloadInfo ov)
+        {
+            var bound = new HashSet<string>(StringComparer.Ordinal);
+            int unmatchedAttrs = 0;
+            foreach (var a in e.Attributes)
+            {
+                if (a.IsDirective)
+                {
+                    if ((a.Name == "key" || a.Name == "ref") && a.Parameter == null)
+                    {
+                        if (a.Name == "ref" && MatchHelperParam(ov, "ref", bound) is { } rp) bound.Add(rp.Name);
+                        continue;
+                    }
+                    if (a.Parameter == null && a.Name.StartsWith("on", StringComparison.Ordinal) && a.Name.Length > 2)
+                    {
+                        string evt = a.Name.Substring(2);
+                        var known = RuntimeElements.AnyEvent(evt);
+                        var ep = MatchHelperParam(ov, known?.Member ?? ("On" + Pascal(evt)), bound)
+                            ?? MatchHelperParam(ov, a.Name, bound);
+                        if (ep != null) bound.Add(ep.Name);
+                        else unmatchedAttrs++;
+                    }
+                    continue;
+                }
+                var mp = MatchHelperParam(ov, a.Name, bound);
+                if (mp != null) bound.Add(mp.Name);
+                else unmatchedAttrs++;
+            }
+
+            int restChildren = 0;
+            foreach (var c in e.Children)
+            {
+                if (c is ElementSyntax ce && ce.ElementKind == ElementKind.Component
+                    && MatchHelperSlotParam(ov, ce.Name, bound) is { } sp)
+                {
+                    bound.Add(sp.Name);
+                }
+                else
+                {
+                    restChildren++;
+                }
+            }
+
+            int childrenPenalty = 0;
+            var childrenParam = FindHelperChildrenParam(ov, bound);
+            if (restChildren > 0)
+            {
+                if (childrenParam != null) bound.Add(childrenParam.Name);
+                else childrenPenalty = 1000;
+            }
+            else if (childrenParam != null && !childrenParam.HasDefaultValue && !childrenParam.IsParams)
+            {
+                // 空子节点仍可传入空列表，但优先选择不需要该参数的重载
+                bound.Add(childrenParam.Name);
+                childrenPenalty = 5;
+            }
+
+            int missingRequired = 0;
+            int omittedOptional = 0;
+            foreach (var p in ov.Parameters)
+            {
+                if (bound.Contains(p.Name)) continue;
+                if (p.HasDefaultValue || p.IsParams) omittedOptional++;
+                else missingRequired++;
+            }
+
+            int kindTie = childrenParam?.ChildrenKind switch
+            {
+                HelperChildrenKind.NodeList => 0,
+                HelperChildrenKind.NodeEnumerable => 1,
+                HelperChildrenKind.NodeArray => 2,
+                HelperChildrenKind.Node => 3,
+                HelperChildrenKind.Fragment => 4,
+                _ => 0,
+            };
+            return unmatchedAttrs * 10000 + missingRequired * 1000 + childrenPenalty + omittedOptional * 10 + kindTie;
+        }
+
+        static HelperParamInfo? MatchHelperParam(HelperOverloadInfo ov, string attrName, HashSet<string> bound)
+        {
+            // 先精确大小写匹配，再不区分大小写，再按 PascalCase（处理 kebab-case 如 aria-label → ariaLabel / AriaLabel）
+            foreach (var p in ov.Parameters)
+                if (!bound.Contains(p.Name) && string.Equals(p.Name, attrName, StringComparison.Ordinal)) return p;
+            foreach (var p in ov.Parameters)
+                if (!bound.Contains(p.Name) && string.Equals(p.Name, attrName, StringComparison.OrdinalIgnoreCase)) return p;
+            string pascal = PropertyName(attrName);
+            foreach (var p in ov.Parameters)
+                if (!bound.Contains(p.Name) && string.Equals(p.Name, pascal, StringComparison.OrdinalIgnoreCase)) return p;
+            return null;
+        }
+
+        static HelperParamInfo? MatchHelperSlotParam(HelperOverloadInfo ov, string tagName, HashSet<string> bound)
+        {
+            foreach (var p in ov.Parameters)
+            {
+                if (bound.Contains(p.Name)) continue;
+                if (p.ChildrenKind == HelperChildrenKind.None && p.Kind != PropKind.Template) continue;
+                if (string.Equals(p.Name, tagName, StringComparison.OrdinalIgnoreCase)) return p;
+            }
+            return null;
+        }
+
+        static HelperParamInfo? FindHelperChildrenParam(HelperOverloadInfo ov, HashSet<string> bound)
+        {
+            foreach (var p in ov.Parameters)
+                if (!bound.Contains(p.Name) && p.IsParams && p.ChildrenKind != HelperChildrenKind.None) return p;
+            foreach (var p in ov.Parameters)
+            {
+                if (bound.Contains(p.Name) || p.ChildrenKind == HelperChildrenKind.None) continue;
+                if (string.Equals(p.Name, "children", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(p.Name, "childContent", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(p.Name, "content", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(p.Name, "child", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(p.Name, "body", StringComparison.OrdinalIgnoreCase))
+                    return p;
+            }
+            for (int i = ov.Parameters.Count - 1; i >= 0; i--)
+            {
+                var p = ov.Parameters[i];
+                if (!bound.Contains(p.Name) && p.ChildrenKind != HelperChildrenKind.None) return p;
+            }
+            return null;
+        }
+
+        string EmitHelperSlotValue(ElementSyntax slotElement, HelperParamInfo param)
+        {
+            if (param.Kind == PropKind.Template)
+            {
+                string context = "context";
+                if (slotElement.FindAttribute("Context") is { } ctx)
+                {
+                    string? name = ctx.Value?.LiteralText?.Trim();
+                    if (name != null && MarkupValidator.IsValidClassName(name))
+                        context = name;
+                    else
+                        _diagnostics.Error(DiagnosticCodes.InvalidAttributeValue, ctx.Value?.Span ?? ctx.NameSpan,
+                            "模板的 Context 必须是一个 C# 标识符（lambda 参数名），如 Context=\"item\"");
+                }
+                string fn = Next("__fn");
+                string frag = Next("__t");
+                int fragCap = StaticChildCapacity(slotElement.Children);
+                string delegateType = param.TypeName ?? $"global::System.Func<object, {UI}Node>";
+                Line($"{delegateType} {fn} = {context} =>");
+                Line("{");
+                _indent++;
+                Line(fragCap > 0 ? $"var {frag} = new {UI}NodeList({fragCap});" : $"var {frag} = new {UI}NodeList();");
+                EmitNodes(slotElement.Children, frag);
+                Line($"return new {UI}Fragment({frag});");
+                _indent--;
+                Line("};");
+                return fn;
+            }
+
+            string list = Next("__s");
+            int cap = StaticChildCapacity(slotElement.Children);
+            Line(cap > 0 ? $"var {list} = new {UI}NodeList({cap});" : $"var {list} = new {UI}NodeList();");
+            EmitNodes(slotElement.Children, list);
+            return FormatHelperChildrenExpr(list, param.ChildrenKind);
+        }
+
+        static string FormatHelperChildrenExpr(string listVar, HelperChildrenKind kind) => kind switch
+        {
+            HelperChildrenKind.NodeArray => $"{listVar}.ToArray()",
+            HelperChildrenKind.Node => $"{listVar}.Count == 1 ? {listVar}[0] : new {UI}Fragment({listVar})",
+            HelperChildrenKind.Fragment => $"new {UI}Fragment({listVar})",
+            _ => listVar,
+        };
+
+        static string FormatEmptyHelperChildrenExpr(HelperChildrenKind kind) => kind switch
+        {
+            HelperChildrenKind.NodeArray => $"global::System.Array.Empty<{UI}Node>()",
+            HelperChildrenKind.Node or HelperChildrenKind.Fragment => $"new {UI}Fragment()",
+            _ => $"new {UI}NodeList()",
+        };
+
+        (string Expr, int Offset) BuildHelperAttrArg(AttributeSyntax a, HelperParamInfo? param)
+        {
+            if (a.IsDirective && a.Name.StartsWith("on", StringComparison.Ordinal) && a.Name.Length > 2)
+            {
+                if (a.Value == null || a.Value.Parts.Count == 0) return ("default", -1);
+                var code = CodeValue(a.Value);
+                string evt = a.Name.Substring(2);
+                var known = RuntimeElements.AnyEvent(evt);
+                string? args = param != null ? RuntimeElements.EventArgsOfHandlerType(param.TypeName) : known?.ArgsType;
+                if (args != null)
+                    return ($"{UI}EventHandlers.Wrap<{UI}{args}>({HandlerCacheArgs(args)}{code.Text})", -1);
+                return (code.Text, code.Offset);
+            }
+            if (a.Value == null) return ("true", -1);
+            bool isString = param != null ? param.Kind == PropKind.String : IsMixedText(a.Value);
+            if (isString)
+            {
+                if (a.Value.LiteralValue is { } lit) return (Literal(lit), -1);
+                if (SingleExpression(a.Value) is { } expr)
+                {
+                    var (c, off) = ExpressionToken(expr);
+                    return (c, off);
+                }
+                return (StringValue(a.Value), -1);
+            }
+            var val = CodeValue(a.Value);
+            return (val.Text, val.Offset);
         }
 
         static bool IsSplat(AttributeSyntax a) => a.IsDirective && a.Name == "attributes" && a.Parameter == null;

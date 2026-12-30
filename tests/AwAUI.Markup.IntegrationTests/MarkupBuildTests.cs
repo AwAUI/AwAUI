@@ -241,4 +241,16 @@ public class MarkupBuildTests
         Assert.Equal("OK", Find(root, "internal-code").TextContent);
         Assert.Equal("Private API", Find(root, "internal-label").TextContent);
     }
+
+    [Fact]
+    public void Node_helper_container_tag_receives_markup_children_in_real_build()
+    {
+        var root = new UIRoot();
+        root.Mount(new HelperContainer { Heading = "Columns" });
+        root.RunFrame();
+        var col = Find(root, "helper-column");
+        Assert.Equal("display: flex; flex-direction: column; gap: 10px", col.GetAttribute("style"));
+        Assert.Equal("Columns", Find(root, "helper-heading").TextContent);
+        Assert.Equal("Wrapped via C# Node helper", Find(root, "helper-detail").TextContent);
+    }
 }

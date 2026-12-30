@@ -146,6 +146,15 @@ public sealed class NodeList : IReadOnlyList<Node>, IEquatable<NodeList>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ReadOnlySpan<Node> AsSpan() => _items.AsSpan(0, _count);
 
+    /// <summary>返回子节点数组的副本（供接受 <c>params Node[]</c> 等数组参数的辅助方法使用）。</summary>
+    public Node[] ToArray()
+    {
+        if (_count == 0) return s_empty;
+        var arr = new Node[_count];
+        Array.Copy(_items, arr, _count);
+        return arr;
+    }
+
     public Node this[int index]
     {
         get

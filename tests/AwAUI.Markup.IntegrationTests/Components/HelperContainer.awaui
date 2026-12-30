@@ -1,0 +1,16 @@
+<Column Gap="10">
+    <text class="helper-heading">@Heading</text>
+    <text class="helper-detail">Wrapped via C# Node helper</text>
+</Column>
+
+@code {
+    public string Heading { get; set; } = "Helper Container";
+
+    static Node Column(int gap = 4, params Node[] children) =>
+        new Div
+        {
+            Class = "helper-column",
+            Style = "display: flex; flex-direction: column; gap: " + gap + "px",
+            Children = new NodeList(children),
+        };
+}

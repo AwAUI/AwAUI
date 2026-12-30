@@ -190,6 +190,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         string baseType = CSharpEmitter.DefaultBase;
         bool hasInherits = false;
         var usings = new List<string>();
+        var staticUsings = new List<string>();
         var usingLines = new List<string>();
         var interfaces = new List<string>();
         var typeParams = new List<string>();
@@ -206,9 +207,15 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
                     {
                         case DirectiveKind.Namespace: ns = d.Value; break;
                         case DirectiveKind.Using:
+                        {
                             usingLines.Add(d.Value);
-                            if (d.Value.IndexOf('=') < 0 && !d.Value.StartsWith("static ", StringComparison.Ordinal)) usings.Add(d.Value.Trim());
+                            string trimmed = d.Value.Trim();
+                            if (trimmed.StartsWith("static ", StringComparison.Ordinal))
+                                staticUsings.Add(trimmed.Substring(7).Trim());
+                            else if (trimmed.IndexOf('=') < 0)
+                                usings.Add(trimmed);
                             break;
+                        }
                         case DirectiveKind.Inherits: baseType = d.Value; hasInherits = true; break;
                         case DirectiveKind.Implements: interfaces.Add(d.Value); break;
                         case DirectiveKind.Inject:
@@ -239,7 +246,11 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         foreach (var u in input.GlobalUsings)
         {
             usingLines.Add(u);
-            usings.Add(u);
+            string trimmed = u.Trim();
+            if (trimmed.StartsWith("static ", StringComparison.Ordinal))
+                staticUsings.Add(trimmed.Substring(7).Trim());
+            else
+                usings.Add(trimmed);
         }
         int explicitUsingCount = usings.Count;
         usings.AddRange(CSharpEmitter.DefaultUsings);
@@ -276,7 +287,8 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
             new EquatableArray<string>(CSharpEmitter.CollectComponentTags(analysis.NormalizedRoot)),
             new EquatableArray<string>(CSharpEmitter.CollectBindTargets(analysis.NormalizedRoot)),
             new EquatableArray<string>(CSharpEmitter.CollectComponentRefTargets(analysis.NormalizedRoot)),
-            hasInherits);
+            hasInherits,
+            new EquatableArray<string>(staticUsings));
     }
 
     // ------------------------------------------------------------ 生成阶段
