@@ -38,6 +38,10 @@
             language="AwAUI"
             implementationClass="com.awaui.rider.lang.AwAuiCommenter" />
 
+        <formattingService
+            implementation="com.awaui.rider.lang.AwAuiFormattingService"
+            order="first" />
+
         <projectViewNestingRulesProvider
             implementation="com.awaui.rider.lang.AwAuiFileNestingRulesProvider" />
 
@@ -55,6 +59,10 @@
 
         <notificationGroup
             id="AwAUI.HotReload"
+            displayType="BALLOON" />
+
+        <notificationGroup
+            id="AwAUI.Formatting"
             displayType="BALLOON" />
     </extensions>
 

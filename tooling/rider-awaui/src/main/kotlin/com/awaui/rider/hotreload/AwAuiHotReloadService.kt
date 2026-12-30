@@ -28,7 +28,9 @@ import java.awt.datatransfer.StringSelection
 import java.io.*
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -122,6 +124,19 @@ class AwAuiHotReloadService(private val project: Project) : Disposable {
                 }
             }
         } catch (_: Exception) {
+        }
+    }
+
+    /** Submits a JSON-RPC request to the shared `awaui-lsp` daemon on its serialized executor. */
+    fun submitRpc(method: String, params: Map<String, Any?>): Future<JsonObject?>? {
+        if (disposed || executor.isShutdown) return null
+        return try {
+            executor.submit(Callable<JsonObject?> {
+                ensureProcessStartedSync()
+                sendRequestSync(method, params)
+            })
+        } catch (_: Exception) {
+            null
         }
     }
 

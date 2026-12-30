@@ -643,17 +643,75 @@ public sealed class AwAuiLanguageService
         if (!TryGetDocument(uri, out ProjectedDocument? doc) || doc is null)
             return Array.Empty<LspTextEdit>();
 
-        string newLine = doc.Text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        var formatOptions = new MarkupFormatOptions(tabSize > 0 ? tabSize : 4, !insertSpaces, newLine);
-        if (!MarkupFormatter.TryFormat(doc.Compilation.Analysis.Tree, formatOptions, out string formatted)
-            || string.Equals(formatted, doc.Text, StringComparison.Ordinal))
-        {
+        AwAuiFormatTextResult result = FormatTextInternal(doc.Text, tabSize, insertSpaces, doc.FilePath, doc.Compilation.Analysis.Tree);
+        if (!result.Ok || !result.Changed)
             return Array.Empty<LspTextEdit>();
-        }
 
         SourceText source = doc.Mapper.AwauiSource;
         LspRange fullRange = SourceMapper.SpanToRange(source, new TextSpan(0, source.Length));
-        return new[] { new LspTextEdit(fullRange, formatted) };
+        return new[] { new LspTextEdit(fullRange, result.Formatted) };
+    }
+
+    /// <summary>
+    /// Formats raw <c>.awaui</c> source text using the shared <see cref="MarkupFormatter"/>.
+    /// Reuses the cached syntax tree when the text matches an open document; otherwise parses
+    /// syntax-only (zero Roslyn overhead) so IDEs such as Rider can format unsaved buffers directly.
+    /// </summary>
+    public AwAuiFormatTextResult FormatText(string? uri, string? text, int tabSize = 4, bool insertSpaces = true)
+    {
+        ProjectedDocument? openDoc = null;
+        if (!string.IsNullOrWhiteSpace(uri))
+            TryGetDocument(uri!, out openDoc);
+
+        string? filePath = openDoc?.FilePath ?? (string.IsNullOrWhiteSpace(uri) ? null : TryGetLocalPath(uri!));
+        string? effectiveText = text ?? openDoc?.Text;
+        if (effectiveText is null && !string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath))
+        {
+            if (TryReadFileTextShared(filePath!, out string diskText))
+                effectiveText = diskText;
+        }
+
+        if (effectiveText is null)
+            return new AwAuiFormatTextResult(false, false, string.Empty, "Document content is not available.");
+
+        MarkupSyntaxTree? existingTree = openDoc is not null && string.Equals(openDoc.Text, effectiveText, StringComparison.Ordinal)
+            ? openDoc.Compilation.Analysis.Tree
+            : null;
+
+        return FormatTextInternal(effectiveText, tabSize, insertSpaces, filePath, existingTree);
+    }
+
+    static AwAuiFormatTextResult FormatTextInternal(
+        string text,
+        int tabSize,
+        bool insertSpaces,
+        string? filePath,
+        MarkupSyntaxTree? existingTree)
+    {
+        MarkupSyntaxTree tree = existingTree ?? MarkupCompiler.Analyze(text, filePath).Tree;
+        string newLine = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var formatOptions = new MarkupFormatOptions(tabSize > 0 ? tabSize : 4, !insertSpaces, newLine);
+        if (!MarkupFormatter.TryFormat(tree, formatOptions, out string formatted))
+        {
+            string? firstError = null;
+            foreach (MarkupDiagnostic d in tree.Diagnostics)
+            {
+                if (d.IsError)
+                {
+                    LinePosition lp = tree.Source.GetLinePosition(Math.Clamp(d.Span.Start, 0, tree.Source.Length));
+                    firstError = $"{d.Code} (line {lp.Line}, col {lp.Column}): {d.Message}";
+                    break;
+                }
+            }
+            return new AwAuiFormatTextResult(
+                Ok: false,
+                Changed: false,
+                Formatted: text,
+                Error: firstError ?? "Cannot format .awaui file because it contains syntax errors.");
+        }
+
+        bool changed = !string.Equals(formatted, text, StringComparison.Ordinal);
+        return new AwAuiFormatTextResult(Ok: true, Changed: changed, Formatted: formatted);
     }
 
     public IReadOnlyList<LspColorInformation> GetDocumentColors(string uri)

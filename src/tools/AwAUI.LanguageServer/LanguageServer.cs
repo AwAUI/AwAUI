@@ -199,6 +199,10 @@ public sealed class LanguageServer
                     if (hasId) await HandleFormattingAsync(id, @params, cancellationToken).ConfigureAwait(false);
                     break;
 
+                case "awaui/formatDocument":
+                    if (hasId) await HandleAwAuiFormatDocumentAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
                 case "textDocument/codeAction":
                     if (hasId) await HandleCodeActionAsync(id, @params, cancellationToken).ConfigureAwait(false);
                     break;
@@ -655,6 +659,53 @@ public sealed class LanguageServer
             w.WriteStartArray("result");
             foreach (LspTextEdit e in edits) WriteTextEdit(w, e);
             w.WriteEndArray();
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleAwAuiFormatDocumentAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        string? uri = null;
+        string? text = null;
+        int tabSize = 4;
+        bool insertSpaces = true;
+
+        if (@params.ValueKind == JsonValueKind.Object)
+        {
+            if (@params.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String)
+                uri = u.GetString();
+            else if (TryGetTextDocumentUri(@params, out string? tdUri))
+                uri = tdUri;
+
+            if (@params.TryGetProperty("text", out var tEl) && tEl.ValueKind == JsonValueKind.String)
+                text = tEl.GetString();
+
+            if (@params.TryGetProperty("tabSize", out var tsTop) && tsTop.TryGetInt32(out int tt) && tt > 0)
+                tabSize = tt;
+            if (@params.TryGetProperty("insertSpaces", out var insTop) && insTop.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                insertSpaces = insTop.GetBoolean();
+
+            if (@params.TryGetProperty("options", out var opts) && opts.ValueKind == JsonValueKind.Object)
+            {
+                if (opts.TryGetProperty("tabSize", out var ts) && ts.TryGetInt32(out int t) && t > 0) tabSize = t;
+                if (opts.TryGetProperty("insertSpaces", out var ins) && ins.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    insertSpaces = ins.GetBoolean();
+            }
+        }
+
+        AwAuiFormatTextResult result = _service.FormatText(uri, text, tabSize, insertSpaces);
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            w.WriteStartObject("result");
+            w.WriteBoolean("ok", result.Ok);
+            w.WriteBoolean("changed", result.Changed);
+            w.WriteString("formatted", result.Formatted);
+            if (!string.IsNullOrEmpty(result.Error))
+                w.WriteString("error", result.Error);
+            w.WriteEndObject();
             w.WriteEndObject();
         }, cancellationToken);
     }

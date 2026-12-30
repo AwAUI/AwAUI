@@ -1266,6 +1266,102 @@ public class LanguageServerAdvancedTests
         Assert.Contains(decoded, t => t.Type == 14 && t.Text == "12px");
     }
 
+    [Fact]
+    public async Task AwAuiFormatDocumentRpc_FormatsUnsavedBuffersRespectsIndentAndRejectsSyntaxErrors()
+    {
+        var clientToServer = new Pipe();
+        var serverToClient = new Pipe();
+
+        using var serverTransport = new JsonRpcTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream());
+        using var clientTransport = new JsonRpcTransport(serverToClient.Reader.AsStream(), clientToServer.Writer.AsStream());
+
+        var server = new LanguageServer(serverTransport);
+        Task<int> serverTask = server.RunAsync();
+
+        static async Task SendAsync(JsonRpcTransport transport, string json)
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            await transport.WriteMessageAsync(w => doc.RootElement.WriteTo(w));
+        }
+
+        await SendAsync(clientTransport, """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+        using (JsonDocument? initResp = await clientTransport.ReadMessageAsync())
+        {
+            Assert.NotNull(initResp);
+            Assert.True(initResp!.RootElement.GetProperty("result").GetProperty("capabilities").GetProperty("documentFormattingProvider").GetBoolean());
+        }
+
+        // 1. Format unsaved document directly without didOpen (Rider AsyncDocumentFormattingService path)
+        await SendAsync(clientTransport, """{"jsonrpc":"2.0","id":2,"method":"awaui/formatDocument","params":{"uri":"file:///RiderFormat.awaui","text":"<div class=\"card\"><text>Hi</text></div>","tabSize":2,"insertSpaces":true}}""");
+        using (JsonDocument? fmtResp = await clientTransport.ReadMessageAsync())
+        {
+            Assert.NotNull(fmtResp);
+            JsonElement res = fmtResp!.RootElement.GetProperty("result");
+            Assert.True(res.GetProperty("ok").GetBoolean());
+            Assert.True(res.GetProperty("changed").GetBoolean());
+            Assert.Equal("<div class=\"card\">\n  <text>Hi</text>\n</div>\n", res.GetProperty("formatted").GetString());
+        }
+
+        // 2. Tabs + CRLF preservation + already-formatted idempotency
+        await SendAsync(clientTransport, """{"jsonrpc":"2.0","id":3,"method":"awaui/formatDocument","params":{"uri":"file:///RiderTabs.awaui","text":"<div>\r\n\t<text>Hi</text>\r\n</div>\r\n","tabSize":4,"insertSpaces":false}}""");
+        using (JsonDocument? tabResp = await clientTransport.ReadMessageAsync())
+        {
+            Assert.NotNull(tabResp);
+            JsonElement res = tabResp!.RootElement.GetProperty("result");
+            Assert.True(res.GetProperty("ok").GetBoolean());
+            Assert.False(res.GetProperty("changed").GetBoolean());
+        }
+
+        // 3. Syntax error returns ok=false without corrupting source text
+        const string broken = "<div><text>Unclosed";
+        await SendAsync(clientTransport, JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 4,
+            method = "awaui/formatDocument",
+            @params = new { uri = "file:///Broken.awaui", text = broken, tabSize = 4, insertSpaces = true },
+        }));
+        using (JsonDocument? errResp = await clientTransport.ReadMessageAsync())
+        {
+            Assert.NotNull(errResp);
+            JsonElement res = errResp!.RootElement.GetProperty("result");
+            Assert.False(res.GetProperty("ok").GetBoolean());
+            Assert.False(res.GetProperty("changed").GetBoolean());
+            Assert.Equal(broken, res.GetProperty("formatted").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(res.GetProperty("error").GetString()));
+        }
+
+        await SendAsync(clientTransport, """{"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}""");
+        using (JsonDocument? _ = await clientTransport.ReadMessageAsync()) { }
+        await SendAsync(clientTransport, """{"jsonrpc":"2.0","method":"exit","params":null}""");
+        await clientToServer.Writer.CompleteAsync();
+
+        Assert.Equal(0, await serverTask);
+    }
+
+    [Fact]
+    public void RiderPluginManifest_RegistersNativeAwAuiFormattingService()
+    {
+        string? repoRoot = FindRepoRoot();
+        if (repoRoot is null) return;
+
+        string pluginXmlPath = Path.Combine(repoRoot, "tooling", "rider-awaui", "src", "main", "resources", "META-INF", "plugin.xml");
+        string formattingKtPath = Path.Combine(repoRoot, "tooling", "rider-awaui", "src", "main", "kotlin", "com", "awaui", "rider", "lang", "AwAuiFormattingService.kt");
+
+        Assert.True(File.Exists(pluginXmlPath));
+        Assert.True(File.Exists(formattingKtPath));
+
+        string pluginXml = File.ReadAllText(pluginXmlPath);
+        Assert.Contains("com.awaui.rider.lang.AwAuiFormattingService", pluginXml, StringComparison.Ordinal);
+        Assert.Contains("<formattingService", pluginXml, StringComparison.Ordinal);
+        Assert.Contains("id=\"AwAUI.Formatting\"", pluginXml, StringComparison.Ordinal);
+
+        string kt = File.ReadAllText(formattingKtPath);
+        Assert.Contains("AsyncDocumentFormattingService", kt, StringComparison.Ordinal);
+        Assert.Contains("awaui/formatDocument", kt, StringComparison.Ordinal);
+        Assert.Contains("getIndentOptionsByFile", kt, StringComparison.Ordinal);
+    }
+
     static string? FindRepoRoot()
     {
         string? dir = AppContext.BaseDirectory;
