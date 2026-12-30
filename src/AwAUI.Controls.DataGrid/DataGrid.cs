@@ -180,6 +180,7 @@ public sealed partial class DataGrid : Control
         else if (IsSelectionControlled) SelectedIndex = -1;
         SelectedIndexChanged = o.SelectedIndexChanged;
         SelectionChanged = o.SelectionChanged;
+        _fullRebuildPending = true;
     }
 
     /// <summary>Height of every data row in logical pixels. Rows are clipped to this height.</summary>
@@ -419,13 +420,14 @@ public sealed partial class DataGrid : Control
 
         ComputeVisibleColumns(viewportWidth, ref _builtColumnStart, ref _builtColumnEnd);
 
-        // 行与单元格组件除 Props 之外还读取网格级状态（列宽、可见列、编辑状态、列的显示模板读取的数据项……）。
+        // 行与单元格组件除 Props 之外还读取网格级状态（列宽、可见列、列的显示模板读取的数据项……）。
         // 只有确定这些都没变时才沿用上一次的 Revision，让 Props 未变的行跳过重建：
-        // 本次重建只由纵向可见范围变化引起（滚动），且行读取的网格级状态逐项相同。其余任何原因（属性、选择、编辑、
-        // 数据源与列变化、Refresh、响应式状态、父组件）都递增 Revision，所有可见行照旧重建。
+        // 本次重建只由纵向可见范围变化（滚动）或行级交互状态变化（选择/当前单元格/编辑草稿）引起，
+        // 且行读取的网格级状态逐项相同。其余任何原因（属性、数据源与列变化、Refresh、响应式状态、父组件）
+        // 都递增 Revision，所有可见行照旧重建。
         bool rowInputsChanged = RowInputsChanged(rowHeight, totalWidth, rowHeaderWidth);
-        if (_fullRebuildPending || !_viewportRebuildPending || rowInputsChanged) _revision++;
-        _fullRebuildPending = _viewportRebuildPending = false;
+        if (_fullRebuildPending || (!_viewportRebuildPending && !_rowStateRebuildPending) || rowInputsChanged) _revision++;
+        _fullRebuildPending = _viewportRebuildPending = _rowStateRebuildPending = false;
 
         double contentHeight = headerHeight + RowCount * rowHeight;
         IReadOnlyList<VirtualItem> rows;
@@ -517,14 +519,21 @@ public sealed partial class DataGrid : Control
 
     // ---------------- 重建原因 ----------------
 
-    bool _fullRebuildPending = true, _viewportRebuildPending;
+    bool _fullRebuildPending = true, _viewportRebuildPending, _rowStateRebuildPending;
     readonly List<double> _rowInputs = new(), _builtRowInputs = new();
     readonly List<object?> _rowInputRefs = new(), _builtRowInputRefs = new();
 
-    /// <summary>请求完整重建（所有可见行随之重建）。网格内部的全部失效都经过这里。</summary>
+    /// <summary>请求完整重建（所有可见行随之重建）。网格级失效都经过这里。</summary>
     new void Invalidate()
     {
         _fullRebuildPending = true;
+        base.Invalidate();
+    }
+
+    /// <summary>只因行级交互状态（选择、当前行列、编辑状态）变化而重建：仅状态变化的行更新，其余行跳过。</summary>
+    void InvalidateRowState()
+    {
+        _rowStateRebuildPending = true;
         base.Invalidate();
     }
 
@@ -547,12 +556,6 @@ public sealed partial class DataGrid : Control
         _rowInputs.Add(ShowsRowHeaders ? 1 : 0);
         _rowInputs.Add(_builtColumnStart);
         _rowInputs.Add(_builtColumnEnd);
-        _rowInputs.Add(_currentRow);
-        _rowInputs.Add(_currentColumn);
-        _rowInputs.Add(_isEditing ? 1 : 0);
-        _rowInputs.Add(_editRow);
-        _rowInputs.Add(_editColumn);
-        _rowInputs.Add(_editInvalid ? 1 : 0);
         _rowInputs.Add(IsReadOnly ? 1 : 0);
         _rowInputs.Add(IsEnabled ? 1 : 0);
         foreach (var w in _columnWidths) _rowInputs.Add(w);
@@ -665,22 +668,32 @@ public sealed partial class DataGrid : Control
     }
 
     /// <summary>Builds the realized row component created inside the grid build.</summary>
-    internal DataGridRow BuildRowComponent(int index, double top) => new DataGridRow
+    internal DataGridRow BuildRowComponent(int index, double top)
     {
-        Grid = this,
-        RowIndex = index,
-        Item = index >= 0 && index < _displayItems.Count ? _displayItems[index] : null,
-        Top = top,
-        IsSelected = _selection.IsSelected(index),
-        Revision = _revision,
-        Key = _recycleRows && IsVirtualized ? Node.BoxKey(_rowSlotPool.GetSlot(index)) : Node.BoxKey(index),
-    };
+        bool isCurrentRow = index == _currentRow;
+        bool isEditRow = _isEditing && index == _editRow;
+        return new DataGridRow
+        {
+            Grid = this,
+            RowIndex = index,
+            Item = index >= 0 && index < _displayItems.Count ? _displayItems[index] : null,
+            Top = top,
+            IsSelected = _selection.IsSelected(index),
+            IsCurrentRow = isCurrentRow,
+            CurrentColumn = isCurrentRow ? _currentColumn : -1,
+            EditColumn = isEditRow ? _editColumn : -1,
+            IsEditInvalid = isEditRow && _editInvalid,
+            EditRevision = isEditRow ? _editRevision : 0,
+            Revision = _revision,
+            Key = _recycleRows && IsVirtualized ? Node.BoxKey(_rowSlotPool.GetSlot(index)) : Node.BoxKey(index),
+        };
+    }
 
     /// <summary>Builds the row element; called from <see cref="DataGridRow.Build"/>.</summary>
     internal Node BuildRowNode(DataGridRow row)
     {
         double rowHeight = RowHeight > 0 && !double.IsInfinity(RowHeight) ? RowHeight : DefaultRowHeight;
-        bool selected = row.RowIndex >= 0 && _selection.IsSelected(row.RowIndex);
+        bool selected = row.IsSelected;
         var div = new Div
         {
             Key = _recycleRows && IsVirtualized ? null : Node.BoxKey(row.RowIndex),
@@ -699,56 +712,58 @@ public sealed partial class DataGrid : Control
 
         for (int column = Math.Max(0, _builtColumnStart); column <= _builtColumnEnd && column < _columns.Count; column++)
         {
-            div.Children.Add(new DataGridCell
+            bool isCurrent = row.IsCurrentRow && column == row.CurrentColumn;
+            bool isEditing = column == row.EditColumn;
+            bool isInvalid = isEditing && row.IsEditInvalid;
+            int rowIndex = row.RowIndex;
+            int colIndex = column;
+
+            var cellDiv = new Div
             {
-                Grid = this,
-                RowIndex = row.RowIndex,
-                ColumnIndex = column,
-                Column = _columns[column],
-                Item = row.Item,
-                Left = _columnOffsets[column],
-                Width = _columnWidths[column],
-                IsSelected = selected,
-                IsCurrent = row.RowIndex == _currentRow && column == _currentColumn,
-                IsEditing = _isEditing && row.RowIndex == _editRow && column == _editColumn,
-                IsInvalid = _editInvalid && row.RowIndex == _editRow && column == _editColumn,
-                Revision = _revision,
                 Key = Node.BoxKey(column),
-            });
+                Class = "aw-datagrid-cell",
+                Style = "position:absolute;top:0;left:" + Pixels(_columnOffsets[column]) + ";width:" + Pixels(_columnWidths[column])
+                    + ";height:100%;box-sizing:border-box;overflow:clip;",
+                Children =
+                {
+                    new DataGridCell
+                    {
+                        Grid = this,
+                        RowIndex = rowIndex,
+                        ColumnIndex = colIndex,
+                        Column = _columns[column],
+                        Item = row.Item,
+                        IsEditing = isEditing,
+                        EditRevision = isEditing ? row.EditRevision : 0,
+                        Revision = row.Revision,
+                    },
+                },
+                OnClick = e => HandleCellClick(rowIndex, colIndex, e),
+            };
+            cellDiv.Role = Role.Cell;
+            cellDiv.Attributes["part"] = "cell";
+            cellDiv.Attributes["role"] = "gridcell";
+            cellDiv.Attributes["aria-colindex"] = (column + 1).ToString(CultureInfo.InvariantCulture);
+            cellDiv.Attributes["aria-selected"] = selected ? "true" : "false";
+            cellDiv.Attributes["data-selected"] = selected ? "true" : "false";
+            cellDiv.Attributes["data-current"] = isCurrent ? "true" : null;
+            cellDiv.Attributes["data-editing"] = isEditing ? "true" : null;
+            cellDiv.Attributes["data-invalid"] = isInvalid ? "true" : null;
+            cellDiv.Attributes["aria-invalid"] = isInvalid ? "true" : null;
+            div.Children.Add(cellDiv);
         }
         return div;
     }
 
-    /// <summary>Builds a cell element; called from <see cref="DataGridCell.Build"/>.</summary>
-    internal Node BuildCellNode(DataGridCell cell)
+    /// <summary>Builds a cell's inner content; called from <see cref="DataGridCell.Build"/>.</summary>
+    internal Node BuildCellContent(DataGridCell cell)
     {
         var column = cell.Column;
-        Node content = column is null
+        return column is null
             ? new UIText("")
             : cell.IsEditing
                 ? column.BuildEditor(cell) ?? column.BuildDisplay(cell)
                 : column.BuildDisplay(cell);
-
-        var div = new Div
-        {
-            Key = Node.BoxKey(cell.ColumnIndex),
-            Class = "aw-datagrid-cell",
-            Style = "position:absolute;top:0;left:" + Pixels(cell.Left) + ";width:" + Pixels(cell.Width)
-                + ";height:100%;box-sizing:border-box;overflow:clip;",
-            Children = { content },
-            OnClick = e => HandleCellClick(cell.RowIndex, cell.ColumnIndex, e),
-        };
-        div.Role = Role.Cell;
-        div.Attributes["part"] = "cell";
-        div.Attributes["role"] = "gridcell";
-        div.Attributes["aria-colindex"] = (cell.ColumnIndex + 1).ToString(CultureInfo.InvariantCulture);
-        div.Attributes["aria-selected"] = cell.IsSelected ? "true" : "false";
-        div.Attributes["data-selected"] = cell.IsSelected ? "true" : "false";
-        div.Attributes["data-current"] = cell.IsCurrent ? "true" : null;
-        div.Attributes["data-editing"] = cell.IsEditing ? "true" : null;
-        div.Attributes["data-invalid"] = cell.IsInvalid ? "true" : null;
-        div.Attributes["aria-invalid"] = cell.IsInvalid ? "true" : null;
-        return div;
     }
 
     Div BuildHeader(double headerHeight, double totalWidth, double rowHeaderWidth)

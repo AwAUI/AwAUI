@@ -203,35 +203,34 @@ public sealed partial class DataGrid
         else column = Math.Max(0, Math.Min(_columns.Count - 1, column));
 
         bool rowChanged = row != _currentRow;
+        bool columnChanged = column != _currentColumn;
         int previousRow = _currentRow;
         _currentRow = row;
         _currentColumn = column;
-        if (rowChanged) ApplyRowNavigation(row, previousRow, extend, keepSelection);
+        bool selectionChanged = rowChanged && ApplyRowNavigation(row, previousRow, extend, keepSelection);
         EnsureCellVisible(row, column);
-        Invalidate();
+        if (rowChanged || columnChanged || selectionChanged) InvalidateRowState();
     }
 
-    void ApplyRowNavigation(int row, int previousRow, bool extend, bool keepSelection)
+    bool ApplyRowNavigation(int row, int previousRow, bool extend, bool keepSelection)
     {
         if (SelectionMode == SelectionMode.Single)
         {
-            if (!keepSelection) ChangeSelection(() => SelectSingle(row));
-            return;
+            return !keepSelection && ChangeSelection(() => SelectSingle(row));
         }
         if (extend)
         {
             int anchor = _selection.AnchorIndex >= 0 ? _selection.AnchorIndex : Math.Max(0, previousRow);
-            ChangeSelection(() =>
+            return ChangeSelection(() =>
             {
                 _selection.SingleSelect = false;
                 _selection.Clear();
                 _selection.SelectRange(anchor, row);
                 _selection.AnchorIndex = anchor;
             });
-            return;
         }
-        if (keepSelection || SelectionMode == SelectionMode.Multiple) return;
-        ChangeSelection(() =>
+        if (keepSelection || SelectionMode == SelectionMode.Multiple) return false;
+        return ChangeSelection(() =>
         {
             _selection.SingleSelect = false;
             _selection.SelectedIndex = row;
@@ -273,15 +272,16 @@ public sealed partial class DataGrid
         if (rowIndex < 0 || rowIndex >= RowCount || columnIndex < 0 || columnIndex >= _columns.Count) return;
 
         FocusGrid(e.CurrentTarget);
+        bool currentChanged = _currentRow != rowIndex || _currentColumn != columnIndex;
         _currentRow = rowIndex;
         _currentColumn = columnIndex;
-        ChangeSelection(() => SelectionGestures.PointerPressed(_selection, rowIndex, e.Modifiers, PrimitiveSelectionMode));
+        bool selectionChanged = ChangeSelection(() => SelectionGestures.PointerPressed(_selection, rowIndex, e.Modifiers, PrimitiveSelectionMode));
 
         var column = _columns[columnIndex];
         if (column is DataGridCheckBoxColumn && CanEditCell(rowIndex, columnIndex))
             ToggleCheckBoxCell(rowIndex, columnIndex);
-        else
-            Invalidate();
+        else if (currentChanged || selectionChanged)
+            InvalidateRowState();
     }
 
     static void FocusGrid(Element? target)

@@ -204,4 +204,101 @@ public class DataGridVirtualizationTests
             Assert.Contains("row-" + idx, row.TextContent);
         }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Clicking_selected_row_rebuilds_nothing_and_selecting_another_row_does_not_reread_cells(bool recycleRows)
+    {
+        // Issue #332: clicking the already-selected current row builds nothing;
+        // selecting another row or moving current cell updates only the affected rows without re-reading cell values.
+        int reads = 0;
+        var items = Enumerable.Range(0, 50).Select(i => new Row { Name = "row-" + i }).ToList();
+        var grid = new DataGrid
+        {
+            Style = "height:220px;width:500px;",
+            ItemsSource = items,
+            RowHeight = 20,
+            HeaderHeight = 20,
+            Overscan = 0,
+            IsReadOnly = true,
+            RecycleRows = recycleRows,
+            Columns = Enumerable.Range(0, 5)
+                .Select(c => (DataGridColumn)DataGridTextColumn.Create<Row, string>($"C{c}", r => { reads++; return $"{r.Name}-{c}"; }))
+                .ToList(),
+        };
+        var h = new UIHarness(() => grid);
+        int visible = GridTest.Rows(h).Count;
+        Assert.Equal(10, visible);
+
+        // Initial click selects row 0 col 0.
+        h.Click(GridTest.RowCells(h, 0)[0]);
+        Assert.Equal(0, grid.SelectedIndex);
+        Assert.Equal(0, grid.CurrentRowIndex);
+        Assert.Equal(0, grid.CurrentColumnIndex);
+
+        // Clicking the already-selected current cell reads nothing.
+        reads = 0;
+        h.Click(GridTest.RowCells(h, 0)[0]);
+        Assert.Equal(0, reads);
+        Assert.Equal(0, grid.SelectedIndex);
+
+        // Clicking another row updates selection/current attributes without re-reading cells.
+        h.Click(GridTest.RowCells(h, 3)[0]);
+        Assert.Equal(0, reads);
+        Assert.Equal(3, grid.SelectedIndex);
+        Assert.Equal("false", GridTest.Rows(h)[0].GetAttribute("data-selected"));
+        Assert.Equal("true", GridTest.Rows(h)[3].GetAttribute("data-selected"));
+        Assert.Null(GridTest.RowCells(h, 0)[0].GetAttribute("data-current"));
+        Assert.Equal("true", GridTest.RowCells(h, 3)[0].GetAttribute("data-current"));
+
+        // Clicking another column in the same row moves data-current without re-reading cells.
+        h.Click(GridTest.RowCells(h, 3)[2]);
+        Assert.Equal(0, reads);
+        Assert.Equal(2, grid.CurrentColumnIndex);
+        Assert.Null(GridTest.RowCells(h, 3)[0].GetAttribute("data-current"));
+        Assert.Equal("true", GridTest.RowCells(h, 3)[2].GetAttribute("data-current"));
+
+        // Keyboard navigation within the viewport also updates without re-reading cells.
+        h.Key(AwAUI.Platform.PhysicalKey.ArrowDown, "ArrowDown");
+        Assert.Equal(0, reads);
+        Assert.Equal(4, grid.CurrentRowIndex);
+        Assert.Equal("true", GridTest.Rows(h)[4].GetAttribute("data-selected"));
+
+        // Refresh still performs a full rebuild of all visible cells.
+        grid.Refresh();
+        h.Frame();
+        Assert.Equal(visible * 5, reads);
+    }
+
+    [Fact]
+    public void Reactive_state_inside_template_cell_survives_row_selection_changes()
+    {
+        var suffix = new State<string>("v1");
+        var items = new[] { new Row { Name = "A" }, new Row { Name = "B" } };
+        var grid = new DataGrid
+        {
+            Style = "height:120px;width:300px;",
+            ItemsSource = items,
+            RowHeight = 24,
+            HeaderHeight = 24,
+            Columns =
+            [
+                new DataGridTemplateColumn
+                {
+                    Header = "Name",
+                    CellTemplate = item => new AwAUI.UI.Text(((Row)item!).Name + ":" + suffix.Value),
+                },
+            ],
+        };
+        var h = new UIHarness(() => grid);
+        Assert.Equal(new[] { "A:v1", "B:v1" }, GridTest.ColumnTexts(h, 0));
+
+        h.Click(GridTest.RowCells(h, 0)[0]);
+        h.Click(GridTest.RowCells(h, 1)[0]);
+
+        suffix.Value = "v2";
+        h.Frame();
+        Assert.Equal(new[] { "A:v2", "B:v2" }, GridTest.ColumnTexts(h, 0));
+    }
 }

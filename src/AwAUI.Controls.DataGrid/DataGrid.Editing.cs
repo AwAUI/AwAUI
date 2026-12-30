@@ -14,6 +14,7 @@ public sealed partial class DataGrid
     bool _editBoolDraft;
     bool _editInvalid;
     bool _focusEditor;
+    long _editRevision;
     Ref<Element>? _editRef;
 
     /// <summary>Whether a cell is currently in edit mode.</summary>
@@ -70,7 +71,8 @@ public sealed partial class DataGrid
         {
             _editDraft = Convert.ToString(column.GetValue(item), CultureInfo.CurrentCulture) ?? "";
         }
-        Invalidate();
+        _editRevision++;
+        InvalidateRowState();
         return true;
     }
 
@@ -112,13 +114,14 @@ public sealed partial class DataGrid
         if (!parsed || !column.TrySetValue(item, value, out error))
         {
             _editInvalid = true;
-            Invalidate();
+            _editRevision++;
+            InvalidateRowState();
             return false;
         }
 
         // A setter may also affect a computed sort key or an auto-sized column.
         _orderDirty = true;
-        FinishEdit();
+        FinishEdit(fullRebuild: true);
         return true;
     }
 
@@ -126,7 +129,7 @@ public sealed partial class DataGrid
     public void CancelEdit()
     {
         if (!_isEditing) return;
-        FinishEdit();
+        FinishEdit(fullRebuild: false);
     }
 
     /// <summary>Replaces the editor text; useful when hosting the grid without a text input (tests, programmatic edits).</summary>
@@ -135,10 +138,11 @@ public sealed partial class DataGrid
         if (!_isEditing) return;
         _editDraft = text;
         _editInvalid = false;
-        Invalidate();
+        _editRevision++;
+        InvalidateRowState();
     }
 
-    void FinishEdit()
+    void FinishEdit(bool fullRebuild = false)
     {
         _isEditing = false;
         _editInvalid = false;
@@ -147,7 +151,8 @@ public sealed partial class DataGrid
         _editDraft = null;
         _editBoolDraft = false;
         _focusEditor = false;
-        Invalidate();
+        if (fullRebuild) Invalidate();
+        else InvalidateRowState();
     }
 
     internal Node BuildTextEditor()
@@ -190,7 +195,8 @@ public sealed partial class DataGrid
                 e.PreventDefault();
                 _editBoolDraft = !_editBoolDraft;
                 _editDraft = _editBoolDraft ? "true" : "false";
-                Invalidate();
+                _editRevision++;
+                InvalidateRowState();
             };
         }
         return box;
