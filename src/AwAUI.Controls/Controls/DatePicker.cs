@@ -66,12 +66,12 @@ public sealed partial class DatePicker : Control
     {
         var culture = Culture;
         var selected = _selected.Sync(IsSelectedDateControlled || SelectedDate.HasValue,
-            SelectedDate.GetValueOrDefault(), DefaultSelectedDate.GetValueOrDefault(), SelectedDateChanged);
+            SelectedDate, DefaultSelectedDate, SelectedDateChanged);
         int minYear = Math.Max(1, Math.Min(MinYear, MaxYear));
         int maxYear = Math.Min(9999, Math.Max(MinYear, MaxYear));
         var minDate = new DateTime(minYear, 1, 1);
         var maxDate = new DateTime(maxYear, 12, 31);
-        DateTime display = CalendarMath.ClampDate(selected ?? DefaultSelectedDate ?? DateTime.Today, minDate, maxDate);
+        DateTime display = CalendarMath.ClampDate(selected ?? DateTime.Today, minDate, maxDate);
         int year = CalendarMath.ClampYear(display.Year, minYear, maxYear);
         int month = display.Month;
         int day = CalendarMath.ClampDay(display.Day, year, month);

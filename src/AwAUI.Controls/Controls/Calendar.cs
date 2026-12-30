@@ -184,7 +184,7 @@ public sealed partial class Calendar : Control
         GetBounds(out minDate, out maxDate);
 
         DateTime? selected = _selectedDate.Sync(IsSelectedDateControlled || SelectedDate.HasValue,
-            SelectedDate.GetValueOrDefault(), DefaultSelectedDate.GetValueOrDefault(), SelectedDateChanged);
+            SelectedDate, DefaultSelectedDate, SelectedDateChanged);
         IReadOnlyList<DateTime> multiple = _selectedDates.Sync(IsSelectedDatesControlled || SelectedDates is not null,
             SelectedDates ?? Array.Empty<DateTime>(), DefaultSelectedDates ?? Array.Empty<DateTime>(), SelectedDatesChanged);
         var defaultRange = DefaultRangeStart.HasValue ? new CalendarRange(DefaultRangeStart.Value, DefaultRangeEnd) : (CalendarRange?)null;

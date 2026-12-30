@@ -101,7 +101,7 @@ public sealed partial class CalendarDatePicker : Control
     {
         var culture = Culture;
         var selected = _selectedDate.Sync(IsSelectedDateControlled || SelectedDate.HasValue,
-            SelectedDate.GetValueOrDefault(), DefaultSelectedDate.GetValueOrDefault(), SelectedDateChanged);
+            SelectedDate, DefaultSelectedDate, SelectedDateChanged);
         bool open = _open.Sync(IsDropDownOpen, DefaultIsDropDownOpen, DropDownOpenChanged) && IsEnabled;
 
         string text = Text ?? (_editing ? _editText ?? "" : selected is { } date

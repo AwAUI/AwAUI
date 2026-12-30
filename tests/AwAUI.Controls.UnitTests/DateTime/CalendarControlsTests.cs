@@ -23,6 +23,44 @@ public class CalendarControlsTests
     static InputElement Input(UIHarness h) =>
         Assert.IsType<InputElement>(h.FindAll(e => e.GetAttribute("part") == "input").Single());
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Empty_calendar_shows_current_month_without_selecting_a_day(bool controlled)
+    {
+        var today = DateTime.Today;
+        var calendar = new UIHarness(() => new Calendar { IsSelectedDateControlled = controlled });
+        var day = Day(calendar, today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        Assert.Null(day.GetAttribute("data-outside"));
+        Assert.Empty(calendar.FindAll(e => e.GetAttribute("part") == "day" && e.GetAttribute("aria-selected") == "true"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Empty_date_picker_starts_at_today(bool controlled)
+    {
+        var today = DateTime.Today;
+        var picker = new UIHarness(() => new DatePicker { IsSelectedDateControlled = controlled });
+        foreach (var (column, value) in new[] { ("year", today.Year), ("month", today.Month), ("day", today.Day) })
+            Assert.Equal("true", Option(picker, column, value.ToString(CultureInfo.InvariantCulture)).GetAttribute("aria-selected"));
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(false, "Choose a date")]
+    [InlineData(true, null)]
+    [InlineData(true, "Choose a date")]
+    public void Empty_calendar_date_picker_respects_default_text(bool controlled, string? defaultText)
+    {
+        var h = new UIHarness(() => new CalendarDatePicker
+        {
+            IsSelectedDateControlled = controlled,
+            DefaultText = defaultText,
+        });
+        Assert.Equal(defaultText ?? "", Input(h).Value);
+    }
+
     [Fact]
     public void Calendar_renders_a_fixed_six_by_seven_grid()
     {
