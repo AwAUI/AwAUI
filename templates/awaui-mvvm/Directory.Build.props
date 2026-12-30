@@ -8,8 +8,9 @@
 
     The mapping lives here rather than only in the AwAUI.Desktop package because restore must see
     PublishAot=true to download the NativeAOT compiler, and package props are not imported yet
-    during the first restore. Everything else (the SizeOptimized preset, diagnostics off outside
-    Debug, AwAUIGpuRenderer) comes from the AwAUI.Desktop package's buildTransitive props.
+    during the first restore. Everything else (the SizeOptimized and AwAUILowMemory presets,
+    diagnostics off outside Debug, AwAUIGpuRenderer) comes from the AwAUI.Desktop package's
+    buildTransitive props.
   -->
   <PropertyGroup>
     <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true' and '$([MSBuild]::NormalizeDirectory($(MSBuildProjectDirectory)))' == '$([MSBuild]::NormalizeDirectory($(MSBuildThisFileDirectory)))'">true</PublishAot>

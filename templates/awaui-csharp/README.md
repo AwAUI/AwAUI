@@ -4,4 +4,8 @@
 
 ```bash
 dotnet run
+# 热重载开发（纯 C# 组件同样支持 Debug 热重载）
+awaui dev
+# NativeAOT 单文件发布（macOS 小堆应用可追加 -p:AwAUILowMemory=true）
+dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true
 ```

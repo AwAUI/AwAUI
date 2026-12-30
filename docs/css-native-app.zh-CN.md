@@ -11,7 +11,7 @@
 准备 .NET 10 SDK，在空目录中执行以下命令。为了方便对照代码，本文固定模板版本，并选择 Fluent 控件，直接在组件中写 CSS。
 
 ```sh
-dotnet new install AwAUI.Templates@0.3.32
+dotnet new install AwAUI.Templates@0.4.0
 dotnet new awaui-app -n FocusLog --UiStack fluent --IncludeDevTools true
 cd FocusLog
 dotnet run

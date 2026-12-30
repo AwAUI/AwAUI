@@ -41,7 +41,7 @@ using AwAUI.Desktop;
 return AwAppBuilder.Create().Run<MainPage>(args);   // 任何组件；窗口标题默认取程序集名
 ```
 
-需要多窗口、托盘或自定义生命周期时改为传 `Application` 子类：`Run<MyApp>(args)`。`--software` 强制软件渲染，由框架解析。默认值和覆盖方式见[入门](docs/getting-started.md)。
+需要多窗口、托盘或自定义生命周期时改为传 `Application` 子类：`Run<MyApp>(args)`。`--software` 强制软件渲染，由框架解析。默认值、`.awaui` 编译器特性与升级步骤见[入门](docs/getting-started.md)、[AwAUI.Markup 编译器与构建集成](docs/markup.md)及[0.3 → 0.4 迁移指南](docs/migration-0.4.md)。
 
 ### 入口包
 
@@ -85,7 +85,7 @@ return AwAppBuilder.Create()
 
 - 桌面：独立的面板窗口。F12 进入元素拾取，`Ctrl+Shift+I`（macOS 为 `Cmd+Option+I`）开关面板，`--devtools` 让面板随窗口一起打开。
 - 浏览器与移动端：面板停靠在应用视图里（宽屏横向在右侧，其余在底部），带一个浮动按钮。移动端三指轻触开关面板；浏览器用 `Alt+Shift+D`，或在页面地址加 `?devtools`。
-- `UseRemoteDevTools()` 在设备回环地址（端口 9230）上开放检查，电脑经 `adb forward`、`hdc fport` 或 `iproxy` 转发后，用 [`samples/_tools/RemoteDevTools`](samples/_tools/RemoteDevTools) 连接。
+- `UseRemoteDevTools()` 在设备回环地址（端口 9230）上开放检查，电脑经 `adb forward`、`hdc fport` 或 `iproxy` 转发后，用 [`samples/_tools/RemoteDevTools`](samples/_tools/RemoteDevTools) 连接；在非 AOT CoreCLR Debug 构建（如 Android Debug）上还可通过 `awaui dev --remote ws://127.0.0.1:9230/devtools` 热更新 `.awaui` / `.css` / 纯 C# 组件。
 - Debug 以外的配置中，所有入口包的诊断开关 `AwAUI.Diagnostics.Enabled` 默认关闭，`UseDevToolsPanel()` 什么也不做；`-p:AwAUIDiagnostics=true` 保留诊断。
 
 ### CLI 与 `.awaui` 格式化
@@ -166,7 +166,7 @@ dotnet run --project samples/HelloWorld                                         
 dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop                # Shadcn 总览（默认 GPU；加 -- --software 对比软件渲染）
 dotnet run --project samples/_tools/SamplePreview -- --app WorkspaceApp --out preview.png
 
-# NativeAOT 单文件发布
+# NativeAOT 单文件发布（macOS 小堆应用可追加 -p:AwAUILowMemory=true）
 dotnet publish samples/HelloWorld -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -o artifacts/hello-aot
 ```
 

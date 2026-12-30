@@ -39,7 +39,7 @@ using AwAUI.Desktop;
 return AwAppBuilder.Create().Run<MainPage>(args);   // any component; the window title defaults to the assembly name
 ```
 
-Apps with several windows, a tray icon or a custom lifetime pass an `Application` subclass instead: `Run<MyApp>(args)`. `--software` forces software rendering; the framework parses it. See [Getting Started](docs/getting-started.md) (Chinese) for the defaults and how to override them.
+Apps with several windows, a tray icon or a custom lifetime pass an `Application` subclass instead: `Run<MyApp>(args)`. `--software` forces software rendering; the framework parses it. See [Getting Started](docs/getting-started.md), [Markup & Build Integration](docs/markup.md), and the [0.3 → 0.4 Migration Guide](docs/migration-0.4.md) (Chinese) for defaults, `.awaui` capabilities, and upgrade instructions.
 
 ### Entry packages
 
@@ -83,7 +83,7 @@ return AwAppBuilder.Create()
 
 - Desktop: a separate panel window. F12 picks an element, `Ctrl+Shift+I` (`Cmd+Option+I` on macOS) toggles the panel, and `--devtools` opens it at startup.
 - Browser and mobile: the panel is docked inside the app view (right side on wide landscape screens, bottom otherwise), with a floating button. Mobile toggles it with a three-finger tap; the browser uses `Alt+Shift+D`, or `?devtools` in the page URL.
-- `UseRemoteDevTools()` exposes inspection on the device's loopback address (port 9230) for `adb forward`, `hdc fport` or `iproxy`; [`samples/_tools/RemoteDevTools`](samples/_tools/RemoteDevTools) connects from the desktop.
+- `UseRemoteDevTools()` exposes inspection on the device's loopback address (port 9230) for `adb forward`, `hdc fport` or `iproxy`; [`samples/_tools/RemoteDevTools`](samples/_tools/RemoteDevTools) connects from the desktop, and on non-AOT CoreCLR Debug builds (such as Android Debug) `awaui dev --remote ws://127.0.0.1:9230/devtools` enables remote hot reload for `.awaui`, `.css`, and pure C# components.
 - Outside Debug, the diagnostics switch `AwAUI.Diagnostics.Enabled` is off for every entry package and `UseDevToolsPanel()` does nothing; `-p:AwAUIDiagnostics=true` keeps it on.
 
 ### CLI & `.awaui` Formatting
@@ -167,7 +167,7 @@ dotnet run --project samples/HelloWorld                                         
 dotnet run --project samples/ShadcnGallery/ShadcnGallery.Desktop                # Shadcn showcase (GPU by default; add -- --software to compare)
 dotnet run --project samples/_tools/SamplePreview -- --app WorkspaceApp --out preview.png
 
-# Single-file NativeAOT publish
+# Single-file NativeAOT publish (add -p:AwAUILowMemory=true on macOS for low-memory small-heap apps)
 dotnet publish samples/HelloWorld -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -o artifacts/hello-aot
 ```
 

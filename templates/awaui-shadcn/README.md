@@ -4,10 +4,13 @@
 
 ```bash
 dotnet run
-# 热重载开发
+# 热重载开发与 .awaui 格式化
 awaui dev
+awaui format
 # 安装更多 Shadcn 组件
 awaui add dialog sheet tabs
+# NativeAOT 单文件发布（macOS 小堆应用可追加 -p:AwAUILowMemory=true）
+dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true
 ```
 <!--#if (IncludeDevTools)-->
 

@@ -57,5 +57,10 @@
                                     Value="false"
                                     Trim="true"
                                     Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.MacOS.ConsoleError.Enabled')))" />
+    <!-- SizeOptimized trims the windowless headless backend unless -p:AwAUIHeadless=true is explicitly set. -->
+    <RuntimeHostConfigurationOption Include="AwAUI.Desktop.Headless.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="'$(AwAUIHeadless)' != 'true' and !('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Desktop.Headless.Enabled')))" />
   </ItemGroup>
 </Project>

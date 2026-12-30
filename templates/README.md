@@ -56,7 +56,20 @@ dotnet new awaui-cscomponent -n MetricCard --namespace MyApp.Components
 
 - 桌面：独立的面板窗口，F12 进入元素拾取，`Ctrl+Shift+I`（macOS 为 `Cmd+Option+I`）开关面板。
 - 浏览器：面板停靠在页面画布里，右下角按钮或 `Alt+Shift+D` 开关，地址加 `?devtools` 随页面打开。
-- iOS / Android / HarmonyOS：面板停靠在应用视图里，右下角按钮或三指轻触开关；入口同时调用 `UseRemoteDevTools()`，电脑经端口转发后可用仓库中的 `samples/_tools/RemoteDevTools` 连接 `ws://127.0.0.1:9230/devtools`。`awaui harmony build` 默认 Release，调试 DevTools 时加 `-c Debug`。
+- iOS / Android / HarmonyOS：面板停靠在应用视图里，右下角按钮或三指轻触开关；入口同时调用 `UseRemoteDevTools()`，电脑经端口转发后可用仓库中的 `samples/_tools/RemoteDevTools` 连接 `ws://127.0.0.1:9230/devtools`。在非 AOT CoreCLR Debug 构建（如 Android Debug）上，还可通过 `awaui dev . --remote ws://127.0.0.1:9230/devtools`（或 VS Code 的 `Connect Remote Hot Reload` 命令）直接热更新 `.awaui` / `.css` / 纯 C# 组件。`awaui harmony build` 默认 Release，调试 DevTools 时加 `-c Debug`。
+
+## NativeAOT 发布与 `.awaui` 格式化
+
+桌面模板已通过 `Directory.Build.props` 将项目级 `-p:NativeAot=true` 安全映射到 `PublishAot=true`（避免污染 `netstandard2.0` 源生成器或跨端非桌面头项目）：
+
+```bash
+# 单文件 NativeAOT 发布（可按需追加 -p:SizeOptimized=true；macOS 小堆应用可追加 -p:AwAUILowMemory=true）
+dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true
+
+# 格式化或检查项目中的 .awaui 文件
+awaui format
+awaui format --check
+```
 
 ## 自由选择目标平台的跨端用法
 

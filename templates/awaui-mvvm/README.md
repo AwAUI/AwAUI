@@ -4,4 +4,9 @@
 
 ```bash
 dotnet run
+# 热重载开发与 .awaui 格式化
+awaui dev
+awaui format
+# NativeAOT 单文件发布（macOS 小堆应用可追加 -p:AwAUILowMemory=true）
+dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true
 ```

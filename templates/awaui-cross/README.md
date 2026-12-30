@@ -42,8 +42,11 @@
 <!--#if (Desktop)-->
 # 运行桌面端
 dotnet run --project src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj
-# 桌面端热重载开发
+# 桌面端热重载开发与 .awaui 格式化
 awaui dev src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj
+awaui format
+# 桌面端 NativeAOT 单文件发布（macOS 小堆应用可追加 -p:AwAUILowMemory=true）
+dotnet publish src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true
 <!--#endif-->
 <!--#if (Browser)-->
 # 运行浏览器 WebAssembly 端（首次需安装 workload：dotnet workload install wasm-tools）
@@ -89,7 +92,7 @@ dotnet test tests/AwAUICrossApp.Tests/AwAUICrossApp.Tests.csproj
   - iOS：模拟器与电脑共用回环地址，直接连接；真机先运行 `iproxy 9230 9230`。
 <!--#endif-->
 <!--#if (Android)-->
-  - Android：`adb forward tcp:9230 tcp:9230`。
+  - Android：`adb forward tcp:9230 tcp:9230`（非 AOT CoreCLR Debug 构建下还可用 `awaui dev src/AwAUICrossApp.Android --remote ws://127.0.0.1:9230/devtools` 开启远程热重载）。
 <!--#endif-->
 <!--#if (Harmony)-->
   - 鸿蒙：`hdc fport tcp:9230 tcp:9230`；`awaui harmony build` 默认 Release，调试 DevTools 时加 `-c Debug`。

@@ -15,7 +15,7 @@ cd MyApp
 dotnet run
 ```
 
-本文内容从 0.3 起适用。
+本文内容适用于 AwAUI 0.4（从 0.3 升级请先查看[0.3 → 0.4 迁移指南](migration-0.4.md)）。
 
 其他模板：
 
@@ -292,6 +292,14 @@ dotnet run --project samples/_tools/RemoteDevTools -- ws://127.0.0.1:9230/devtoo
 
 自己的工具可以直接调用 `RemoteDevToolsSession.ConnectAsync(...)`。浏览器里的应用不能监听端口，`UseRemoteDevTools()` 在浏览器中只打印一条提示，用页面内的面板即可。
 
+在非 AOT CoreCLR Debug 构建（如 Android Debug）上，`UseRemoteDevTools()` 还会默认开启远程热重载通道（无需 `DOTNET_STARTUP_HOOKS`）。完成端口转发后，在宿主机运行：
+
+```bash
+awaui dev . --remote ws://127.0.0.1:9230/devtools
+```
+
+或使用 VS Code 的 `AwAUI: Connect Remote Hot Reload (Android / Mobile)` 命令，保存 `.awaui`、`.css` 或纯 C# 组件 `.cs` 时即可直接热更新设备界面并保留组件状态。
+
 鸿蒙的 `awaui harmony build` 默认是 Release，要带上 DevTools 需加 `-c Debug`。
 
 ## 7. 主题
@@ -339,6 +347,9 @@ dotnet publish -c Release -r osx-arm64 -p:NativeAot=true
 
 # 体积优先：关闭全球化数据、堆栈信息等；只需要软件渲染时再加 AwAUIGpuRenderer=false 裁掉 GPU 后端
 dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true -p:AwAUIGpuRenderer=false
+
+# macOS 小堆应用低内存预设（独立于 SizeOptimized，减少启动私有页并允许 Metal 简单单批画面走计算管线）
+dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:AwAUILowMemory=true
 ```
 
 > **提示**：命令行发布请使用 `-p:NativeAot=true`（或 `awaui package --aot`），**不要直接传全局 `-p:PublishAot=true`**。全局 `PublishAot=true` 会在 `restore` 阶段传播给引用图里的 `netstandard2.0` 源生成器或跨端非桌面项目（如 Browser / Android），触发 `NETSDK1207` 错误。
@@ -381,7 +392,7 @@ awaui check Pages/                  # 仅运行 .awaui 编译诊断（含 AW4012
 
 ## 10. 从旧写法迁移
 
-当前源码已移除以下旧 API。升级时请按右列迁移：
+AwAUI 0.4.0 已移除以下旧入口与快捷属性（包含 Controls、Shadcn、Resource、宿主构建器、UI 与编译器在内的完整变更见 [0.3 → 0.4 迁移指南](migration-0.4.md)）。升级时请按右列迁移：
 
 | 旧写法 | 改为 |
 |---|---|
@@ -399,6 +410,7 @@ awaui check Pages/                  # 仅运行 .awaui 编译诊断（含 AW4012
 
 ## 下一步
 
+- [从 0.3 迁移到 0.4](migration-0.4.md)：完整的 0.4.0 破坏性变更对照表与前后代码示例。
 - [AwAUI.Markup 编译器与构建集成](markup.md)：组件实例 `@ref`、`Node` 辅助方法容器标签、`internal` 组件与跨项目链接 / `_Imports.awaui`。
 - [平台服务参考](platform-services.md)：文件选择器、剪贴板、打开链接、通知、消息框、分享、托盘等跨平台 API 与各平台支持情况。
 - [示例索引](../samples/README.md)。`samples/MobileServices` 是 iOS / Android 平台服务的验收页，`samples/_tools/RemoteDevTools` 是远程检查的桌面连接工具。

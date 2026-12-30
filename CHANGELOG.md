@@ -4,7 +4,7 @@
 
 ## [0.4.0] - 2026-12-31
 
-AwAUI 0.4.0 正式版发布。本版本清理并统一了一批早期兼容属性与已弃用入口（详见下方破坏性变更），带来文件选择/富文本粘贴与拖拽排序、`.awaui` 标记语言增强（`@ref` 组件引用、容器辅助标签、链接文件与祖先 `_Imports.awaui` 自动发现）、IDE F7 视图切换与 Rider 原生格式化、Win32 DirectComposition 透明 WebView2 托管，以及覆盖 macOS/Metal 启动内存与绘制批处理、CSS/Flex 布局、文本、响应式绑定、DataGrid 与 Browser/WebGL 滚动的全栈性能优化。
+AwAUI 0.4.0 正式版发布。本版本清理并统一了一批早期兼容属性与已弃用入口（详见下方破坏性变更与 [0.3 → 0.4 迁移指南](docs/migration-0.4.md)），带来文件选择/富文本粘贴与拖拽排序、`.awaui` 标记语言增强（`@ref` 组件引用、容器辅助标签、链接文件与祖先 `_Imports.awaui` 自动发现）、IDE F7 视图切换与 Rider 原生格式化、Win32 DirectComposition 透明 WebView2 托管，以及覆盖 macOS/Metal 启动内存与绘制批处理、CSS/Flex 布局、文本、响应式绑定、DataGrid 与 Browser/WebGL 滚动的全栈性能优化。
 
 ### 破坏性变更
 

@@ -2,14 +2,18 @@
 
 基于推荐组件库 **AwA.Arc**（`AwAUI.Arc`）与 `AwAUI.Tailwind` v4 的现代桌面应用模板，内置 OKLCH 色彩系统、弹簧动效与内置 Lucide 图标（`ArcIcons`）。
 
-## 运行与热重载
+## 运行、格式化与发布
 
 ```bash
 dotnet run
 # 强制软件渲染
 dotnet run -- --software
-# 热重载开发（需要安装 awaui CLI）
+# 热重载开发与 .awaui 格式化（需要安装 awaui CLI）
 awaui dev
+awaui format
+
+# NativeAOT 单文件发布（macOS 小堆应用可追加 -p:AwAUILowMemory=true）
+dotnet publish -c Release -r osx-arm64 -p:NativeAot=true -p:SizeOptimized=true
 ```
 <!--#if (IncludeDevTools)-->
 

@@ -4,10 +4,10 @@ Official JetBrains Rider plugin for AwAUI (`.awaui`) single-file components. Sha
 
 ## Features
 
-- **Native Syntax Highlighting & Editor Ergonomics**: Stateful `AwAuiLexer`, Rider color-scheme–aware `AwAuiSyntaxHighlighter`, color settings page, brace matching, and `@* ... *@` commenting.
+- **Native Syntax Highlighting & Editor Ergonomics**: Stateful `AwAuiLexer`, Rider color-scheme–aware `AwAuiSyntaxHighlighter`, color settings page, brace matching, `@* ... *@` commenting, native Reformat Code for `.awaui` files, and F7 navigation across `.awaui`, generated C#, and code-behind.
 - **Full-Stack IntelliSense (`awaui-lsp`)**: Project-aware Roslyn C# completions/hover/go-to-definition/rename/diagnostics + CSS4 (333 properties, values, pseudo-classes, specificity) + Tailwind v4 (variants, project `@theme`, conflict diagnostics, class sorting, color swatches) + `MarkupFormatter`.
 - **Interactive Split-Editor Live Preview**: `Code | Split | Preview` native Rider editor powered by `AwAUI.PreviewWorker` (`HeadlessPlatform` + SIMD `SoftwareRenderBackend`) with pointer/wheel/keyboard interaction, Dark/Light/RTL/Viewport presets, and Inspect Click-to-Source.
-- **F5 Debug Hot Reload**: `AwAuiHotReloadService` listens to Rider debug sessions and `.awaui`/`.css` saves, pushing instant style patches and collectible-ALC `[UnsafeAccessor]` component patches (with Portable PDB `#line` breakpoints and state preservation).
+- **F5 Debug Hot Reload**: `AwAuiHotReloadService` listens to Rider debug sessions and `.awaui`/`.css`/pure C# `Component` `.cs` saves, pushing instant style patches and collectible-ALC `[UnsafeAccessor]` component patches (with Portable PDB `#line` breakpoints and state preservation).
 
 ## Build & Run (requires JDK 21 & Gradle 8+)
 
