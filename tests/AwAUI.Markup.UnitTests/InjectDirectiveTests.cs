@@ -54,7 +54,7 @@ public class InjectDirectiveTests
         var result = MarkupCompiler.Compile(
             "@inject ILogger Logger;\n<div>@Logger</div>",
             "Home.awaui",
-            new CSharpEmitOptions { EmitLineDirectives = false });
+            new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
 
         Assert.Empty(result.Diagnostics);
         Assert.Contains("protected ILogger Logger", result.GeneratedCode);
@@ -69,7 +69,7 @@ public class InjectDirectiveTests
         var result = MarkupCompiler.Compile(
             "@inject IAnalytics? Analytics\n<div>@(Analytics != null)</div>",
             "Home.awaui",
-            new CSharpEmitOptions { EmitLineDirectives = false });
+            new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
 
         Assert.Empty(result.Diagnostics);
         Assert.Contains("#nullable enable", result.GeneratedCode);
@@ -87,7 +87,7 @@ public class InjectDirectiveTests
             <div />
             """,
             "Home.awaui",
-            new CSharpEmitOptions { EmitLineDirectives = false });
+            new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
 
         Assert.Empty(result.Diagnostics);
         Assert.Contains("this.__GetInjectedRequired<ILogger<Home>>(0, 3)", result.GeneratedCode);
@@ -101,7 +101,7 @@ public class InjectDirectiveTests
         var result = MarkupCompiler.Compile(
             "@inject IFoo Foo\n<div />",
             "Legacy.awaui",
-            new CSharpEmitOptions { EmitLineDirectives = false, EmitNullableRestore = false });
+            new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None, EmitNullableRestore = false });
 
         Assert.Empty(result.Diagnostics);
         var tree = CSharpSyntaxTree.ParseText(result.GeneratedCode, new CSharpParseOptions(LanguageVersion.CSharp7_3));
@@ -174,7 +174,7 @@ public class InjectDirectiveTests
             "SealedDirect.awaui",
             new CSharpEmitOptions
             {
-                EmitLineDirectives = false,
+                LineDirectiveMode = LineDirectiveMode.None,
                 ClassInfo = new ComponentClassInfo(Array.Empty<ComponentPropDeclaration>(), baseHasGlue: false, isSealed: true),
             });
         Assert.Empty(direct.Diagnostics);

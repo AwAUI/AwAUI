@@ -17,7 +17,7 @@
     <ProjectReference Include="../../src/Rhi/AwAUI.Rhi.Gles/AwAUI.Rhi.Gles.csproj" />
     <ProjectReference Include="../../src/AwAUI.Render/AwAUI.Render.csproj" />
     <!--
-      生产路径冒烟（production 模式）：用 AwAppBuilder.Create().UsePlatformDetect().UseGpuRenderer()
+      生产路径冒烟（production 模式）：用 AwAppBuilder.Create().UseGpuRenderer()
       组装真实的宿主，覆盖 GlesRenderer.CreateDeferred / GlesRenderBackend 的延迟创建与回退。
       与外部 NuGet 应用一致，通过平台元包的 buildTransitive 把静态 Register() 注入本程序集；
       不要给 AwAUI.Desktop 传 AwAUIDesktopTargetOS（Visual Studio 会以中立属性再构建一次

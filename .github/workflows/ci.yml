@@ -151,7 +151,7 @@ jobs:
             exit 1
           fi
           exit "$rc"
-      # 生产组合根：AwAppBuilder.Create().UsePlatformDetect().UseGpuRenderer() → GlesRenderer.CreateDeferred
+      # 生产组合根：AwAppBuilder.Create().UseGpuRenderer() → GlesRenderer.CreateDeferred
       # → GlesRenderBackend 的延迟创建设备 / 捕获帧。直接构造 GlesDevice 的冒烟覆盖不到这条接线。
       - name: Production composition-root smoke (Xvfb)
         run: |

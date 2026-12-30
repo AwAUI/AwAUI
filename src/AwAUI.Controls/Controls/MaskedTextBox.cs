@@ -65,10 +65,6 @@ public sealed partial class MaskedTextBox : Control
 
     public string? Watermark { get; set; }
 
-    public bool IsReadOnly { get; set; }
-
-    public bool IsEnabled { get; set; } = true;
-
     /// <summary>The form field name. A named control registers with the nearest <see cref="FormContext"/>.</summary>
     public string? Name { get; set; }
 
@@ -90,10 +86,10 @@ public sealed partial class MaskedTextBox : Control
     /// <summary>The validation message shown when <see cref="Invalid"/> is set outside a form.</summary>
     public string? ValidationMessage { get; set; }
 
-    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    /// <summary>Disables the control.</summary>
     public bool Disabled { get; set; }
 
-    /// <summary>Makes the control read-only. This is additive with the legacy <see cref="IsReadOnly"/> property.</summary>
+    /// <summary>Makes the control read-only.</summary>
     public bool ReadOnly { get; set; }
 
     /// <summary>Every editable position is filled.</summary>
@@ -145,7 +141,7 @@ public sealed partial class MaskedTextBox : Control
 
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
             () => _formatted, _formatted, value => _text.Set(value as string ?? value?.ToString() ?? ""),
-            !IsEnabled || Disabled, IsReadOnly || ReadOnly);
+            Disabled, ReadOnly);
 
         // 每次输入（_editVersion）或格式化值变化后，把计算好的掩码选区写回输入元素；受控值重建会把插入点移到末尾，
         // 因此必须在这里恢复。
@@ -167,8 +163,8 @@ public sealed partial class MaskedTextBox : Control
             Role = Role.TextBox,
             Value = _formatted,
             Placeholder = Watermark,
-            ReadOnly = IsReadOnly || ReadOnly,
-            Disabled = !IsEnabled || Disabled,
+            ReadOnly = ReadOnly,
+            Disabled = Disabled,
             InputType = "text",
             OnInput = OnInput,
             OnKeyDown = OnEditKeyDown,

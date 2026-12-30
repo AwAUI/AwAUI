@@ -142,7 +142,7 @@
         ],
         [
             new() { Key = "status", Header = "Status", Value = row => row.Status },
-            new() { Key = "email", Header = "Email", Value = row => row.Email, Sortable = true },
+            new() { Key = "email", Header = "Email", Value = row => row.Email, EnableSorting = true },
             new() { Key = "amount", Header = "Amount", Value = row => row.Amount },
         ],
         row => row.Id, pageSize: 5);

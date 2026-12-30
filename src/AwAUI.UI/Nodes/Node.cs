@@ -173,13 +173,6 @@ public sealed class NodeList : IReadOnlyList<Node>, IEquatable<NodeList>
         _items[_count++] = node;
     }
 
-    /// <summary>加入文本；null 被忽略。</summary>
-    public void Add(string? text)
-    {
-        if (text is null) return;
-        Add(new TextNode(text));
-    }
-
     /// <summary>逐项加入序列；序列本身或其中的 null 被忽略。</summary>
     public void AddRange(IEnumerable<Node?>? nodes)
     {

@@ -141,6 +141,9 @@ internal static partial class BrowserInterop
     [JSImport("storageSaveFile", ModuleName)]
     public static partial Task<string?> StorageSaveFile(string suggestedName);
 
+    [JSImport("storageFolderChildren", ModuleName)]
+    public static partial Task<string> StorageFolderChildren(int handle);
+
     [JSImport("storageFileSize", ModuleName)]
     public static partial Task<double> StorageFileSize(int handle);
 

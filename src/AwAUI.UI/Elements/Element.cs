@@ -964,8 +964,6 @@ public class Element
     /// <summary>边框盒在客户区中的矩形（逻辑像素，已对齐到设备像素）。布局之前为空矩形。</summary>
     public Rect BoundingRect { get; internal set; }
 
-    public Rect GetBoundingRect() => BoundingRect;
-
     /// <summary>
     /// 边框盒在窗口客户区中的矩形（逻辑像素，DOM 的 <c>getBoundingClientRect()</c>）：已计入所有祖先滚动容器的偏移，
     /// fixed 定位的元素不随滚动移动。在 <see cref="UIRoot.LayoutCompleted"/> 中读取得到本帧的布局结果。

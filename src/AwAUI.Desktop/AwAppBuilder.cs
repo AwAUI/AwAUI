@@ -43,7 +43,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     Func<PlatformBackend>? _independentPlatformFactory;
     bool _explicitPlatform;
     bool _ownsPlatform;
-    bool? _preferGpu;
+    bool _preferGpu = true;
     // 实现只在 UseSingleInstance() 里构造，其余代码只经接口调用：没有启用单实例的应用里不存在任何实现，
     // NativeAOT 才能裁掉 SingleInstanceGuard 以及它依赖的套接字与命名管道
     ISingleInstanceSession? _singleInstance;
@@ -54,17 +54,6 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
 
     /// <summary>创建构建器。所有装配项都有默认值：平台按目标 OS、GPU 渲染（自动回退软件）、系统字体文本引擎、Fluent 主题。</summary>
     public static AwAppBuilder Create() => new();
-
-    /// <summary>按构建期选定的目标平台创建窗口后端（默认行为，通常不需要调用）。Windows / macOS / Linux 之外的目标会抛
-    /// <see cref="PlatformNotSupportedException"/>，此时请改用 <see cref="UsePlatform"/>。</summary>
-    [Obsolete("Platform detection is the default; remove the call. To undo an earlier UsePlatform(...), create a new builder.")]
-    public AwAppBuilder UsePlatformDetect()
-    {
-        ThrowIfDisposed();
-        ReplaceOwnedPlatform(DesktopPlatform.Create());
-        _explicitPlatform = false;
-        return this;
-    }
 
     /// <summary>显式指定平台后端（自定义平台、测试与无窗口宿主使用）。</summary>
     public AwAppBuilder UsePlatform(PlatformBackend platform)
@@ -92,7 +81,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
 
     /// <summary>
     /// 显式指定独立 UI 线程窗口的平台后端工厂（design/38，D80–D81，供自定义平台或 Headless 测试使用）。
-    /// 使用 <see cref="UsePlatformDetect"/> 时自动默认绑定为当前桌面平台工厂，无需手动配置。
+    /// 使用默认平台检测时自动绑定为当前桌面平台工厂，无需手动配置。
     /// </summary>
     public AwAppBuilder UseIndependentPlatformFactory(Func<PlatformBackend> factory)
     {
@@ -105,13 +94,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     /// 强制使用软件渲染后端。默认是 GPU 渲染；只想临时切换时不需要改代码，
     /// 用 <c>--software</c> 参数或 <c>AWAUI_RENDERER=software</c> 环境变量即可。
     /// </summary>
-    public AwAppBuilder UseSoftwareRenderer()
-    {
-        ThrowIfDisposed();
-        _preferGpu = false;
-        ClearOwnedRenderer();
-        return this;
-    }
+    public AwAppBuilder UseSoftwareRenderer() => UseGpuRenderer(false);
 
     /// <summary>
     /// 使用目标平台的 GPU 渲染后端（默认行为，通常不需要调用）：Windows → Direct3D 11，macOS → Metal，
@@ -122,47 +105,26 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     /// <c>AWAUI_RENDERER=software</c> 同样生效。只需要软件渲染的 NativeAOT 发布可设置 MSBuild 属性
     /// <c>AwAUIGpuRenderer=false</c>，由裁剪去掉 GPU 后端的代码。
     /// </summary>
-    public AwAppBuilder UseGpuRenderer()
+    /// <param name="preferGpu">为 false 时使用软件渲染。</param>
+    public AwAppBuilder UseGpuRenderer(bool preferGpu = true)
     {
         ThrowIfDisposed();
-        _preferGpu = true;
+        _preferGpu = preferGpu;
         ClearOwnedRenderer();
         return this;
-    }
-
-    /// <summary>按 <paramref name="preferGpu"/> 在 GPU 渲染后端与软件渲染后端之间切换。</summary>
-    public AwAppBuilder UseGpuRenderer(bool preferGpu) =>
-        preferGpu ? UseGpuRenderer() : UseSoftwareRenderer();
-
-    /// <summary>宿主创建完成后的额外配置，并暴露组合根装配的平台、渲染后端与文本引擎（例如附加内嵌 DevTools 面板）。</summary>
-    public AwAppBuilder ConfigureHost(Action<UIHost, DesktopHostContext> configure)
-    {
-        ThrowIfDisposed();
-        if (configure is null) throw new ArgumentNullException(nameof(configure));
-        // 桌面宿主总是以 DesktopHostContext 配置，包装成基类的上下文回调以保持与其他回调的登记顺序
-        return ConfigureHost((UIHost host, AppHostContext context) => configure(host, (DesktopHostContext)context));
     }
 
     /// <summary>
     /// 设置应用标识（推荐反向 DNS，例如 <c>com.example.app</c>，design/59）：决定首选项目录、钥匙串服务名、
     /// 凭据管理器前缀、单实例通道与 Windows 未打包应用的通知 AUMID；同时作为主窗口的
     /// <see cref="WindowOptions.AppId"/>（未显式设置时）。
+    /// 可选的应用显示名称与图标路径 / URI 用于 Windows 未打包应用系统通知注册。
     /// </summary>
-    public AwAppBuilder UseAppId(string appId)
+    public AwAppBuilder UseAppId(string appId, string? displayName = null, string? iconUri = null)
     {
         ThrowIfDisposed();
         DesktopServices.AppId = appId;
         WindowOptions.AppId ??= appId;
-        return this;
-    }
-
-    /// <summary>
-    /// 设置应用标识以及可选的应用显示名称与图标路径 / URI（用于 Windows 未打包应用系统通知注册
-    /// <c>DisplayName</c> / <c>IconUri</c>）。
-    /// </summary>
-    public AwAppBuilder UseAppId(string appId, string? displayName, string? iconUri = null)
-    {
-        UseAppId(appId);
         if (displayName is not null) DesktopServices.AppDisplayName = displayName;
         if (iconUri is not null) DesktopServices.AppIconUri = iconUri;
         return this;
@@ -268,7 +230,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         // 拆成独立后台任务并行执行，与 MacPlatform / CreateWindow 重叠，最大限度缩短冷启动到首帧耗时。
         bool isMac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
         Task<RenderBackend>? parallelRenderer = null;
-        if (Renderer is null && !_explicitPlatform && (_preferGpu ?? true) && isMac)
+        if (Renderer is null && !_explicitPlatform && _preferGpu && isMac)
             parallelRenderer = Task.Run(static () => DesktopPlatform.CreateRenderer(preferGpu: true));
         bool warmFluent = AppTheme.Current is null;
         _ = Task.Run(static () => { _ = DefaultStyleSheet.Sheet; });
@@ -404,29 +366,17 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         }
     }
 
-    /// <summary>
-    /// 单窗口兼容入口：把 <paramref name="root"/> 作为主窗口内容，按 <see cref="UseWindowOptions"/> 的设置显示。
-    /// 新代码请用 <see cref="Run{TRoot}(string[], Action{WindowOptions})"/>（单窗口）或 <see cref="Run{TApp}(string[])"/>（自定义应用）。
-    /// </summary>
-    [Obsolete("Use Run<TRoot>(args) for a parameterless root, or Run(args, context => root) to pass a constructed view.")]
-    public int Run(Node root)
-    {
-        ThrowIfDisposed();
-        if (root is null) throw new ArgumentNullException(nameof(root));
-        return RunApplication(new SingleWindowApplication(() => root, WindowOptions), Array.Empty<string>());
-    }
-
-    DesktopHostContext PrimaryContext()
+    AppHostContext PrimaryContext()
     {
         var platform = EnsurePlatform();
-        return new DesktopHostContext(platform, EnsureRenderer(), EnsureTextEngine(platform));
+        return new AppHostContext(platform, EnsureRenderer(), EnsureTextEngine(platform));
     }
 
     void ConfigurePrimaryHost(UIHost host) =>
         ConfigureHostInstance(host, PrimaryContext());
 
     void ConfigureIndependentHost(UIHost host, PlatformBackend threadPlatform, RenderBackend threadRenderer) =>
-        ConfigureHostInstance(host, new DesktopHostContext(threadPlatform, threadRenderer, EnsureTextEngine(threadPlatform)), primary: false);
+        ConfigureHostInstance(host, new AppHostContext(threadPlatform, threadRenderer, EnsureTextEngine(threadPlatform)), primary: false);
 
     /// <summary>
     /// 默认渲染后端：自动检测的桌面平台用 GPU（不可用时各后端自动回退软件渲染，<c>--software</c> 强制软件）；
@@ -436,7 +386,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
     {
         if (Renderer is null)
         {
-            bool wantGpu = !_explicitPlatform && (_preferGpu ?? true);
+            bool wantGpu = !_explicitPlatform && _preferGpu;
             ReplaceOwnedRenderer(wantGpu
                 ? DesktopPlatform.CreateRenderer(preferGpu: true)
                 : new SoftwareRenderBackend());
@@ -447,15 +397,12 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
 
     PlatformBackend EnsurePlatform()
     {
-        if (_platform is null) ReplaceOwnedPlatform(DesktopPlatform.Create());
-        return _platform!;
-    }
-
-    void ReplaceOwnedPlatform(PlatformBackend platform)
-    {
-        if (_ownsPlatform && _platform is IDisposable disposable) disposable.Dispose();
-        _platform = platform;
-        _ownsPlatform = true;
+        if (_platform is null)
+        {
+            _platform = DesktopPlatform.Create();
+            _ownsPlatform = true;
+        }
+        return _platform;
     }
 
     static RenderBackend CreateIndependentRenderer(RenderBackend primaryRenderer, IndependentWindowRendererMode mode, RenderCacheOptions? cacheOptions)
@@ -472,27 +419,6 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         return renderer;
     }
 
-    /// <summary>兼容 <see cref="Run(Node)"/>：初始化完成时把根节点按原样的窗口选项放进主窗口。</summary>
-    sealed class SingleWindowApplication : Application
-    {
-        readonly Func<Node> _root;
-        readonly WindowOptions _options;
-
-        public SingleWindowApplication(Func<Node> root, WindowOptions options)
-        {
-            _root = root;
-            _options = options;
-        }
-
-        public override void OnFrameworkInitializationCompleted()
-        {
-            if (Lifetime is not DesktopApplicationLifetime lifetime)
-                throw new InvalidOperationException("The single-window entry point requires a desktop application lifetime.");
-            var options = _options.Clone();
-            lifetime.MainWindow = new Window(options) { Content = _root() };
-        }
-    }
-
     /// <summary>释放构建器创建的资源：它自己创建的渲染后端（基类）与平台后端。</summary>
     protected override void Dispose(bool disposing)
     {
@@ -501,14 +427,5 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         if (_ownsPlatform && _platform is IDisposable disposablePlatform) disposablePlatform.Dispose();
         _platform = null;
         _ownsPlatform = false;
-    }
-}
-
-/// <summary>传递给 <see cref="AwAppBuilder.ConfigureHost(Action{UIHost, DesktopHostContext})"/> 的组合根上下文。</summary>
-public sealed class DesktopHostContext : AppHostContext
-{
-    internal DesktopHostContext(PlatformBackend platform, RenderBackend renderer, TextEngine textEngine)
-        : base(platform, renderer, textEngine)
-    {
     }
 }

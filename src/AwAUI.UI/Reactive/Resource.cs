@@ -235,9 +235,6 @@ public sealed class Resource<T> : IDisposable
         return loader is null ? Task.CompletedTask : Load(loader);
     }
 
-    /// <summary><see cref="Reload"/> 的别名。</summary>
-    public Task Refresh() => Reload();
-
     /// <summary>
     /// 取消进行中的加载（若有）：结果不会再被写入，快照保持原状（取消不会被当作失败），并清除
     /// <see cref="IsReloading"/>。之后可以 <see cref="Reload"/> 或 <see cref="Load"/>。

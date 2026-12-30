@@ -11,7 +11,7 @@ public class ReactiveAndHoistingTests
         Assert.False(a.HasErrors, string.Join("\n", a.Diagnostics));
         return CSharpEmitter.Emit(a, new CSharpEmitOptions
         {
-            EmitLineDirectives = false,
+            LineDirectiveMode = LineDirectiveMode.None,
             DirectBindings = directBindings,
             HoistStaticSubtrees = hoistStatic,
         });

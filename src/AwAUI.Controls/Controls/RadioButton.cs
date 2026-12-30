@@ -45,7 +45,7 @@ public sealed partial class RadioButton : Control
     /// <summary>The validation message shown when <see cref="Invalid"/> is set outside a form.</summary>
     public string? ValidationMessage { get; set; }
 
-    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    /// <summary>Disables the control.</summary>
     public bool Disabled { get; set; }
 
     /// <summary>Prevents user interaction from changing the selection while keeping the control focusable.</summary>
@@ -59,7 +59,6 @@ public sealed partial class RadioButton : Control
     /// <summary>Reports a change from an uncontrolled activation or requests selection of a controlled radio.</summary>
     public Action<bool>? IsCheckedChanged { get; set; }
 
-    public bool IsEnabled { get; set; } = true;
     public NodeList? Children { get; set; }
 
     protected override Node Build()
@@ -77,7 +76,7 @@ public sealed partial class RadioButton : Control
             indicator.Children.Add(mark);
         }
 
-        var button = ControlParts.BinaryButton(Role.Radio, selected, IsEnabled && !Disabled, indicator, Children);
+        var button = ControlParts.BinaryButton(Role.Radio, selected, !Disabled, indicator, Children);
         button.OnKeyDown = Move;
         Apply(button, "aw-radio-button");
         button.TabIndex = _group is null || ReferenceEquals(_group.TabStop, this) ? 0 : -1;
@@ -94,7 +93,7 @@ public sealed partial class RadioButton : Control
             return null;
         }, form, GroupName, Name, IsChecked.HasValue, requested);
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
-            FormValue, FormValue(), SetFormValue, !IsEnabled || Disabled, ReadOnly);
+            FormValue, FormValue(), SetFormValue, Disabled, ReadOnly);
         return new Fragment([button, _form.BuildMessage(invalid, validationMessage)]);
     }
 

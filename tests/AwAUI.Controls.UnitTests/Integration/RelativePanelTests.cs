@@ -31,7 +31,7 @@ public class RelativePanelTests
         });
 
         // 面板高 = b 的下边缘 40 + 30；后续兄弟从面板下方开始
-        Assert.Equal(40, h.ById("b").GetBoundingRect().Top, 2);
+        Assert.Equal(40, h.ById("b").BoundingRect.Top, 2);
         Assert.Equal(70, h.ById("after").GetBoundingClientRect().Top, 2);
     }
 
@@ -60,9 +60,9 @@ public class RelativePanelTests
         });
 
         // 与面板底对齐的子项从面板起点参与范围计算：面板恰好容纳它，不会随面板高度反复增长
-        Assert.Equal(40, h.ById("bottom").GetBoundingRect().Height, 2);
+        Assert.Equal(40, h.ById("bottom").BoundingRect.Height, 2);
         Assert.Equal(40, h.ById("after").GetBoundingClientRect().Top, 2);
-        Assert.Equal(0, h.ById("bottom").GetBoundingRect().Top, 2);
+        Assert.Equal(0, h.ById("bottom").BoundingRect.Top, 2);
     }
 
     [Fact]
@@ -79,7 +79,7 @@ public class RelativePanelTests
         });
 
         var panel = h.FindAll(e => e.GetAttribute("part") == "panel").Single();
-        Assert.Equal(120, panel.GetBoundingRect().Height, 2);
+        Assert.Equal(120, panel.BoundingRect.Height, 2);
     }
 
     [Fact]
@@ -103,7 +103,7 @@ public class RelativePanelTests
 
         // 行中的 auto 宽按子项范围收缩：b 的右边缘 80 + 50
         var panel = h.FindAll(e => e.GetAttribute("part") == "panel").Single();
-        Assert.Equal(130, panel.GetBoundingRect().Width, 2);
-        Assert.Equal(80, h.ById("b").GetBoundingRect().Left, 2);
+        Assert.Equal(130, panel.BoundingRect.Width, 2);
+        Assert.Equal(80, h.ById("b").BoundingRect.Left, 2);
     }
 }

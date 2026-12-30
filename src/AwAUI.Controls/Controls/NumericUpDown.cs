@@ -63,10 +63,6 @@ public sealed partial class NumericUpDown : Control
     /// <summary>Clamp typed values into <see cref="Minimum"/> and <see cref="Maximum"/> when the field is committed.</summary>
     public bool ClipValueToMinMax { get; set; }
 
-    public bool IsReadOnly { get; set; }
-
-    public bool IsEnabled { get; set; } = true;
-
     /// <summary>The form field name. A named control registers with the nearest <see cref="FormContext"/>.</summary>
     public string? Name { get; set; }
 
@@ -88,10 +84,10 @@ public sealed partial class NumericUpDown : Control
     /// <summary>The validation message shown when invalid outside form validation.</summary>
     public string? ValidationMessage { get; set; }
 
-    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    /// <summary>Disables the control.</summary>
     public bool Disabled { get; set; }
 
-    /// <summary>Makes the control read-only. This is additive with the legacy <see cref="IsReadOnly"/> property.</summary>
+    /// <summary>Makes the control read-only.</summary>
     public bool ReadOnly { get; set; }
 
     public string? Watermark { get; set; }
@@ -105,7 +101,7 @@ public sealed partial class NumericUpDown : Control
         var form = UseFormContext();
         double? value = _value.Sync(Value.HasValue, Value.GetValueOrDefault(), DefaultValue ?? 0, ValueChanged);
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
-            () => _value.Value, value, input => _value.Set(FormDouble(input)), !IsEnabled || Disabled, IsReadOnly || ReadOnly);
+            () => _value.Value, value, input => _value.Set(FormDouble(input)), Disabled, ReadOnly);
         double? clamped = value is { } current ? Clamp(current) : null;
         bool localInvalid = _invalid || Invalid;
         bool invalid = _form.IsInvalid(localInvalid);
@@ -116,8 +112,8 @@ public sealed partial class NumericUpDown : Control
             Role = Role.TextBox,
             Value = _editing ? _editText : Format(clamped),
             Placeholder = Watermark,
-            ReadOnly = IsReadOnly || ReadOnly,
-            Disabled = !IsEnabled || Disabled,
+            ReadOnly = ReadOnly,
+            Disabled = Disabled,
             InputType = "text",
             OnInput = e => OnInput(e),
             OnChange = _ => Commit(),
@@ -136,7 +132,7 @@ public sealed partial class NumericUpDown : Control
 
         var root = new Div { Children = [box] };
         root.Attributes["role"] = "group";
-        root.Attributes["data-disabled"] = IsEnabled && !Disabled ? null : "";
+        root.Attributes["data-disabled"] = Disabled ? "" : null;
         root.Attributes["data-invalid"] = invalid ? "true" : null;
 
         if (ShowButtonSpinner)
@@ -160,11 +156,11 @@ public sealed partial class NumericUpDown : Control
         indicator.Attributes["aria-hidden"] = "true";
         var button = new UIButton
         {
-            Disabled = !IsEnabled || Disabled || IsReadOnly || ReadOnly,
+            Disabled = Disabled || ReadOnly,
             Children = [indicator],
             OnClick = e =>
             {
-                if (e.DefaultPrevented || IsReadOnly) return;
+                if (e.DefaultPrevented || ReadOnly) return;
                 e.PreventDefault();
                 Step(direction);
             },
@@ -178,7 +174,7 @@ public sealed partial class NumericUpDown : Control
 
     void OnInput(InputEvent e)
     {
-        if (IsReadOnly) return;
+        if (ReadOnly) return;
         _editing = true;
         _editText = e.Value;
         _invalid = !TryParse(e.Value, out _);
@@ -212,7 +208,7 @@ public sealed partial class NumericUpDown : Control
 
     void OnKeyDown(KeyEvent e)
     {
-        if (e.DefaultPrevented || e.Modifiers != KeyModifiers.None) return;
+        if (Disabled || ReadOnly || e.DefaultPrevented || e.Modifiers != KeyModifiers.None) return;
         if (e.Key == "Enter" || e.Key == "Tab")
         {
             Commit();

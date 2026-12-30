@@ -278,7 +278,7 @@ public class ComponentRefTests
         var compiled = MarkupCompiler.Compile(
             "@using ThirdParty\n<Spreadsheet @ref=\"_sheet\" Workbook=\"@_book\" />",
             "Host.awaui",
-            new CSharpEmitOptions { Namespace = "App", EmitLineDirectives = false, Catalog = catalog });
+            new CSharpEmitOptions { Namespace = "App", LineDirectiveMode = LineDirectiveMode.None, Catalog = catalog });
 
         Assert.False(compiled.HasErrors, string.Join("\n", compiled.Diagnostics));
         Assert.DoesNotContain(compiled.Diagnostics, d => d.Code == DiagnosticCodes.NotSupportedByRuntime);

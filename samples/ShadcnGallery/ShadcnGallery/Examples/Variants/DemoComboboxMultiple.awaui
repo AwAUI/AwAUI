@@ -1,4 +1,4 @@
-<Combobox Multiple ShowClear DefaultValues="@Selected" Placeholder="Select frameworks" Class="w-full max-w-xs">
+<Combobox Multiple Clearable DefaultValues="@Selected" Placeholder="Select frameworks" Class="w-full max-w-xs">
     <ComboboxEmpty Text="No items found." />
     <ComboboxGroup>
         <ComboboxItem Value="next.js">Next.js</ComboboxItem>

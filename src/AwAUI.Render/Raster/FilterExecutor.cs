@@ -422,22 +422,6 @@ internal sealed unsafe class FilterExecutor
         buf[o + 3] = ScalarKernels.ToByte(v.W);
     }
 
-    /// <summary>颜色矩阵：反预乘 → 矩阵 → 钳制 → 预乘（与着色器 filterPass 的操作 0 相同）。</summary>
-    internal static Vector4 ApplyMatrix(Vector4 c, float[] m)
-    {
-        float a = c.W;
-        float r = 0, g = 0, b = 0;
-        if (a > 0)
-        {
-            r = c.X / a; g = c.Y / a; b = c.Z / a;
-        }
-        float nr = Clamp01(m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4]);
-        float ng = Clamp01(m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9]);
-        float nb = Clamp01(m[10] * r + m[11] * g + m[12] * b + m[13] * a + m[14]);
-        float na = Clamp01(m[15] * r + m[16] * g + m[17] * b + m[18] * a + m[19]);
-        return new Vector4(nr * na, ng * na, nb * na, na);
-    }
-
     static float Clamp01(float v) => v > 0 ? (v < 1 ? v : 1) : 0;
 
     void ColorMatrix(byte[] src, PixelRect inRect, byte[] dst, PixelRect outRect, float[] m)

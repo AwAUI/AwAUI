@@ -217,15 +217,6 @@ internal sealed class ClipState
         MaskRect = maskRect;
     }
 
-    public ClipState(PixelRect bounds, RoundRectMask roundMask, ClipState? parent, int roundOffsetX = 0, int roundOffsetY = 0)
-    {
-        Bounds = bounds;
-        RoundMask = roundMask;
-        Parent = parent;
-        _roundOffsetX = roundOffsetX;
-        _roundOffsetY = roundOffsetY;
-    }
-
     int _roundOffsetX;
     int _roundOffsetY;
 
@@ -295,19 +286,6 @@ internal sealed class ClipState
             int offset = (y - MaskRect.Y) * MaskRect.Width + (x - MaskRect.X);
             Kernels.Multiply(coverage, new ReadOnlySpan<float>(Mask, offset, coverage.Length));
         }
-    }
-
-    /// <summary>
-    /// 收缩裁剪矩形。新的裁剪覆盖当前裁剪（交集不变）时直接返回当前实例：局部重绘时损伤矩形通常远小于各元素的裁剪，
-    /// 每条 ClipRect 都不必分配。
-    /// </summary>
-    public ClipState WithBounds(PixelRect bounds)
-    {
-        var intersection = Bounds.Intersect(bounds);
-        if (intersection.Equals(Bounds)) return this;
-        return RoundMask is not null
-            ? new ClipState(intersection, RoundMask, Parent, _roundOffsetX, _roundOffsetY)
-            : new ClipState(intersection, Mask, MaskRect);
     }
 
     /// <summary>配合外部帧内对象池收缩裁剪矩形，零堆分配。</summary>

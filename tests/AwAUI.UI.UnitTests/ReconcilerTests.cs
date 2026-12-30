@@ -16,6 +16,14 @@ partial class ListHost : Component
 
 public class ReconcilerTests
 {
+    [Fact]
+    public void NodeList_ConvertsStringsAndIgnoresNull()
+    {
+        string? missing = null;
+        var nodes = new NodeList { "hello", missing, null };
+        Assert.Equal("hello", Assert.IsType<TextNode>(Assert.Single(nodes)).Text);
+    }
+
     static (UIRoot root, Element host, RecordingObserver obs, State<Func<Node[]>> items) Setup(Func<Node[]> initial)
     {
         var items = new State<Func<Node[]>>(() => initial);

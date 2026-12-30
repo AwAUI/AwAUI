@@ -11,7 +11,7 @@ public class MediaElementTests
 {
     static CompileResultView Compile(string text)
     {
-        var c = MarkupCompiler.Compile(text, "M.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
+        var c = MarkupCompiler.Compile(text, "M.awaui", new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
         return new CompileResultView(c.GeneratedCode, c.Diagnostics.ToList());
     }
 

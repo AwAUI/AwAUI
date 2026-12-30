@@ -1970,14 +1970,4 @@ public static class AwApp
         host.Mount(root, configure);
         return host;
     }
-
-    /// <summary>创建宿主并运行平台消息循环，直到窗口关闭。</summary>
-    [Obsolete("Use AwAppBuilder.Create().Run<TRoot>(args), or another platform's app builder. For a host without a message loop use CreateHost.")]
-    public static void Run(PlatformBackend platform, WindowOptions options, RenderBackend backend, TextEngine textEngine,
-        Node root, params StyleSheet[] styleSheets)
-    {
-        var host = CreateHost(platform, options, backend, textEngine, root, styleSheets);
-        host.Closed += _ => platform.Exit();
-        platform.Run();
-    }
 }

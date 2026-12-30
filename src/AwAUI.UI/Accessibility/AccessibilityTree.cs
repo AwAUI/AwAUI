@@ -455,7 +455,7 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
 
     public override void OnChildInserted(Element parent, Element child) => Invalidate();
     public override void OnChildRemoved(Element parent, Element child) => Invalidate();
-    public override void OnChildMoved(Element parent, Element child) => Invalidate();
+    public override void OnChildMoved(Element parent, Element child, Element? before) => Invalidate();
     public override void OnIdChanged(Element element, string? oldId) => Invalidate();
     public override void OnClassesChanged(Element element) => Invalidate();
     public override void OnAttributeChanged(Element element, string name, string? oldValue) => Invalidate();

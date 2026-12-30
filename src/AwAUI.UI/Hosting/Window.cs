@@ -659,28 +659,6 @@ public sealed class Window
     /// <summary>本窗口的平台窗口；尚未显示或已关闭时为 null。</summary>
     internal WindowImpl? Impl => _host?.Window;
 
-    /// <summary>文件与目录选择器；平台不支持时为 null。</summary>
-    [Obsolete("Use Platform.Files; it is never null and binds this window as the dialog owner.")]
-    public StorageProvider? StorageProvider => Supported(Platform.Files);
-
-    /// <summary>打开 URI / 文件；平台不支持时为 null。</summary>
-    [Obsolete("Use Platform.Launcher.")]
-    public Launcher? Launcher => Supported(Platform.Launcher);
-
-    /// <summary>系统通知服务；平台不支持时为 null。</summary>
-    [Obsolete("Use Platform.Notifications.")]
-    public NotificationService? Notifications => Supported(Platform.Notifications);
-
-    /// <summary>原生菜单栏（Win32 / X11 为窗口级，macOS 为应用级）；平台不支持时为 null。</summary>
-    [Obsolete("Use Platform.MenuBar.")]
-    public NativeMenuBar? MenuBar => Supported(Platform.MenuBar);
-
-    static T? Supported<T>(T service) where T : class => service switch
-    {
-        StorageProvider { IsSupported: false } or Launcher { IsSupported: false } or NotificationService { IsSupported: false } or NativeMenuBar { IsSupported: false } => null,
-        _ => service,
-    };
-
     /// <summary>系统外观与输入设置；平台不提供（或窗口尚未显示）时为 null。</summary>
     public PlatformSettings? PlatformSettings => _host?.PlatformSettings;
 

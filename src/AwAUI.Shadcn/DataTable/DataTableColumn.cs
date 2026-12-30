@@ -52,24 +52,8 @@ public sealed class DataTableColumn<T>
     /// <summary>Cell value. Rendered as text when <see cref="Cell"/> is null, and used by sorting and filtering.</summary>
     public Func<T, object?>? Value { get; set; }
 
-    bool _enableSorting;
-
-    /// <summary>
-    /// When true, the header becomes a button that toggles the sort. Alias of <see cref="EnableSorting"/>;
-    /// both names address the same flag.
-    /// </summary>
-    public bool Sortable
-    {
-        get => _enableSorting;
-        set => _enableSorting = value;
-    }
-
-    /// <summary>TanStack-style spelling of <see cref="Sortable"/>; both names address the same flag.</summary>
-    public bool EnableSorting
-    {
-        get => _enableSorting;
-        set => _enableSorting = value;
-    }
+    /// <summary>When true, the header becomes a button that toggles the sort.</summary>
+    public bool EnableSorting { get; set; }
 
     /// <summary>
     /// Whether the column is rendered. Defaults to true. The effective value can also be changed

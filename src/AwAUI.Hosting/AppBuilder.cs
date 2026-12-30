@@ -272,15 +272,6 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         return Self;
     }
 
-    /// <summary>使用默认字体集合与默认整形器创建文本引擎（默认行为，通常不需要调用）。</summary>
-    [Obsolete("The default text engine is used automatically; remove the call. Use ConfigureFonts(...) to add fonts.")]
-    public TSelf UseDefaultTextEngine()
-    {
-        ThrowIfDisposed();
-        _textEngine = CreateDefaultTextEngine(null);
-        return Self;
-    }
-
     /// <summary>返回文本引擎，必要时用 <see cref="CreateFontCollection"/> 与 <see cref="ConfigureFonts"/> 创建。</summary>
     /// <param name="platform">已就绪的平台；平台提供自己的系统字体来源时（例如 iOS）用于创建字体集合。</param>
     protected TextEngine EnsureTextEngine(PlatformBackend? platform = null) => _textEngine ??= CreateDefaultTextEngine(platform);
@@ -465,7 +456,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     /// 单视图平台由 <see cref="AttachSingleView(Func{AppHostContext, Application}, WindowImpl, PlatformBackend, RenderBackend, string[])"/>
     /// 分成挂载前后两段调用。
     /// </summary>
-    /// <param name="context">传给带上下文回调的对象；派生类可以传自己的子类（例如桌面的 <c>DesktopHostContext</c>）。</param>
+    /// <param name="context">传给带上下文回调的对象；派生类可以传自己的子类。</param>
     protected void ConfigureHostInstance(UIHost host, AppHostContext context, bool primary = true)
     {
         ConfigureHostBeforeMount(host, context, primary);

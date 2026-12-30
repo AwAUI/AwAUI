@@ -33,8 +33,6 @@ public sealed partial class Slider : Control
     /// <summary>Formats the current value for assistive technology, including in uncontrolled mode.</summary>
     public Func<double, string?>? FormatValueText { get; set; }
 
-    public bool IsEnabled { get; set; } = true;
-
     /// <summary>The form field name. A named control registers with the nearest <see cref="FormContext"/>.</summary>
     public string? Name { get; set; }
 
@@ -56,7 +54,7 @@ public sealed partial class Slider : Control
     /// <summary>The validation message shown when <see cref="Invalid"/> is set outside a form.</summary>
     public string? ValidationMessage { get; set; }
 
-    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    /// <summary>Disables the control.</summary>
     public bool Disabled { get; set; }
 
     /// <summary>Prevents user interaction from changing the value while keeping the control focusable.</summary>
@@ -65,11 +63,11 @@ public sealed partial class Slider : Control
     protected override Node Build()
     {
         var form = UseFormContext();
-        var root = Apply(new UIButton { Role = Role.Slider, Disabled = !IsEnabled || Disabled }, "aw-slider");
+        var root = Apply(new UIButton { Role = Role.Slider, Disabled = Disabled }, "aw-slider");
         var parts = _slider.Attach(root, Minimum, Maximum, SmallChange, Value, DefaultValue, ValueChanged, ValueText, FormatValueText, ReadOnly);
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
             () => _slider.CurrentValue, _slider.CurrentValue, input => _slider.SetCurrentValue(Convert.ToDouble(input, System.Globalization.CultureInfo.InvariantCulture)),
-            !IsEnabled || Disabled, ReadOnly);
+            Disabled, ReadOnly);
         parts.Track.Attributes["part"] = "track";
         parts.Range.Attributes["part"] = "range";
         parts.Thumb.Attributes["part"] = "thumb";

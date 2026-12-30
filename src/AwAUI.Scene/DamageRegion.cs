@@ -124,9 +124,6 @@ public sealed class DamageRegion
         return new DamageRegion(list);
     }
 
-    /// <summary>与 <see cref="Union(PixelRect)"/> 相同（「合并损伤矩形」的别名）。</summary>
-    public DamageRegion Merge(PixelRect rect) => Union(rect);
-
     /// <summary>把相交的矩形合并成它们的包围盒，直到没有相交的矩形为止。用于把损伤列表压小。</summary>
     public DamageRegion Coalesce()
     {

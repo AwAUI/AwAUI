@@ -350,14 +350,6 @@ public sealed class UIRoot
     /// </summary>
     public PlatformServices Platform => Host?.Platform ?? Application.Current?.Platform ?? PlatformServices.Detached;
 
-    /// <summary>平台 URI / 文件启动器（由宿主窗口提供）；无窗口时为 null。</summary>
-    [Obsolete("Use Platform.Launcher.")]
-    public Launcher? Launcher => Host?.Platform.Launcher is { IsSupported: true } launcher ? launcher : null;
-
-    /// <summary>平台文件选择与保存服务（由宿主窗口提供）；无窗口时为 null。</summary>
-    [Obsolete("Use Platform.Files.")]
-    public StorageProvider? StorageProvider => Host?.Platform.Files is { IsSupported: true } files ? files : null;
-
     /// <summary>已执行的帧数（每次 <see cref="RunFrame"/> 加一）。</summary>
     public long FrameNumber { get; private set; }
 

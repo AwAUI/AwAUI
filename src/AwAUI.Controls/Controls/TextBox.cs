@@ -30,13 +30,13 @@ public sealed partial class TextBox : Control
     /// <summary>The validation message shown when <see cref="Invalid"/> is set outside a form.</summary>
     public string? ValidationMessage { get; set; }
 
-    /// <summary>Marks the control invalid. This is additive with the legacy <see cref="IsInvalid"/> property.</summary>
+    /// <summary>Marks the control invalid.</summary>
     public bool Invalid { get; set; }
 
-    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    /// <summary>Disables the control.</summary>
     public bool Disabled { get; set; }
 
-    /// <summary>Makes the control read-only. This is additive with the legacy <see cref="IsReadOnly"/> property.</summary>
+    /// <summary>Makes the control read-only.</summary>
     public bool ReadOnly { get; set; }
 
     public string? Text { get; set; }
@@ -44,10 +44,7 @@ public sealed partial class TextBox : Control
     public Action<string>? TextChanged { get; set; }
     public string? Watermark { get; set; }
     public bool AcceptsReturn { get; set; }
-    public bool IsReadOnly { get; set; }
-    public bool IsEnabled { get; set; } = true;
     public bool IsPassword { get; set; }
-    public bool IsInvalid { get; set; }
     public Node? InnerLeftContent { get; set; }
     public Node? InnerRightContent { get; set; }
     public Action<SubmitEvent>? OnSubmit { get; set; }
@@ -58,10 +55,10 @@ public sealed partial class TextBox : Control
         string text = _text.Sync(Text, DefaultText, TextChanged);
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
             () => _text.Value, text, value => _text.Set(value as string ?? value?.ToString() ?? ""),
-            !IsEnabled || Disabled, IsReadOnly || ReadOnly);
+            Disabled, ReadOnly);
 
-        bool invalid = _form.IsInvalid(IsInvalid || Invalid);
-        string? validationMessage = _form.ValidationMessage(IsInvalid || Invalid, ValidationMessage);
+        bool invalid = _form.IsInvalid(Invalid);
+        string? validationMessage = _form.ValidationMessage(Invalid, ValidationMessage);
         Input input = AcceptsReturn && !IsPassword ? new TextArea() : new Input();
         input.Id = Id;
         input.Ref = Ref;
@@ -69,8 +66,8 @@ public sealed partial class TextBox : Control
         input.Role = Role.TextBox;
         input.Value = text;
         input.Placeholder = Watermark;
-        input.ReadOnly = IsReadOnly || ReadOnly;
-        input.Disabled = !IsEnabled || Disabled;
+        input.ReadOnly = ReadOnly;
+        input.Disabled = Disabled;
         input.InputType = IsPassword ? "password" : null;
         input.OnSubmit = OnSubmit;
         input.Attributes["part"] = "input";

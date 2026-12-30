@@ -2,6 +2,25 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## 未发布
+
+### 破坏性变更
+
+- Controls 的 `CheckBox`、`ComboBox`、`MaskedTextBox`、`NumericUpDown`、`RadioButton`、`Slider`、`TextBox` 统一使用 `Disabled`。将 `IsEnabled = enabled` 改为 `Disabled = !enabled`；原来同时设置两者时用 `Disabled = disabled || !enabled`。`NumericUpDown.IsReadOnly` 改用 `ReadOnly`，只读状态也阻止键盘调值。
+- Shadcn `Calendar` 与 `DatePicker`：`FromDate` / `ToDate` 改用 `MinDate` / `MaxDate`，`IsDateDisabled` 改用 `DisabledDates`（多个条件用 `||` 合并）。仅 `Calendar`：`Month` / `DefaultMonth` 改用 `DisplayDate` / `DefaultDisplayDate`，`MonthChanged` 与 `OnMonthChange` 请合并到 `DisplayDateChanged`，`ShowWeekNumber` 改用 `ShowWeekNumbers`。
+- Shadcn `Combobox` 不再转换 `Command` 子组件。请直接传入 `ComboboxItem`、`ComboboxGroup`（`Heading` 改为 `Label`）、`ComboboxSeparator`、`ComboboxEmpty`，移除 `CommandList` 外层。`Combobox.ShowClear` 改用 `Clearable`。`DataTableColumn<T>.Sortable` 改用 `EnableSorting`。
+- `TextBox`、`MaskedTextBox` 的 `IsReadOnly` 改用 `ReadOnly`，`TextBox.IsInvalid` 改用 `Invalid`。原先同时设置新旧属性时，请将两个条件用 `||` 合并。`FormFieldState.ValidationMessage` 改用 `Error`。
+- Shadcn 的 `TraceLabel`、`TraceItem`、`TraceTrigger`、`TraceContent` 分别改用 `TraceTitle`、`TraceCollapsible`、`TraceCollapsibleTrigger`、`TraceCollapsibleContent`；`TraceContent.ForceMount` 改用 `TraceCollapsibleContent.KeepMounted`。
+- `Resource<T>` 和 `AsyncResource<T>` 的 `Refresh()` 改用 `Reload()`。
+- 桌面端 `ConfigureHost` 统一使用 `AppHostContext`，移除空子类 `DesktopHostContext`。`UseGpuRenderer(bool preferGpu = true)` 与 `UseAppId(string appId, string? displayName = null, string? iconUri = null)` 分别合并原有重载。普通调用方式不变；引用旧签名的程序集需重新编译，绑定旧签名的方法组请改用 lambda。
+- `NodeList.Add` 统一接收 `Node?`，字符串仍隐式转换为文本节点，`null` 仍被忽略。使用命名参数的调用请将 `text:` 改为 `node:`。
+- `ElementTreeObserver.OnChildMoved` 只保留三参数版本。重写时请添加 `Element? before`，为 `null` 表示移到末尾。
+- 移除 `CSharpEmitOptions.EmitLineDirectives`，请设置 `LineDirectiveMode`：`false` 对应 `None`，`true` 对应 `Classic`（默认）。
+- `Element.GetBoundingRect()` 改用 `BoundingRect` 属性。
+- `DamageRegion.Merge(rect)` 改用 `Union(rect)`；`AwAUI.Diagnostics.Inspection.SourceLocation.FilePath` 改用 `File`。
+- 移除已弃用的 `UsePlatformDetect()`、`UseDefaultTextEngine()`、`AwAppBuilder.Run(Node)` 和 `AwApp.Run(...)`，以及 `Window` 和 `UIRoot` 上的六个平台服务快捷属性。请参阅[迁移表](docs/getting-started.md#10-从旧写法迁移)。
+- `HotReloadFeature.LegacyEnvironmentVariableName` 不再公开，请使用 `HotReloadFeature.EnvironmentVariableName`。运行时仍读取旧环境变量 `AwAUI_HOTRELOAD`。
+
 ## [0.3.32] - 2026-12-29
 
 `0.3` 系列的第 32 个补丁版，新增基于 `UseRemoteDevTools()` 通道的 Android / 移动端及远程设备热重载支持，无需 `DOTNET_STARTUP_HOOKS` 即可在非 AOT CoreCLR Debug 构建上热替换 `.awaui`、`.css` 与纯 C# 组件并保留组件状态。
@@ -663,7 +682,7 @@ AwAUI 0.3.0 正式版发布。本版本整合了 `0.3.0-preview.1` 与 `0.3.0-pr
 | `AppBuilder.UseDefaultTextEngine()` | 删除调用（默认文本引擎自动生效）；追加字体用 `ConfigureFonts(...)` |
 | `AwAppBuilder.UsePlatformDetect()` | 删除调用（平台检测是默认行为） |
 | `AwAppBuilder.Run(Node root)` | `Run<TRoot>(args)`，或 `Run(args, context => root)` |
-| `UIHost.Run(...)` | `AwAppBuilder.Create().Run<TRoot>(args)`（或其他平台的构建器）；没有消息循环时用 `UIHost.CreateHost(...)` |
+| `AwApp.Run(...)` | `AwAppBuilder.Create().Run<TRoot>(args)`（或其他平台的构建器）；没有消息循环时用 `AwApp.CreateHost(...)` |
 | `Window.StorageProvider` / `Launcher` / `Notifications` / `MenuBar` | `Platform.Files` / `Platform.Launcher` / `Platform.Notifications` / `Platform.MenuBar` |
 | `UIRoot.StorageProvider` / `UIRoot.Launcher` | `Platform.Files` / `Platform.Launcher` |
 | 环境变量 `AwAUI_HOTRELOAD` | `AWAUI_HOTRELOAD`（旧名仍会读取） |

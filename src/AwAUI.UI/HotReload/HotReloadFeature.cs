@@ -19,8 +19,7 @@ public static class HotReloadFeature
     public const string EnvironmentVariableName = "AWAUI_HOTRELOAD";
 
     /// <summary>旧的混合大小写写法。macOS / Linux 上环境变量区分大小写，为兼容已有脚本仍然读取。</summary>
-    [Obsolete("Use AWAUI_HOTRELOAD (EnvironmentVariableName). The mixed-case name is still read for compatibility.")]
-    public const string LegacyEnvironmentVariableName = "AwAUI_HOTRELOAD";
+    private const string LegacyEnvironmentVariableName = "AwAUI_HOTRELOAD";
 
     /// <summary>dotnet watch / 调试器启用程序集可修改性的环境变量名；只有值为 <c>debug</c> 时才启用热重载。</summary>
     public const string ModifiableAssembliesVariableName = "DOTNET_MODIFIABLE_ASSEMBLIES";
@@ -43,9 +42,7 @@ public static class HotReloadFeature
 
     static bool IsEnabledFromEnvironment() =>
         IsEnvironmentFlagSet(EnvironmentVariableName) ||
-#pragma warning disable CS0618 // 兼容旧的环境变量名
         IsEnvironmentFlagSet(LegacyEnvironmentVariableName) ||
-#pragma warning restore CS0618
         string.Equals(
             Environment.GetEnvironmentVariable(ModifiableAssembliesVariableName),
             "debug",

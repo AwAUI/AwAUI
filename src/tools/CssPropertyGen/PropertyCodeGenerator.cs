@@ -877,7 +877,8 @@ internal static class PropertyCodeGenerator
         w.Line("static StyleDifference DiffGroups(ComputedStyle a, ComputedStyle b)");
         w.Open();
         w.Line("var d = StyleDifference.None;");
-        foreach (var g in groups) w.Line($"if (!ReferenceEquals(a.{g.Prop}, b.{g.Prop})) d |= Diff{g.Name}(a.{g.Prop}, b.{g.Prop});");
+        // 条件表达式避免 Debug 编译为每个分组的 if 分配一个布尔局部变量。
+        foreach (var g in groups) w.Line($"d |= ReferenceEquals(a.{g.Prop}, b.{g.Prop}) ? StyleDifference.None : Diff{g.Name}(a.{g.Prop}, b.{g.Prop});");
         w.Line("return d;");
         w.Close();
         foreach (var g in groups)

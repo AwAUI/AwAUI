@@ -87,7 +87,6 @@ public sealed partial class CheckBox : Control
     public bool? DefaultIsChecked { get; set; } = false;
     public Action<bool?>? IsCheckedChanged { get; set; }
     public bool IsThreeState { get; set; }
-    public bool IsEnabled { get; set; } = true;
 
     /// <summary>The form field name. A named control registers with the nearest <see cref="FormContext"/>.</summary>
     public string? Name { get; set; }
@@ -110,7 +109,7 @@ public sealed partial class CheckBox : Control
     /// <summary>The validation message shown when <see cref="Invalid"/> is set outside a form.</summary>
     public string? ValidationMessage { get; set; }
 
-    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    /// <summary>Disables the control.</summary>
     public bool Disabled { get; set; }
 
     /// <summary>Prevents user interaction from changing the checked state while keeping the control focusable.</summary>
@@ -123,7 +122,7 @@ public sealed partial class CheckBox : Control
         var form = UseFormContext();
         bool? value = _checked.Sync(_hasCheckedProp, _checkedProp, DefaultIsChecked, IsCheckedChanged);
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
-            () => _checked.Value, value, input => _checked.Set(FormBoolean(input)), !IsEnabled || Disabled, ReadOnly);
+            () => _checked.Value, value, input => _checked.Set(FormBoolean(input)), Disabled, ReadOnly);
         var indicator = new Div();
         indicator.Attributes["part"] = "indicator";
         indicator.Attributes["aria-hidden"] = "true";
@@ -133,7 +132,7 @@ public sealed partial class CheckBox : Control
             mark.Attributes["part"] = "mark";
             indicator.Children.Add(mark);
         }
-        var button = ControlParts.BinaryButton(Role.CheckBox, value, IsEnabled && !Disabled, indicator, Children);
+        var button = ControlParts.BinaryButton(Role.CheckBox, value, !Disabled, indicator, Children);
         Apply(button, "aw-checkbox");
         bool invalid = _form.IsInvalid(Invalid);
         string? validationMessage = _form.ValidationMessage(Invalid, ValidationMessage);
@@ -156,7 +155,7 @@ public sealed partial class CheckBox : Control
     protected override bool PropsEqual(Component other) => other is CheckBox box && base.PropsEqual(other)
         && _hasCheckedProp == box._hasCheckedProp && _checkedProp == box._checkedProp
         && DefaultIsChecked == box.DefaultIsChecked && IsCheckedChanged == box.IsCheckedChanged
-        && IsThreeState == box.IsThreeState && IsEnabled == box.IsEnabled
+        && IsThreeState == box.IsThreeState
         && Name == box.Name && Required == box.Required && RequiredMessage == box.RequiredMessage
         && Equals(Validators, box.Validators) && Equals(AsyncValidators, box.AsyncValidators)
         && Invalid == box.Invalid && ValidationMessage == box.ValidationMessage && Disabled == box.Disabled && ReadOnly == box.ReadOnly
@@ -171,7 +170,6 @@ public sealed partial class CheckBox : Control
         DefaultIsChecked = box.DefaultIsChecked;
         IsCheckedChanged = box.IsCheckedChanged;
         IsThreeState = box.IsThreeState;
-        IsEnabled = box.IsEnabled;
         Name = box.Name;
         Required = box.Required;
         RequiredMessage = box.RequiredMessage;

@@ -19,7 +19,7 @@ public class HtmlCommentAndEnumTests
 
     static (string Code, List<MarkupDiagnostic> Diagnostics) Compile(string text)
     {
-        var c = MarkupCompiler.Compile(text, "M.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
+        var c = MarkupCompiler.Compile(text, "M.awaui", new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
         return (c.GeneratedCode, c.Diagnostics.ToList());
     }
 

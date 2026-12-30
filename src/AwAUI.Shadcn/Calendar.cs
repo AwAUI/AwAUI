@@ -72,8 +72,8 @@ public readonly record struct CalendarRange(DateTime Start, DateTime? End)
 /// completes it (clicking an earlier day swaps the endpoints).
 /// </para>
 /// <para>
-/// The visible month is controlled through <see cref="DisplayDate"/> (alias <see cref="Month"/>) or starts at
-/// <see cref="DefaultDisplayDate"/> (alias <see cref="DefaultMonth"/>); <see cref="NumberOfMonths"/> renders several
+/// The visible month is controlled through <see cref="DisplayDate"/> or starts at
+/// <see cref="DefaultDisplayDate"/>; <see cref="NumberOfMonths"/> renders several
 /// consecutive months. Days outside the month, today, disabled dates, and an optional date predicate are reflected in
 /// <c>data-*</c> attributes and ARIA state. Keyboard navigation (arrows, Home/End, PageUp/PageDown, Enter/Space) uses a
 /// single roving tab stop that follows the focused date.
@@ -164,18 +164,6 @@ public sealed partial class Calendar : Component
     /// <summary>Receives month navigation and supports <c>@bind-DisplayDate</c>.</summary>
     public Action<DateTime>? DisplayDateChanged { get; set; }
 
-    /// <summary>Alias for <see cref="DisplayDate"/> (react-day-picker's <c>month</c>).</summary>
-    public DateTime? Month { get; set; }
-
-    /// <summary>Alias for <see cref="DefaultDisplayDate"/> (react-day-picker's <c>defaultMonth</c>).</summary>
-    public DateTime? DefaultMonth { get; set; }
-
-    /// <summary>Receives month navigation and supports <c>@bind-Month</c>.</summary>
-    public Action<DateTime>? MonthChanged { get; set; }
-
-    /// <summary>Alias for <see cref="DisplayDateChanged"/>.</summary>
-    public Action<DateTime>? OnMonthChange { get; set; }
-
     /// <summary>Number of consecutive months to render. Default 1.</summary>
     public int NumberOfMonths { get; set; } = 1;
 
@@ -190,17 +178,8 @@ public sealed partial class Calendar : Component
     /// <summary>Latest selectable date (inclusive).</summary>
     public DateTime? MaxDate { get; set; }
 
-    /// <summary>Alias for <see cref="MinDate"/> (react-day-picker's <c>fromDate</c>).</summary>
-    public DateTime? FromDate { get; set; }
-
-    /// <summary>Alias for <see cref="MaxDate"/> (react-day-picker's <c>toDate</c>).</summary>
-    public DateTime? ToDate { get; set; }
-
     /// <summary>Marks individual dates as disabled (for example weekends or holidays).</summary>
     public Func<DateTime, bool>? DisabledDates { get; set; }
-
-    /// <summary>Alias for <see cref="DisabledDates"/> (react-day-picker's <c>disabled</c> predicate).</summary>
-    public Func<DateTime, bool>? IsDateDisabled { get; set; }
 
     // ---------------------------------------------------------------- grid
 
@@ -209,9 +188,6 @@ public sealed partial class Calendar : Component
 
     /// <summary>Adds a week-number column.</summary>
     public bool ShowWeekNumbers { get; set; }
-
-    /// <summary>Alias for <see cref="ShowWeekNumbers"/> (react-day-picker's <c>showWeekNumber</c>).</summary>
-    public bool ShowWeekNumber { get; set; }
 
     /// <summary>Shows additional previous/next year jump buttons alongside the month arrows. Defaults to false.</summary>
     public bool ShowYearNavigation { get; set; }
@@ -291,9 +267,9 @@ public sealed partial class Calendar : Component
             dates => multipleHandler?.Invoke(dates ?? Array.Empty<DateTime>()));
 
         DateTime visible = _scope.Visible.Sync(
-            DisplayDate ?? Month,
-            FirstOfMonth(DefaultDisplayDate ?? DefaultMonth ?? selected ?? range?.Start ?? DateTime.Today),
-            DisplayDateChanged + MonthChanged + OnMonthChange);
+            DisplayDate,
+            FirstOfMonth(DefaultDisplayDate ?? selected ?? range?.Start ?? DateTime.Today),
+            DisplayDateChanged);
         visible = FirstOfMonth(visible);
 
         // Always read the roving date and the hover preview so navigation and range previews rebuild the grid.
@@ -301,13 +277,10 @@ public sealed partial class Calendar : Component
         DateTime? hover = _scope.Hover.Value is { } h ? h.Date : null;
 
         int months = Math.Max(1, NumberOfMonths);
-        DateTime? min = (MinDate ?? FromDate)?.Date;
-        DateTime? max = (MaxDate ?? ToDate)?.Date;
-        Func<DateTime, bool>? disabledDates = Combine(DisabledDates, IsDateDisabled);
-        bool showWeekNumbers = ShowWeekNumbers || ShowWeekNumber;
-
+        DateTime? min = MinDate?.Date;
+        DateTime? max = MaxDate?.Date;
         var context = new CalendarContext(_scope, visible, selected, range, multiple, hover, focused, culture, firstDay,
-            min, max, disabledDates, ShowOutsideDays, showWeekNumbers, Disabled, Dir, SelectionMode, months, CaptionLayout,
+            min, max, DisabledDates, ShowOutsideDays, ShowWeekNumbers, Disabled, Dir, SelectionMode, months, CaptionLayout,
             ShowYearNavigation, FromYear, ToYear, Required);
         _scope.Context = context;
 
@@ -333,7 +306,7 @@ public sealed partial class Calendar : Component
             if (_scope.Focused.Peek().Date == value) return null;
             var valueMonth = FirstOfMonth(value);
             var lastVisible = visible.AddMonths(months - 1);
-            if (DisplayDate is null && Month is null && (valueMonth < visible || valueMonth > lastVisible))
+            if (DisplayDate is null && (valueMonth < visible || valueMonth > lastVisible))
                 _scope.Visible.Set(valueMonth);
             _scope.Focused.Value = value;
             return null;
@@ -368,13 +341,6 @@ public sealed partial class Calendar : Component
         if (WeekStartsOn is { } weekStart)
             return (DayOfWeek)(((weekStart % 7) + 7) % 7);
         return FirstDayOfWeek ?? culture.DateTimeFormat.FirstDayOfWeek;
-    }
-
-    static Func<DateTime, bool>? Combine(Func<DateTime, bool>? left, Func<DateTime, bool>? right)
-    {
-        if (left is null) return right;
-        if (right is null) return left;
-        return date => left(date) || right(date);
     }
 
     static IReadOnlyList<DateTime>? NormalizeDates(IReadOnlyList<DateTime>? dates)

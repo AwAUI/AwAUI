@@ -43,7 +43,7 @@ public class CodeGenTests
 
     [Fact]
     public void Counter_matches_design_shape() =>
-        AssertSnapshot("Counter", Samples.Counter, new CSharpEmitOptions { Namespace = "MyApp", EmitLineDirectives = false });
+        AssertSnapshot("Counter", Samples.Counter, new CSharpEmitOptions { Namespace = "MyApp", LineDirectiveMode = LineDirectiveMode.None });
 
     [Fact]
     public void Counter_with_line_directives() =>
@@ -52,7 +52,7 @@ public class CodeGenTests
     [Fact]
     public void TodoApp() =>
         AssertSnapshot("TodoApp", Samples.TodoApp.Replace("@using MyApp.Models", "@using MyApp.Models\n@using AwAUI.Controls"),
-            new CSharpEmitOptions { Namespace = "MyApp", EmitLineDirectives = false, Catalog = Catalog });
+            new CSharpEmitOptions { Namespace = "MyApp", LineDirectiveMode = LineDirectiveMode.None, Catalog = Catalog });
 
     [Fact]
     public void Slots_templates_and_directives() =>
@@ -88,7 +88,7 @@ public class CodeGenTests
             @code {
                 public void Dispose() { }
             }
-            """, new CSharpEmitOptions { EmitLineDirectives = false, Catalog = Catalog });
+            """, new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None, Catalog = Catalog });
 
     [Fact]
     public void Line_directives_point_at_source_lines()
@@ -126,7 +126,7 @@ public class CodeGenTests
     public void Crlf_sources_generate_the_same_code_as_lf_sources(string name)
     {
         string sample = name switch { nameof(Samples.Counter) => Samples.Counter, nameof(Samples.TodoApp) => Samples.TodoApp, _ => Samples.Flow };
-        foreach (var options in new[] { new CSharpEmitOptions { Namespace = "MyApp" }, new CSharpEmitOptions { Namespace = "MyApp", EmitLineDirectives = false } })
+        foreach (var options in new[] { new CSharpEmitOptions { Namespace = "MyApp" }, new CSharpEmitOptions { Namespace = "MyApp", LineDirectiveMode = LineDirectiveMode.None } })
         {
             var lf = MarkupCompiler.Analyze(TestUtil.Lf(sample), "S.awaui");
             var crlf = MarkupCompiler.Analyze(TestUtil.Crlf(sample), "S.awaui");
@@ -196,7 +196,7 @@ public class CodeGenTests
     public void Mixed_text_and_expression_prop_without_catalog_is_concatenated()
     {
         var a = MarkupCompiler.Analyze("<Button Label=\"Hi @name!\" Count=\"@n + 1\" Size=\"@size\" />", "P.awaui");
-        string cs = CSharpEmitter.Emit(a, new CSharpEmitOptions { EmitLineDirectives = false });
+        string cs = CSharpEmitter.Emit(a, new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
         Assert.Contains(".Label = \"Hi \" + (name) + \"!\";", cs);
         Assert.Contains(".Count = (n) + 1;", cs);   // 字面量只有运算符与数字：仍是 C# 表达式
         Assert.Contains(".Size = size;", cs);
@@ -213,7 +213,7 @@ public class CodeGenTests
                 <span @onclick="Go" @onkeydown="e => Key(e)" @onfocusin="F" @onpointerenter="P" @ontap="T" @onpan="Pan"
                       @onlongpress="L" @ondoubletap="D" @onswipe="S" @onpinch="Pi" @onrotate="Ro" @onedgeswipe="Ed" @onsmartmagnify="Sm">x</span>
             </div>
-            """, "A.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
+            """, "A.awaui", new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
         string cs = c.GeneratedCode;
         Assert.Contains(".Id = \"main\";", cs);
         Assert.Contains(".Class = \"a \" + (b);", cs);
@@ -299,7 +299,7 @@ public class CodeGenTests
                 <div @oncontextmenu="W" @ondblclick="D" @onclick="C" />
                 <span @onchange="X" />
             </div>
-            """, "U.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
+            """, "U.awaui", new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
         var errors = c.Diagnostics.Where(d => d.Code == DiagnosticCodes.NotSupportedByRuntime && d.IsError).Select(d => d.Message).ToList();
         Assert.Equal(4, errors.Count);
         Assert.Contains(errors, m => m.Contains("<canvas>"));
@@ -319,7 +319,7 @@ public class CodeGenTests
     {
         var c = MarkupCompiler.Compile("""
             <div style="overflow: auto" @onscroll="S" @onwheel="e => W(e)">x</div>
-            """, "S.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
+            """, "S.awaui", new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
         Assert.False(c.HasErrors, string.Join("\n", c.Diagnostics));
         Assert.DoesNotContain(c.Diagnostics, d => d.Code == DiagnosticCodes.NotSupportedByRuntime);
         Assert.Matches(TestUtil.CachedHandler(".OnScroll = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.ScrollEvent>(", "S);"), c.GeneratedCode);
@@ -332,7 +332,7 @@ public class CodeGenTests
         var c = MarkupCompiler.Compile("""
             <div draggable="true" @ondragstart="OnStart" @ondragend="e => OnEnd(e)"
                  @ondragenter="OnEnter" @ondragover="e => OnOver(e)" @ondragleave="OnLeave" @ondrop="OnDrop">x</div>
-            """, "D.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
+            """, "D.awaui", new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
         Assert.False(c.HasErrors, string.Join("\n", c.Diagnostics));
         Assert.DoesNotContain(c.Diagnostics, d => d.Code == DiagnosticCodes.NotSupportedByRuntime);
         Assert.Contains(".Attributes[\"draggable\"] = \"true\";", c.GeneratedCode);
@@ -391,7 +391,7 @@ public class CodeGenTests
             @code {
                 readonly State<int> level = new(0);
             }
-            """, "C.awaui", new CSharpEmitOptions { EmitLineDirectives = false, Catalog = catalog });
+            """, "C.awaui", new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None, Catalog = catalog });
         string cs = c.GeneratedCode;
         Assert.Contains("new global::AwAUI.UI.Button();", cs);
         Assert.Contains(".Class = \"b\";", cs);
@@ -445,7 +445,7 @@ public class CodeGenTests
                 public class Nested { public int Inner { get; set; } }
                 void M() { var s = new { Title = 1 }; }
             }
-            """, "G.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
+            """, "G.awaui", new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
         string cs = c.GeneratedCode;
         Assert.Contains("this.Title = __o.Title;", cs);
         Assert.Contains("this.Rows = __o.Rows;", cs);
@@ -469,7 +469,7 @@ public class CodeGenTests
                 public string Title { get; set; } = "";
                 [PropIgnore] public Action? OnTap { get; set; }
             }
-            """, "Card.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
+            """, "Card.awaui", new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None });
         string cs = c.GeneratedCode;
         int propsStart = cs.IndexOf("PropsEqual(", StringComparison.Ordinal);
         int adoptStart = cs.IndexOf("AdoptProps(", StringComparison.Ordinal);

@@ -56,7 +56,7 @@ Linux 全屏应用、专用会话与自动重启配置见 [Ubuntu kiosk 部署](
 | `Settings` | `PlatformSettings?` | 系统外观与输入设置快照（唯一可为 `null` 的属性） |
 
 `Window.StorageProvider`、`Window.Launcher`、`Window.Notifications`、`Window.MenuBar`、`UIRoot.StorageProvider`、`UIRoot.Launcher`
-已标记为 `[Obsolete]`，转发到 `Platform`：`StorageProvider` 改用 `Platform.Files`，其余改用 `Platform` 上的同名属性。`PlatformBackend` / `WindowImpl` 上的同名成员是后端 SPI，保留不变。
+已移除，请通过 `IsSupported` 判断服务是否可用：`StorageProvider` 改用 `Platform.Files`，其余改用 `Platform` 上的同名属性。`PlatformBackend` / `WindowImpl` 上的同名成员是后端 SPI，保留不变。
 
 ## 文件选择器 `Platform.Files`
 

@@ -144,16 +144,7 @@ public sealed partial class DatePicker : Component
 
     public DateTime? MaxDate { get; set; }
 
-    /// <summary>Alias for <see cref="MinDate"/>.</summary>
-    public DateTime? FromDate { get; set; }
-
-    /// <summary>Alias for <see cref="MaxDate"/>.</summary>
-    public DateTime? ToDate { get; set; }
-
     public Func<DateTime, bool>? DisabledDates { get; set; }
-
-    /// <summary>Alias for <see cref="DisabledDates"/>.</summary>
-    public Func<DateTime, bool>? IsDateDisabled { get; set; }
 
     public DayOfWeek? FirstDayOfWeek { get; set; }
 
@@ -321,10 +312,9 @@ public sealed partial class DatePicker : Component
             DisplayDateChanged = MonthChanged,
             DefaultDisplayDate = DefaultDisplayDate ?? selected ?? range?.Start ?? firstMultiple,
             NumberOfMonths = NumberOfMonths,
-            MinDate = MinDate ?? FromDate,
-            MaxDate = MaxDate ?? ToDate,
+            MinDate = MinDate,
+            MaxDate = MaxDate,
             DisabledDates = DisabledDates,
-            IsDateDisabled = IsDateDisabled,
             FirstDayOfWeek = FirstDayOfWeek,
             WeekStartsOn = WeekStartsOn,
             ShowOutsideDays = ShowOutsideDays,

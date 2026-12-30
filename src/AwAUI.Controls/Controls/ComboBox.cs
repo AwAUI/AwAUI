@@ -54,8 +54,6 @@ public sealed partial class ComboBox : ItemsControl
     /// <summary>Reports an open state change, or requests one when open state is controlled.</summary>
     public Action<bool>? DropDownOpenChanged { get; set; }
 
-    public bool IsEnabled { get; set; } = true;
-
     /// <summary>The form field name. A named control registers with the nearest <see cref="FormContext"/>.</summary>
     public string? Name { get; set; }
 
@@ -77,7 +75,7 @@ public sealed partial class ComboBox : ItemsControl
     /// <summary>The validation message shown when <see cref="Invalid"/> is set outside a form.</summary>
     public string? ValidationMessage { get; set; }
 
-    /// <summary>Disables the control. This is additive with <see cref="IsEnabled"/>.</summary>
+    /// <summary>Disables the control.</summary>
     public bool Disabled { get; set; }
 
     /// <summary>Prevents user interaction from opening the popup or changing the selection while keeping the trigger focusable.</summary>
@@ -108,12 +106,12 @@ public sealed partial class ComboBox : ItemsControl
         else if (!_initialized) SyncSelection(items, DefaultSelectedIndex);
         _initialized = true;
         UseFormControl(_form, form, Name, Required, RequiredMessage, Validators, AsyncValidators,
-            () => SelectedItem, SelectedItem, SetFormValue, !IsEnabled || Disabled, ReadOnly);
+            () => SelectedItem, SelectedItem, SetFormValue, Disabled, ReadOnly);
 
         var trigger = Apply(new UIButton
         {
             Role = Role.ComboBox,
-            Disabled = !IsEnabled || Disabled,
+            Disabled = Disabled,
             OnClick = e =>
             {
                 if (e.DefaultPrevented || !_enabled || ReadOnly) return;

@@ -1773,10 +1773,10 @@ internal sealed class ComponentsView : Component
 
     static string FormatSource(AwAUI.Diagnostics.Inspection.SourceLocation src)
     {
-        if (src.Line <= 0) return src.FilePath;
+        if (src.Line <= 0) return src.File;
         return src.Column > 0
-            ? src.FilePath + ":" + src.Line.ToString(CultureInfo.InvariantCulture) + ":" + src.Column.ToString(CultureInfo.InvariantCulture)
-            : src.FilePath + ":" + src.Line.ToString(CultureInfo.InvariantCulture);
+            ? src.File + ":" + src.Line.ToString(CultureInfo.InvariantCulture) + ":" + src.Column.ToString(CultureInfo.InvariantCulture)
+            : src.File + ":" + src.Line.ToString(CultureInfo.InvariantCulture);
     }
 }
 

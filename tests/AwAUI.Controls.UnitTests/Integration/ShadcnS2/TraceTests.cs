@@ -147,19 +147,19 @@ public class TraceTests
     }
 
     [Fact]
-    public void Trace_legacy_parts_use_the_same_official_slots()
+    public void Trace_default_open_renders_all_collapsible_slots()
     {
         var h = Harness(() => new Trace
         {
             Children =
             [
-                new TraceItem
+                new TraceCollapsible
                 {
                     DefaultOpen = true,
                     Children =
                     [
-                        new TraceTrigger { Children = [new TraceLabel { Children = [new UIText("Legacy")] }] },
-                        new TraceContent { Children = [new UIText("Body")] },
+                        new TraceCollapsibleTrigger { Children = [new TraceTitle { Children = [new UIText("Title")] }] },
+                        new TraceCollapsibleContent { Children = [new UIText("Body")] },
                     ],
                 },
             ],

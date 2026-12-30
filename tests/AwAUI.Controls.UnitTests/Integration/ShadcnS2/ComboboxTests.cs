@@ -23,21 +23,22 @@ public class ComboboxTests
     [Fact]
     public void Combobox_opens_on_focus_filters_and_commits_with_enter()
     {
-        string? changed = null;
+        var changes = new List<string>();
         int selected = 0;
         var h = Harness(() => new Combobox
         {
             Placeholder = "Pick a fruit",
-            ValueChanged = v => changed = v,
+            ValueChanged = v => changes.Add($"bound:{v}"),
+            OnValueChange = v => changes.Add($"callback:{v}"),
             Children =
             [
-                new CommandItem
+                new ComboboxItem
                 {
                     Value = "apple",
                     Children = [new UIText("Apple")],
                     OnSelect = _ => selected++,
                 },
-                new CommandItem { Value = "banana", Children = [new UIText("Banana")] },
+                new ComboboxItem { Value = "banana", Children = [new UIText("Banana")] },
             ],
         });
 
@@ -62,7 +63,7 @@ public class ComboboxTests
 
         h.Key(PhysicalKey.Enter, "Enter");
         Assert.Equal(1, selected);
-        Assert.Equal("apple", changed);
+        Assert.Equal(new[] { "bound:apple", "callback:apple" }, changes);
         Assert.Empty(h.FindAll(e => e.Role == Role.ListBox && e.IsVisible));
         Assert.Equal("false", A(input, "aria-expanded"));
         Assert.Equal("Apple", Assert.IsType<InputElement>(input).Value);
@@ -75,9 +76,9 @@ public class ComboboxTests
         {
             Children =
             [
-                new CommandItem { Value = "one", Children = [new UIText("One")] },
-                new CommandItem { Value = "two", Children = [new UIText("Two")] },
-                new CommandItem { Value = "three", Children = [new UIText("Three")] },
+                new ComboboxItem { Value = "one", Children = [new UIText("One")] },
+                new ComboboxItem { Value = "two", Children = [new UIText("Two")] },
+                new ComboboxItem { Value = "three", Children = [new UIText("Three")] },
             ],
         });
 
@@ -110,8 +111,8 @@ public class ComboboxTests
             ValueChanged = v => reported = v,
             Children =
             [
-                new CommandItem { Value = "apple", Children = [new UIText("Apple")] },
-                new CommandItem { Value = "banana", Children = [new UIText("Banana")] },
+                new ComboboxItem { Value = "apple", Children = [new UIText("Apple")] },
+                new ComboboxItem { Value = "banana", Children = [new UIText("Banana")] },
             ],
         });
 
@@ -135,8 +136,8 @@ public class ComboboxTests
             ValueChanged = v => changed = v,
             Children =
             [
-                new CommandItem { Value = "apple", Children = [new UIText("Apple")] },
-                new CommandItem { Value = "banana", Children = [new UIText("Banana")] },
+                new ComboboxItem { Value = "apple", Children = [new UIText("Apple")] },
+                new ComboboxItem { Value = "banana", Children = [new UIText("Banana")] },
             ],
         });
 
@@ -549,7 +550,7 @@ public class ComboboxTests
     }
 
     [Fact]
-    public void Combobox_with_CommandItem_children_survives_parent_rerender()
+    public void Combobox_with_ComboboxItem_children_survives_parent_rerender()
     {
         var round = new State<int>(0);
         string? selected = null;
@@ -563,22 +564,22 @@ public class ComboboxTests
                 ValueChanged = v => committed = v,
                 Children =
                 [
-                    new CommandGroup
+                    new ComboboxGroup
                     {
-                        Heading = "Group 1",
+                        Label = "Group 1",
                         Children =
                         [
-                            new CommandItem { Key = "one", Value = "one", Children = [new UIText("One")], OnSelect = _ => selected = $"one:{r}" },
-                            new CommandItem { Value = "two", Children = [new UIText("Two")], OnSelect = _ => selected = $"two:{r}" },
+                            new ComboboxItem { Key = "one", Value = "one", Children = [new UIText("One")], OnSelect = _ => selected = $"one:{r}" },
+                            new ComboboxItem { Value = "two", Children = [new UIText("Two")], OnSelect = _ => selected = $"two:{r}" },
                         ],
                     },
-                    new CommandSeparator(),
-                    new CommandGroup
+                    new ComboboxSeparator(),
+                    new ComboboxGroup
                     {
-                        Heading = "Group 2",
+                        Label = "Group 2",
                         Children =
                         [
-                            new CommandItem { Id = "cmd-three", Value = "three", Children = [new UIText("Three")], OnSelect = _ => selected = $"three:{r}" },
+                            new ComboboxItem { Id = "cmd-three", Value = "three", Children = [new UIText("Three")], OnSelect = _ => selected = $"three:{r}" },
                         ],
                     },
                 ],

@@ -14,7 +14,7 @@ public class DirectBindingTests
     {
         var a = MarkupCompiler.Analyze(markup, "Live.awaui");
         Assert.False(a.HasErrors, string.Join("\n", a.Diagnostics));
-        return CSharpEmitter.Emit(a, new CSharpEmitOptions { EmitLineDirectives = false, DirectBindings = directBindings });
+        return CSharpEmitter.Emit(a, new CSharpEmitOptions { LineDirectiveMode = LineDirectiveMode.None, DirectBindings = directBindings });
     }
 
     const string Code = """

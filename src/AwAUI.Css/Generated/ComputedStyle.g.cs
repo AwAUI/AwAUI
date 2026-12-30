@@ -2394,18 +2394,18 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffGroups(ComputedStyle a, ComputedStyle b)
     {
         var d = StyleDifference.None;
-        if (!ReferenceEquals(a.BoxGroup, b.BoxGroup)) d |= DiffBox(a.BoxGroup, b.BoxGroup);
-        if (!ReferenceEquals(a.PositionGroup, b.PositionGroup)) d |= DiffPosition(a.PositionGroup, b.PositionGroup);
-        if (!ReferenceEquals(a.FlexGroup, b.FlexGroup)) d |= DiffFlex(a.FlexGroup, b.FlexGroup);
-        if (!ReferenceEquals(a.BorderGroup, b.BorderGroup)) d |= DiffBorder(a.BorderGroup, b.BorderGroup);
-        if (!ReferenceEquals(a.BackgroundGroup, b.BackgroundGroup)) d |= DiffBackground(a.BackgroundGroup, b.BackgroundGroup);
-        if (!ReferenceEquals(a.EffectsGroup, b.EffectsGroup)) d |= DiffEffects(a.EffectsGroup, b.EffectsGroup);
-        if (!ReferenceEquals(a.TransformGroup, b.TransformGroup)) d |= DiffTransform(a.TransformGroup, b.TransformGroup);
-        if (!ReferenceEquals(a.AnimationGroup, b.AnimationGroup)) d |= DiffAnimation(a.AnimationGroup, b.AnimationGroup);
-        if (!ReferenceEquals(a.BehaviorGroup, b.BehaviorGroup)) d |= DiffBehavior(a.BehaviorGroup, b.BehaviorGroup);
-        if (!ReferenceEquals(a.FontGroup, b.FontGroup)) d |= DiffFont(a.FontGroup, b.FontGroup);
-        if (!ReferenceEquals(a.TextGroup, b.TextGroup)) d |= DiffText(a.TextGroup, b.TextGroup);
-        if (!ReferenceEquals(a.InteractionGroup, b.InteractionGroup)) d |= DiffInteraction(a.InteractionGroup, b.InteractionGroup);
+        d |= ReferenceEquals(a.BoxGroup, b.BoxGroup) ? StyleDifference.None : DiffBox(a.BoxGroup, b.BoxGroup);
+        d |= ReferenceEquals(a.PositionGroup, b.PositionGroup) ? StyleDifference.None : DiffPosition(a.PositionGroup, b.PositionGroup);
+        d |= ReferenceEquals(a.FlexGroup, b.FlexGroup) ? StyleDifference.None : DiffFlex(a.FlexGroup, b.FlexGroup);
+        d |= ReferenceEquals(a.BorderGroup, b.BorderGroup) ? StyleDifference.None : DiffBorder(a.BorderGroup, b.BorderGroup);
+        d |= ReferenceEquals(a.BackgroundGroup, b.BackgroundGroup) ? StyleDifference.None : DiffBackground(a.BackgroundGroup, b.BackgroundGroup);
+        d |= ReferenceEquals(a.EffectsGroup, b.EffectsGroup) ? StyleDifference.None : DiffEffects(a.EffectsGroup, b.EffectsGroup);
+        d |= ReferenceEquals(a.TransformGroup, b.TransformGroup) ? StyleDifference.None : DiffTransform(a.TransformGroup, b.TransformGroup);
+        d |= ReferenceEquals(a.AnimationGroup, b.AnimationGroup) ? StyleDifference.None : DiffAnimation(a.AnimationGroup, b.AnimationGroup);
+        d |= ReferenceEquals(a.BehaviorGroup, b.BehaviorGroup) ? StyleDifference.None : DiffBehavior(a.BehaviorGroup, b.BehaviorGroup);
+        d |= ReferenceEquals(a.FontGroup, b.FontGroup) ? StyleDifference.None : DiffFont(a.FontGroup, b.FontGroup);
+        d |= ReferenceEquals(a.TextGroup, b.TextGroup) ? StyleDifference.None : DiffText(a.TextGroup, b.TextGroup);
+        d |= ReferenceEquals(a.InteractionGroup, b.InteractionGroup) ? StyleDifference.None : DiffInteraction(a.InteractionGroup, b.InteractionGroup);
         return d;
     }
 

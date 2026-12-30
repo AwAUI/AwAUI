@@ -381,16 +381,19 @@ awaui check Pages/                  # 仅运行 .awaui 编译诊断（含 AW4012
 
 ## 10. 从旧写法迁移
 
-下列 API 已标记 `[Obsolete]`，仍能编译，但新代码请用右列：
+当前源码已移除以下旧 API。升级时请按右列迁移：
 
 | 旧写法 | 改为 |
 |---|---|
 | `UsePlatformDetect()` | 删除调用，平台检测是默认行为 |
 | `UseDefaultTextEngine()` | 删除调用；追加字体用 `UseFont(...)` / `UseEmbeddedFont(...)` / `ConfigureFonts(...)` |
 | `AwAppBuilder.Run(Node root)` | `Run<TRoot>(args)`，或 `Run(args, context => root)` |
-| `UIHost.Run(...)` | `AwAppBuilder.Create().Run<TRoot>(args)`（或其他平台的构建器）；不需要消息循环时用 `UIHost.CreateHost(...)` |
+| `AwApp.Run(...)` | `AwAppBuilder.Create().Run<TRoot>(args)`（或其他平台的构建器）；不需要消息循环时用 `AwApp.CreateHost(...)` |
 | `Window.StorageProvider` / `Launcher` / `Notifications` / `MenuBar`、`UIRoot.StorageProvider` / `Launcher` | `Platform.Files` / `Platform.Launcher` / `Platform.Notifications` / `Platform.MenuBar`（见[平台服务参考](platform-services.md)） |
+| `HotReloadFeature.LegacyEnvironmentVariableName` | `HotReloadFeature.EnvironmentVariableName` |
 | 环境变量 `AwAUI_HOTRELOAD` | `AWAUI_HOTRELOAD`（旧名仍会读取） |
+
+如果旧代码用前两个方法重置自定义平台或文本引擎，请改用新构建器，或省略之前的自定义配置。平台服务不再用 `null` 表示不可用，请检查服务的 `IsSupported`。
 
 `UseGpuRenderer()` 与 `host.UseFluentTheme()` 没有过时，但和默认值相同，可以删掉；`--software` / `--devtools` 已由框架解析，应用不必自己处理。
 

@@ -34,28 +34,8 @@ public sealed class CSharpEmitOptions
     /// <summary>类名；为 null 时取自文件名。</summary>
     public string? ClassName { get; set; }
 
-    LineDirectiveMode _lineDirectiveMode = LineDirectiveMode.Classic;
-
-    /// <summary>
-    /// 输出哪种 <c>#line</c> 映射。默认 <see cref="LineDirectiveMode.Classic"/>，与既有快照逐字节一致；
-    /// <see cref="CSharpEmitOptions.EmitLineDirectives"/> 是它的兼容别名。
-    /// </summary>
-    public LineDirectiveMode LineDirectiveMode
-    {
-        get => _lineDirectiveMode;
-        set => _lineDirectiveMode = value;
-    }
-
-    /// <summary>
-    /// 是否输出 <c>#line</c> 映射。兼容别名：读取时等价于 <see cref="LineDirectiveMode"/> 不为 <see cref="LineDirectiveMode.None"/>；
-    /// 写入 true 等价于 <see cref="LineDirectiveMode.Classic"/>（不会切换到 Enhanced），写入 false 等价于 <see cref="LineDirectiveMode.None"/>。
-    /// 需要增强型指令时请直接设置 <see cref="LineDirectiveMode"/>。
-    /// </summary>
-    public bool EmitLineDirectives
-    {
-        get => _lineDirectiveMode != LineDirectiveMode.None;
-        set => _lineDirectiveMode = value ? LineDirectiveMode.Classic : LineDirectiveMode.None;
-    }
+    /// <summary>输出的 <c>#line</c> 映射方式，默认 <see cref="LineDirectiveMode.Classic"/>。</summary>
+    public LineDirectiveMode LineDirectiveMode { get; set; } = LineDirectiveMode.Classic;
 
     /// <summary>
     /// 是否记录双向 <see cref="SourceMapping"/>（默认 true）。发布构建可以关闭它以跳过记录开销；

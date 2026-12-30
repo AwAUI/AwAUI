@@ -197,9 +197,6 @@ public sealed class AsyncResource<T> : IDisposable
         return CurrentTask;
     }
 
-    /// <summary><see cref="Reload"/> 的别名。</summary>
-    public Task Refresh() => Reload();
-
     /// <summary>取消当前进行中的任务（不视为错误，也不解除后续依赖变化时的自动重跑）。</summary>
     public void Cancel()
     {

@@ -1,4 +1,4 @@
-<Combobox ShowClear DefaultValue="next.js" Placeholder="Select a framework" Class="w-full max-w-xs">
+<Combobox Clearable DefaultValue="next.js" Placeholder="Select a framework" Class="w-full max-w-xs">
     <ComboboxEmpty Text="No items found." />
     <ComboboxGroup>
         <ComboboxItem Value="next.js">Next.js</ComboboxItem>

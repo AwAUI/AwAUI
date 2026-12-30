@@ -36,7 +36,7 @@ public class DataTableTests
         Key = "name",
         Header = "Name",
         Value = person => person.Name,
-        Sortable = sortable,
+        EnableSorting = sortable,
     };
 
     static DataTableColumn<Person> AgeColumn() => new()
@@ -44,7 +44,7 @@ public class DataTableTests
         Key = "age",
         Header = "Age",
         Value = person => person.Age,
-        Sortable = true,
+        EnableSorting = true,
         Align = DataTableColumnAlign.End,
     };
 
@@ -404,11 +404,11 @@ public class DataTableTests
 
     static DataTableColumn<Sale>[] SaleColumns() => new[]
     {
-        new DataTableColumn<Sale> { Key = "region", Header = "Region", Value = sale => sale.Region, Sortable = true },
-        new DataTableColumn<Sale> { Key = "amount", Header = "Amount", Value = sale => sale.Amount, Sortable = true },
+        new DataTableColumn<Sale> { Key = "region", Header = "Region", Value = sale => sale.Region, EnableSorting = true },
+        new DataTableColumn<Sale> { Key = "amount", Header = "Amount", Value = sale => sale.Amount, EnableSorting = true },
         new DataTableColumn<Sale>
         {
-            Key = "name", Header = "Name", Value = sale => sale.Name, Sortable = true, EnableHiding = false,
+            Key = "name", Header = "Name", Value = sale => sale.Name, EnableSorting = true, EnableHiding = false,
         },
     };
 
@@ -708,7 +708,7 @@ public class DataTableTests
                 NameColumn(),
                 new DataTableColumn<Person>
                 {
-                    Key = "age", Header = "Age", Value = person => person.Age, Sortable = true, Visible = false,
+                    Key = "age", Header = "Age", Value = person => person.Age, EnableSorting = true, Visible = false,
                 },
             },
             Selectable = false,

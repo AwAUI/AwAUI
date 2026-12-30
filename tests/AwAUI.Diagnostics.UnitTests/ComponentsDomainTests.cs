@@ -166,11 +166,10 @@ public class ComponentsDomainTests
     }
 
     [Fact]
-    public async Task SourceLocation_exposes_FilePath_and_serializes_in_Tree_domain()
+    public async Task SourceLocation_exposes_File_and_serializes_in_Tree_domain()
     {
         var loc = new SourceLocation("Pages/Home.awaui", 22, 9);
         Assert.Equal("Pages/Home.awaui", loc.File);
-        Assert.Equal("Pages/Home.awaui", loc.FilePath);
         Assert.Equal(22, loc.Line);
         Assert.Equal(9, loc.Column);
 

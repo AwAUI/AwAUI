@@ -269,6 +269,24 @@ public class ControlsAInteractionTests
     }
 
     [Fact]
+    public void NumericUpDown_read_only_prevents_keyboard_steps_and_spinner_clicks()
+    {
+        var h = new UIHarness(() => new NumericUpDown
+        {
+            DefaultValue = 5, Minimum = 0, Maximum = 10, ReadOnly = true,
+        });
+        var input = Assert.IsType<InputElement>(h.FindAll(e => e.GetAttribute("part") == "input").Single());
+        h.Click(input);
+        Assert.True(input.IsFocused);
+        h.Key(PhysicalKey.ArrowUp, "ArrowUp");
+        Assert.Equal("5", input.Value);
+        h.Key(PhysicalKey.Home, "Home");
+        Assert.Equal("5", input.Value);
+        h.Click(h.FindAll(e => e.GetAttribute("part") == "up").Single());
+        Assert.Equal("5", input.Value);
+    }
+
+    [Fact]
     public void NumericUpDown_spinner_increments_and_clamps()
     {
         var h = new UIHarness(() => new NumericUpDown

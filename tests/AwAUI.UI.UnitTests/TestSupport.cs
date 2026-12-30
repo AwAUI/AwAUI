@@ -63,7 +63,7 @@ sealed class RecordingObserver : ElementTreeObserver
 
     public override void OnChildInserted(Element parent, Element child) => Events.Add("insert " + N(child));
     public override void OnChildRemoved(Element parent, Element child) => Events.Add("remove " + N(child));
-    public override void OnChildMoved(Element parent, Element child) => Events.Add("move " + N(child));
+    public override void OnChildMoved(Element parent, Element child, Element? before) => Events.Add("move " + N(child));
     public override void OnClassesChanged(Element element) => Events.Add("class " + N(element));
     public override void OnIdChanged(Element element, string? oldId) => Events.Add("id " + N(element));
     public override void OnAttributeChanged(Element element, string name, string? oldValue) => Events.Add("attr " + name);

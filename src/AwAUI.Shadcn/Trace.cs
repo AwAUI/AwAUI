@@ -105,11 +105,6 @@ public partial class TraceDescription : Component
         "trace-description", "shrink-0 text-muted-foreground/70 tabular-nums font-mono", Class, Rest);
 }
 
-/// <summary>Legacy name for <see cref="TraceTitle"/>.</summary>
-public sealed partial class TraceLabel : TraceTitle
-{
-}
-
 /// <summary>Elapsed time of a trace line, such as <c>1.2s</c>. Rendered as a <see cref="TraceDescription"/>.</summary>
 public sealed partial class TraceDuration : TraceDescription
 {
@@ -157,12 +152,7 @@ public partial class TraceCollapsible : Component
     }
 }
 
-/// <summary>Legacy name for <see cref="TraceCollapsible"/>.</summary>
-public sealed partial class TraceItem : TraceCollapsible
-{
-}
-
-/// <summary>Status text of a trace entry. Defaults to the containing <see cref="TraceItem"/>'s status.</summary>
+/// <summary>Status text of a trace entry. Defaults to the containing <see cref="TraceCollapsible"/>'s status.</summary>
 public sealed partial class TraceStatus : Component
 {
     public TraceStatusKind? Status { get; set; }
@@ -222,11 +212,6 @@ public partial class TraceCollapsibleTrigger : Component
     }
 }
 
-/// <summary>Legacy name for <see cref="TraceCollapsibleTrigger"/>.</summary>
-public sealed partial class TraceTrigger : TraceCollapsibleTrigger
-{
-}
-
 /// <summary>Body of a trace row; only mounted while the row is open unless <see cref="KeepMounted"/> is set.</summary>
 public partial class TraceCollapsibleContent : Component
 {
@@ -274,11 +259,4 @@ public partial class TraceCollapsibleContent : Component
             group.Open, KeepMounted);
         return new PresenceGate { Present = group.Open, ForceMount = KeepMounted, Children = [panel] };
     }
-}
-
-/// <summary>Legacy name for <see cref="TraceCollapsibleContent"/>.</summary>
-public sealed partial class TraceContent : TraceCollapsibleContent
-{
-    /// <summary>Legacy alias of <see cref="TraceCollapsibleContent.KeepMounted"/>.</summary>
-    public bool ForceMount { get => KeepMounted; set => KeepMounted = value; }
 }

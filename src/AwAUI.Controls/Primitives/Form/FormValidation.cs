@@ -142,9 +142,6 @@ public sealed class FormFieldState
     /// <summary>The current error message, or <c>null</c> when the field is valid.</summary>
     public string? Error { get; internal set; }
 
-    /// <summary>The current validation message. This is an alias of <see cref="Error"/>.</summary>
-    public string? ValidationMessage => Error;
-
     /// <summary>Whether the field currently has an error.</summary>
     public bool HasError => Error is not null;
 

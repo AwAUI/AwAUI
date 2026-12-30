@@ -26,8 +26,8 @@ public class ViewboxTests
 
         // 自然尺寸 200×200、视口宽 100 → 缩放 0.5，Viewbox 高 100，后续兄弟紧接其后
         var viewport = Part(h, "viewport");
-        Assert.Equal(100, viewport.GetBoundingRect().Width, 2);
-        Assert.Equal(100, viewport.GetBoundingRect().Height, 2);
+        Assert.Equal(100, viewport.BoundingRect.Width, 2);
+        Assert.Equal(100, viewport.BoundingRect.Height, 2);
         Assert.Equal(100, h.ById("content").GetBoundingClientRect().Width, 2);
         Assert.Equal(100, h.ById("after").GetBoundingClientRect().Top, 2);
     }
@@ -50,7 +50,7 @@ public class ViewboxTests
         });
 
         // 2:1 的内容在 100 宽的视口中是 100×50
-        Assert.Equal(50, Part(h, "viewport").GetBoundingRect().Height, 2);
+        Assert.Equal(50, Part(h, "viewport").BoundingRect.Height, 2);
         Assert.Equal(0.5f, h.ById("content").GetBoundingClientRect().Width / 200, 3);
         Assert.Equal(50, h.ById("after").GetBoundingClientRect().Top, 2);
     }
@@ -65,8 +65,8 @@ public class ViewboxTests
         });
 
         var viewport = Part(h, "viewport");
-        Assert.Equal(200, viewport.GetBoundingRect().Width, 2);
-        Assert.Equal(50, viewport.GetBoundingRect().Height, 2);
+        Assert.Equal(200, viewport.BoundingRect.Width, 2);
+        Assert.Equal(50, viewport.BoundingRect.Height, 2);
         // 缩放 0.5，水平居中：内容绘制宽 100，左侧留白 50
         var rect = h.ById("content").GetBoundingClientRect();
         Assert.Equal(100, rect.Width, 2);

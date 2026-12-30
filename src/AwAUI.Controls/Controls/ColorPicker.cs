@@ -306,7 +306,7 @@ public sealed partial class ColorView : Control
             Maximum = 360,
             SmallChange = 1,
             Value = Math.Round(_h),
-            IsEnabled = IsEnabled,
+            Disabled = !IsEnabled,
             Attributes = new AttributeDictionary { ["part"] = "hue-slider" },
             ValueChanged = h =>
             {
@@ -328,7 +328,7 @@ public sealed partial class ColorView : Control
                 Maximum = 100,
                 SmallChange = 1,
                 Value = Math.Round(_a * 100.0),
-                IsEnabled = IsEnabled,
+                Disabled = !IsEnabled,
                 Style = "--aw-color-opaque: " + opaqueHex + ";",
                 Attributes = new AttributeDictionary { ["part"] = "alpha-slider" },
                 ValueChanged = pct =>
@@ -354,8 +354,8 @@ public sealed partial class ColorView : Control
                 Class = "aw-color-hex-input",
                 AriaLabel = "Hex color",
                 Text = _hexDraft ?? currentHex,
-                IsInvalid = _hexInvalid,
-                IsEnabled = IsEnabled,
+                Invalid = _hexInvalid,
+                Disabled = !IsEnabled,
                 Watermark = IsAlphaEnabled ? "#AARRGGBB" : "#RRGGBB",
                 Attributes = new AttributeDictionary { ["part"] = "hex-input" },
                 TextChanged = text =>

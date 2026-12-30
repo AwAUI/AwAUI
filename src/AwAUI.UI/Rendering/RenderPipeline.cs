@@ -1351,7 +1351,7 @@ public sealed partial class RenderPipeline : FramePipeline
             Structure(parent);
         }
 
-        public override void OnChildMoved(Element parent, Element child)
+        public override void OnChildMoved(Element parent, Element child, Element? before)
         {
             _p.ForgetVariableChildren(parent);
             _p.OnCounterStructureChanged(child, inserted: false);
