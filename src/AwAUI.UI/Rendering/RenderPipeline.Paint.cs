@@ -478,7 +478,7 @@ public sealed partial class RenderPipeline
         ApplyCompositeChanges();
         // 墨迹只取决于布局几何与（会标记绘制脏的）样式变化：没有布局几何变化时（例如 InvalidateAll /
         // 滚动条样式变化触发的整帧重绘）只沿绘制脏路径重算，不再遍历整棵树。合成属性的变化已由
-        // ApplyCompositeChanges 就地更新。调用方在 _scrollInkFull 时把 geometryChanged 置为 true。
+        // ApplyCompositeChanges 就地更新。调用方在 _scrollInkMixed 时把 geometryChanged 置为 true。
         _outgrownLayerBoxes?.Clear();
         ComputeInk(rootEl, dirtyOnly: !geometryChanged || !fullInk, allowMonotonicReuse: !geometryChanged);
         CollectNewDamage();

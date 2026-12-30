@@ -501,6 +501,92 @@ public class GpuOptimizationTests
     }
 
     [Fact]
+    public void Transformed_shadows_reuse_coverage_only_for_whole_pixel_motion_with_matching_geometry()
+    {
+        using var atlas = new MaskAtlas(null);
+        using var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
+        var graph = new FrameGraph();
+        var target = new PixelRect(0, 0, 512, 320);
+        int frame = 0;
+
+        (Vector2 Slot, Vector4 Color, Vector4 Bounds, byte[] Pixels) Draw(float x, float y, Color tint, float blur = 4,
+            float skew = 0.125f, float spread = 0, PixelRect? damage = null)
+        {
+            using var dc = new DrawingContext();
+            dc.Transform(new Matrix3x2(1, skew, -skew, 1, x, y));
+            dc.DrawBoxShadow(new RoundRect(new Rect(4, 4, 72, 38), 7), new BoxShadow(0, 3, blur, spread, tint));
+            atlas.BeginFrame(++frame);
+            luts.BeginFrame(frame);
+            recorder.Record(dc.Finish(), graph, target, damage ?? target, 1, frame, null);
+            var op = Assert.Single(graph.Main.Ops.OfType<DrawFrameOp>());
+            var q = graph.Instances[op.First];
+            var slot = new Vector2(q.Texture.X + q.Bounds.X, q.Texture.Y + q.Bounds.Y);
+            var page = Assert.Single(atlas.Pages);
+            int width = (int)(q.Bounds.Z - q.Bounds.X), height = (int)(q.Bounds.W - q.Bounds.Y);
+            var bytes = new byte[width * height];
+            for (int i = 0; i < height; ++i)
+                page.Shadow.AsSpan(((int)slot.Y + i) * page.Width + (int)slot.X, width).CopyTo(bytes.AsSpan(i * width));
+            atlas.EndFrame();
+            return (slot, q.Color, q.Bounds, bytes);
+        }
+
+        var a = Draw(62.5f, 48, Color.Black);
+        var b = Draw(178.5f, 93, Color.White);
+        Assert.Contains(a.Pixels, x => x > 0);
+        Assert.Equal(a.Slot, b.Slot);
+        Assert.NotEqual(a.Color, b.Color);
+        Assert.Equal(a.Bounds + new Vector4(116, 45, 116, 45), b.Bounds);
+        Assert.NotEqual(a.Slot, Draw(178.75f, 93, Color.Black).Slot);
+        Assert.NotEqual(a.Slot, Draw(178.5f, 93, Color.Black, skew: 0.25f).Slot);
+        Assert.NotEqual(a.Slot, Draw(178.5f, 93, Color.Black, spread: 2).Slot);
+        Assert.NotEqual(a.Slot, Draw(178.5f, 93, Color.Black, damage: new PixelRect(180, 96, 36, 32)).Slot);
+        var large = Draw(62.5f, 48, Color.Black, blur: 22);
+        Assert.NotEqual(large.Slot, Draw(63.5f, 49, Color.Black, blur: 22).Slot);
+        recorder.ClearShadowSlots();
+        var fresh = Draw(178.5f, 93, Color.White);
+        Assert.NotEqual(b.Slot, fresh.Slot);
+        Assert.Equal(b.Pixels, fresh.Pixels);
+    }
+
+    [Fact]
+    public void Nested_rounded_clips_reuse_only_a_shared_integer_translation()
+    {
+        using var atlas = new MaskAtlas(null);
+        using var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
+        var graph = new FrameGraph();
+        var target = new PixelRect(0, 0, 360, 240);
+        int frame = 0;
+
+        Vector2 Record(float x, float y, float outerShift = 0, PixelRect? damage = null)
+        {
+            using var dc = new DrawingContext();
+            dc.Translate(x, y);
+            // 两条圆弧相交，无法简化成一个解析圆角矩形。
+            dc.ClipRoundRect(new RoundRect(new Rect(20 + outerShift, 20, 156, 52), 12));
+            dc.ClipRoundRect(new RoundRect(new Rect(24, 22, 166, 96), 6));
+            dc.FillRect(new Rect(15, 15, 180, 110), Color.White);
+            atlas.BeginFrame(++frame);
+            luts.BeginFrame(frame);
+            recorder.Record(dc.Finish(), graph, target, damage ?? target, 1, frame, null);
+            var op = Assert.Single(graph.Main.Ops.OfType<DrawFrameOp>());
+            var clip = graph.Instances[op.First].Clip;
+            Assert.Equal(1f, clip.Z);
+            atlas.EndFrame();
+            // 把图集采样偏移还原到局部原点。相同值表示使用了同一块蒙版。
+            return new Vector2(clip.X + MathF.Floor(x), clip.Y + MathF.Floor(y));
+        }
+
+        var first = Record(16.25f, 40.75f);
+        Assert.Equal(first, Record(113.25f, -3.25f));
+        Assert.Equal(first, Record(-8.75f, 64.75f, damage: new PixelRect(12, 85, 64, 40)));
+        Assert.NotEqual(first, Record(113.5f, -3.25f));
+        Assert.NotEqual(first, Record(113.25f, -3.25f, outerShift: 3));
+        Assert.Equal(first, Record(16.25f, 40.75f));
+    }
+
+    [Fact]
     public void Nested_rounded_clips_reuse_atlas_slots_without_loh_or_transient_texture_churn()
     {
         // Reproduces AwAUI#6 (2x Retina SelectionPage): outer 880x180 rounded container (1760x360 px > 1024 page size)

@@ -464,6 +464,42 @@ public class AccessibilityTreeTests
         Assert.Empty(plainItem.Children);
     }
 
+    [Fact]
+    public void Attribute_filter_respects_mixed_case_overrides_collisions_and_custom_reflection()
+    {
+        var bit = AwAUI.Css.Selectors.StyleElement.AttributeNameBit("aria-selected");
+        string collision = Enumerable.Range(0, 2048).Select(i => "data-other-" + i)
+            .First(name => AwAUI.Css.Selectors.StyleElement.AttributeNameBit(name) == bit);
+        var plain = new Div { Id = "plain" };
+        plain.Attributes[collision] = "true";
+        var selected = new Div { Id = "selected" };
+        selected.Attributes["aRiA-sElEcTeD"] = "true";
+        var root = Mount(new Div { Children = [plain, selected, new ReflectedNode { Id = "custom" }] });
+        var tree = Tree(root);
+
+        Assert.Null(tree.FindById("plain"));
+        Assert.True(tree.FindById("selected")!.Selected);
+        Assert.True(tree.FindById("custom")!.Expanded);
+        var el = root.RootElement.ById("plain");
+        el.SetAttributeOverride("aria-selected", "true");
+        Assert.True(tree.FindById("plain")!.State.HasFlag(AccessibilityState.Selected));
+        el.SetAttributeOverride("aria-selected", "false");
+        Assert.False(tree.FindById("plain")!.Selected);
+        el.SetAttributeOverride("aria-selected", null);
+        Assert.Null(tree.FindById("plain"));
+    }
+
+    sealed class ReflectedNode : ElementNode
+    {
+        protected internal override Element CreateElement() => new ReflectedElement();
+    }
+
+    sealed class ReflectedElement() : Element("div")
+    {
+        protected override string? GetReflectedAttribute(string name) =>
+            name == "aria-expanded" ? "true" : base.GetReflectedAttribute(name);
+    }
+
     sealed class RawTagNode : ElementNode
     {
         public RawTagNode(string tag) => TagName = tag;

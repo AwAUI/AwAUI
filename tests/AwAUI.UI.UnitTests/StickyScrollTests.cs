@@ -36,6 +36,70 @@ public class StickyScrollTests
 
     static float Top(UIHost host, string id) => host.Root.RootElement.ById(id).BoundingRect.Y;
 
+    [Fact]
+    public void Mixed_scroll_offsets_match_full_ink_and_hit_tests_on_reversal()
+    {
+        const string css = Css + """
+            .mixed { position: relative; width: 420px; height: 460px; background-color: #fff; }
+            .pinned { left: 9px; width: 100px; overflow: visible; }
+            .badge { position: absolute; top: -12px; left: 87px; width: 48px; height: 40px; background-color: #25d366; }
+            .fixed { position: fixed; top: 99px; left: 68px; width: 28px; height: 19px; background-color: #555; }
+            .normal { height: 45px; background-color: #777; }
+            """;
+        static Node Tree() => Scroller(
+            new Div
+            {
+                Id = "mixed", Class = "mixed",
+                Children =
+                [
+                    new Div { Class = "spacer" },
+                    new Div { Id = "pin", Class = "sticky pinned", Children = [new Div { Id = "badge", Class = "badge" }] },
+                    new Div { Id = "normal", Class = "normal" },
+                    new Div { Id = "fixed", Class = "fixed" },
+                ],
+            },
+            new Div { Class = "tail" });
+        var (host, window, _) = Make(css, Tree());
+        var (full, reference, _) = Make(css, Tree());
+        full.Pipeline.ForceFullGeometryWalk = true;
+        foreach (var (x, y) in new[] { (4, 17), (62, 90), (119, 149), (127, 437), (0, 476), (19, 185), (0, 0) })
+        {
+            Scroll(host, x, y);
+            Scroll(full, x, y);
+            Assert.False(host.LastFrame.Pipeline.LayoutRan);
+            Assert.Equal(ScrollSupport.Pixels(reference), ScrollSupport.Pixels(window));
+            foreach (var id in new[] { "scroller", "mixed", "pin", "badge", "fixed", "normal" })
+                Assert.Equal(full.Root.RootElement.ById(id).Render!.Ink, host.Root.RootElement.ById(id).Render!.Ink);
+            foreach (var pt in new[] { new Point(49, 52), new Point(137, 48), new Point(76, 106), new Point(212, 173) })
+                Assert.Equal(full.Pipeline.HitTest(pt)?.Id, host.Pipeline.HitTest(pt)?.Id);
+        }
+    }
+
+    [Theory]
+    [InlineData(-400)]
+    [InlineData(200)]
+    public void Scrolling_a_projected_sibling_of_a_sticky_row_matches_full_ink(int z)
+    {
+        string css = ScrollSupport.Css + $$"""
+            .scroller { perspective: 400px; }
+            #row-0 { position: sticky; top: 0; }
+            #row-7 { transform: translateZ({{z}}px); background-color: red; }
+            """;
+        var (host, window, _) = ScrollSupport.Create(new ScrollSupport.ListApp(), css: css);
+        var (full, reference, _) = ScrollSupport.Create(new ScrollSupport.ListApp(), css: css);
+        full.Pipeline.ForceFullGeometryWalk = true;
+
+        foreach (int y in new[] { 60, 100, 150, 190, 220, 250, 300, 190, 0 })
+        {
+            Scroll(host, 0, y);
+            Scroll(full, 0, y);
+            Assert.False(host.LastFrame.Pipeline.LayoutRan);
+            Assert.Equal(ScrollSupport.Pixels(reference), ScrollSupport.Pixels(window));
+            foreach (string id in new[] { "row-7", "scroller" })
+                Assert.Equal(full.Root.RootElement.ById(id).Render!.Ink, host.Root.RootElement.ById(id).Render!.Ink);
+        }
+    }
+
     // ------------------------------------------------------------ 纵向
 
     [Fact]

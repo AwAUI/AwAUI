@@ -45,17 +45,44 @@ let stagedImageCounter = 0;
 
 let drainScheduled = false;
 let drainChannel = null;
+let session = null;
 
 export async function init() {
     runtime = globalThis.getDotnetRuntime(0);
     const exports = await runtime.getAssemblyExports('AwAUI.Browser');
     cb = exports.AwAUI.Browser.Interop.BrowserCallbacks;
+    session = new AbortController();
+    // NetWasm page hosts can unload a runtime without unloading the page.
+    runtime.awauiLifetime?.addEventListener('abort', shutdown, { once: true, signal: session.signal });
     drainChannel = new MessageChannel();
     drainChannel.port1.onmessage = () => { drainScheduled = false; cb.Drain(); };
     // Node 下不让这个端口单独维持进程存活
     drainChannel.port1.unref?.();
     drainChannel.port2.unref?.();
     installGlobalListeners();
+}
+
+// A page can keep the JS module loaded while replacing its entire Wasm runtime.
+// Closing a single window does not imply shutdown (multi-window apps share it).
+export function shutdown() {
+    session?.abort();
+    session = null;
+    for (const handle of windows.keys()) detach(handle, false);
+    if (drainChannel) {
+        drainChannel.port1.onmessage = null;
+        drainChannel.port1.close();
+        drainChannel.port2.close();
+        drainChannel = null;
+    }
+    drainScheduled = false;
+    screensWatching = historyInitialized = false;
+    resolutionQuery = resolutionListener = null;
+    platformSettingQueries = preferenceQueries = null;
+    storageFiles.clear();
+    stagedImages.clear();
+    for (const n of activeNotifications.values()) n.onclick = n.onclose = null;
+    notificationClearAll();
+    runtime = cb = null;
 }
 
 function documentHasFocus() {
@@ -65,28 +92,29 @@ function documentHasFocus() {
 // 窗口级激活、页面生命周期与全屏都是页面（而不是某个 canvas）的全局事件，分发给所有窗口。
 function installGlobalListeners() {
     if (typeof document === 'undefined') return;
+    const options = { signal: session.signal };
     const activation = (active) => { for (const w of windows.values()) cb.OnActivation(w.handle, active); };
     const lifecycle = (state) => { for (const w of windows.values()) cb.OnLifecycle(w.handle, state); };
     if (typeof globalThis.addEventListener === 'function') {
-        globalThis.addEventListener('focus', () => { activation(true); lifecycle(LIFECYCLE_ACTIVE); });
-        globalThis.addEventListener('blur', () => { activation(false); lifecycle(LIFECYCLE_INACTIVE); });
-        globalThis.addEventListener('pagehide', () => { activation(false); lifecycle(LIFECYCLE_BACKGROUND); });
-        globalThis.addEventListener('pageshow', () => { activation(documentHasFocus()); lifecycle(LIFECYCLE_FOREGROUND); });
+        globalThis.addEventListener('focus', () => { activation(true); lifecycle(LIFECYCLE_ACTIVE); }, options);
+        globalThis.addEventListener('blur', () => { activation(false); lifecycle(LIFECYCLE_INACTIVE); }, options);
+        globalThis.addEventListener('pagehide', () => { activation(false); lifecycle(LIFECYCLE_BACKGROUND); }, options);
+        globalThis.addEventListener('pageshow', () => { activation(documentHasFocus()); lifecycle(LIFECYCLE_FOREGROUND); }, options);
     }
     document.addEventListener('visibilitychange', () => {
         const visible = document.visibilityState !== 'hidden';
         for (const w of windows.values()) updateVisibility(w);
         activation(visible && documentHasFocus());
         lifecycle(visible ? LIFECYCLE_FOREGROUND : LIFECYCLE_BACKGROUND);
-    });
+    }, options);
     document.addEventListener('fullscreenchange', () => {
         const fullscreen = !!document.fullscreenElement;
         for (const w of windows.values()) cb.OnFullscreen(w.handle, fullscreen);
-    });
+    }, options);
 }
 
 export function scheduleDrain() {
-    if (drainScheduled) return;
+    if (drainScheduled || !drainChannel) return;
     drainScheduled = true;
     drainChannel.port2.postMessage(0);
 }
@@ -200,7 +228,9 @@ export function requestFrame(handle) {
     if (!w || w.raf) return;
     w.raf = requestAnimationFrame((t) => {
         w.raf = 0;
-        cb.OnFrame(handle, t);
+        w.inFrame = true;
+        try { cb.OnFrame(handle, t); }
+        finally { w.inFrame = false; w.inputRect = null; }
     });
 }
 
@@ -355,8 +385,8 @@ export function watchScreens() {
     screensWatching = true;
     const notify = () => { cb.OnScreensChanged(); };
     if (typeof globalThis.addEventListener === 'function') {
-        globalThis.addEventListener('resize', notify);
-        globalThis.addEventListener('orientationchange', notify);
+        globalThis.addEventListener('resize', notify, { signal: session?.signal });
+        globalThis.addEventListener('orientationchange', notify, { signal: session?.signal });
     }
     if (typeof globalThis.matchMedia === 'function') {
         const watch = () => {
@@ -364,7 +394,7 @@ export function watchScreens() {
             const dpr = Number(globalThis.devicePixelRatio) || 1;
             resolutionQuery = globalThis.matchMedia(`(resolution: ${dpr}dppx)`);
             resolutionListener = () => { notify(); watch(); };
-            resolutionQuery.addEventListener('change', resolutionListener);
+            resolutionQuery.addEventListener('change', resolutionListener, { signal: session?.signal });
         };
         watch();
     }
@@ -380,7 +410,7 @@ function mediaQuery(query) {
 }
 
 function onMediaChange(mq, listener) {
-    if (mq && typeof mq.addEventListener === 'function') mq.addEventListener('change', listener);
+    if (mq && typeof mq.addEventListener === 'function') mq.addEventListener('change', listener, { signal: session?.signal });
 }
 
 // 外观（prefers-color-scheme: dark）与减少动态效果。页面级共享；返回 [深色 0/1, 减少动态效果 0/1]。
@@ -461,9 +491,9 @@ function attachResize(w) {
             w.deviceWidth = dev ? dev.inlineSize : NaN;
             w.deviceHeight = dev ? dev.blockSize : NaN;
             w.dpr = globalThis.devicePixelRatio || 1;
-            refreshCanvasRect(w);
+            const rect = refreshCanvasRect(w);
             report();
-            repositionInput(w);
+            repositionInput(w, rect);
         });
         try {
             // 设备像素内容盒与合成器的像素网格精确对齐；Safari 不支持该选项时抛出 TypeError
@@ -881,8 +911,7 @@ export function setTextInputRect(handle, x, y, width, height) {
     repositionInput(w);
 }
 
-function repositionInput(w) {
-    const r = w.canvas.getBoundingClientRect();
+function repositionInput(w, r = w.inputRect || w.canvas.getBoundingClientRect()) {
     const sx = w.cssWidth > 0 ? r.width / w.cssWidth : 1;
     const sy = w.cssHeight > 0 ? r.height / w.cssHeight : 1;
     const c = w.caret;
@@ -964,6 +993,7 @@ export function a11yAttach(handle) {
     s.opacity = '0';
     s.pointerEvents = 'none';
     s.overflow = 'hidden';
+    s.contain = 'layout style';
     s.zIndex = '2147483647';
     s.margin = '0';
     s.padding = '0';
@@ -1011,8 +1041,59 @@ export function a11yUpdate(handle, json) {
     if (!w || !w.a11y) return false;
     let model;
     try { model = JSON.parse(json); } catch { return false; }
-    if (!model || typeof model !== 'object' || !Array.isArray(model.n)) return false;
+    if (!model || typeof model !== 'object') return false;
     if (model.v != null && model.v !== A11Y_FORMAT_VERSION) return false;
+    // 同一帧随后可能要定位输入法光标。在写入无障碍树前读一次画布位置，
+    // 避免编辑时在大量 DOM 更新之后强制布局；帧外仍按当前 DOM 测量。
+    if (w.inFrame && w.textInput.enabled && !w.inputRect) w.inputRect = w.canvas.getBoundingClientRect();
+    if (model.bounds != null || model.edits != null || model.moves != null) {
+        // Validate the whole patch before changing the DOM. Only text, selection
+        // and position may change. Focus, relationships and actions stay intact.
+        const a = w.a11y;
+        const bounds = model.edits == null ? model.bounds : model.moves;
+        if (model.v !== A11Y_FORMAT_VERSION || model.n != null ||
+            !Array.isArray(bounds) || bounds.length > a.nodes.size ||
+            (model.bounds != null && (model.moves != null || model.edits != null))) return false;
+        if (model.edits != null) {
+            if (!Array.isArray(model.edits) || model.edits.length > a.nodes.size) return false;
+            for (const item of model.edits) {
+                if (!Array.isArray(item) || item.length !== 5 || !a.nodes.has(item[0]) ||
+                    typeof item[4] !== 'boolean') return false;
+                for (let i = 1; i <= 3; i++) {
+                    if (item[i] !== null && typeof item[i] !== 'string') return false;
+                }
+                const node = a.nodes.get(item[0]).__awauiNode;
+                if (Array.isArray(node.st) && node.st.includes('password')) return false;
+            }
+        }
+        for (const pair of bounds) {
+            if (!Array.isArray(pair) || pair.length !== 2 || !a.nodes.has(pair[0]) ||
+                !Array.isArray(pair[1]) || pair[1].length !== 4 || !pair[1].every(Number.isFinite)) return false;
+        }
+        if (!w.rect && typeof a.reposition === 'function') a.reposition();
+        for (const [id, rect] of bounds) {
+            const el = a.nodes.get(id);
+            setA11yBounds(el, rect);
+            el.__awauiNode.b = rect;
+            // A later full model may restore the original bounds.
+            el.__awauiSig = null;
+        }
+        if (model.edits != null) {
+            for (const [id, nm, d, v, selected] of model.edits) {
+                const el = a.nodes.get(id);
+                const node = el.__awauiNode;
+                const st = Array.isArray(node.st) ? node.st.filter(s => s !== 'selected') : [];
+                if (selected) st.push('selected');
+                updateA11yNode(w, el, { ...node, nm, d, v, st }, true);
+                el.__awauiSig = null;
+                if (id === a.focusedId && w.input) {
+                    setA11yAttr(w.input, 'aria-label', nm || w.canvas.getAttribute('aria-label') || 'AwAUI input');
+                }
+            }
+        }
+        return true;
+    }
+    if (!Array.isArray(model.n)) return false;
     applyA11yModel(w, model);
     return true;
 }
@@ -1108,7 +1189,7 @@ function updateA11yLiveText(el, text) {
     if (typeof setTimeout === 'function') setTimeout(write, 0); else write();
 }
 
-function updateA11yNode(w, el, node) {
+function updateA11yNode(w, el, node, keepTabIndex = false) {
     const actions = Array.isArray(node.a)
         ? node.a.filter((code) => Number.isInteger(code) && code >= A11Y_ACTION_INVOKE && code <= A11Y_ACTION_COLLAPSE)
         : [];
@@ -1208,15 +1289,18 @@ function updateA11yNode(w, el, node) {
     el.__awauiFocusable = (editable || isPassword || actions.indexOf(A11Y_ACTION_FOCUS) >= 0)
         && !state.has('disabled') && !state.has('hidden');
     el.__awauiName = name;
-    setA11yAttr(el, 'tabindex', el.__awauiFocusable ? '-1' : null);
+    if (!keepTabIndex) setA11yAttr(el, 'tabindex', el.__awauiFocusable ? '-1' : null);
 
-    const bounds = Array.isArray(node.b) ? node.b : [0, 0, 0, 0];
+    setA11yBounds(el, Array.isArray(node.b) ? node.b : [0, 0, 0, 0]);
+    el.__awauiNode = node;
+}
+
+function setA11yBounds(el, bounds) {
     const bx = a11yNumber(bounds[0]), by = a11yNumber(bounds[1]), bw = a11yNumber(bounds[2], 0), bh = a11yNumber(bounds[3], 0);
     if (el.__awauiBx !== bx) { el.style.left = `${bx}px`; el.__awauiBx = bx; }
     if (el.__awauiBy !== by) { el.style.top = `${by}px`; el.__awauiBy = by; }
     if (el.__awauiBw !== bw) { el.style.width = `${bw}px`; el.__awauiBw = bw; }
     if (el.__awauiBh !== bh) { el.style.height = `${bh}px`; el.__awauiBh = bh; }
-    el.__awauiNode = node;
 }
 
 function applyA11yModel(w, model) {
@@ -1713,10 +1797,10 @@ export function historyInit() {
     if (historyInitialized || typeof window === 'undefined') return;
     historyInitialized = true;
     const notify = () => {
-        try { callbacks?.OnHistoryLocationChanged(currentBrowserLocation()); } catch { }
+        try { cb?.OnHistoryLocationChanged(currentBrowserLocation()); } catch { }
     };
-    window.addEventListener('popstate', notify);
-    window.addEventListener('hashchange', notify);
+    window.addEventListener('popstate', notify, { signal: session?.signal });
+    window.addEventListener('hashchange', notify, { signal: session?.signal });
 }
 
 export function historyGetLocation() {

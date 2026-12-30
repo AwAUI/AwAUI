@@ -36,6 +36,34 @@ public class TransformEffectsTests
     }
 
     [Fact]
+    public void Untransformed_descendant_tracks_ancestor_transforms_in_both_directions()
+    {
+        var h = Box("#leaf { width: 20px; height: 10px; }", inner:
+            new Div { Children = [new Div { Id = "leaf" }] });
+        var leaf = h.El("leaf");
+        var original = leaf.BoundingRect;
+        var probe = new Point(original.X + 2, original.Y + 3);
+
+        Check(0, 0);
+        h.El("box").SetStyleOverride("transform", "translate(13.5px, -7px)");
+        h.Frame();
+        Check(13.5f, -7);
+        h.El("box").SetStyleOverride("transform", "scale(0)");
+        h.Frame();
+        Assert.False(h.Pipeline.TryMapToElement(leaf, probe, out _));
+        h.El("box").SetStyleOverride("transform", "none");
+        h.Frame();
+        Check(0, 0);
+
+        void Check(float x, float y)
+        {
+            Assert.Equal(original.Offset(x, y), h.Pipeline.GetTransformedBounds(leaf));
+            Assert.True(h.Pipeline.TryMapToElement(leaf, new Point(probe.X + x, probe.Y + y), out var hit));
+            Assert.Equal(probe, hit);
+        }
+    }
+
+    [Fact]
     public void Transformed_bounds_include_translate_scale_and_origin()
     {
         var h = Box(".box { transform: translate(10px, 20px) scale(2); transform-origin: 0 0; }");

@@ -29,6 +29,7 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
     readonly CompositionTracker _composition;
     readonly bool _alpha;
     CanvasMetrics _metrics;
+    double _lastPreciseWheelMs = double.NegativeInfinity;
     string _cursor = "default";
     bool _closed;
     bool _focused;
@@ -423,7 +424,7 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
     internal void HandleWheel(in DomWheelSample sample)
     {
         if (_closed) return;
-        var e = PointerTranslator.TranslateWheel(sample, ClientSize);
+        var e = PointerTranslator.TranslateWheel(sample, ClientSize, ref _lastPreciseWheelMs);
         Events?.OnPointer(e);
     }
 

@@ -22,7 +22,7 @@ namespace AwAUI.Browser;
 /// ]}
 /// </code>
 /// <c>lv</c> 1 = polite、2 = assertive；<c>a</c> 使用 <see cref="ActionInvoke"/> 等编号；
-/// 坐标与尺寸是窗口客户区中的逻辑像素。
+/// 坐标与尺寸以逻辑像素表示。BrowserAriaCache 将窗口坐标转换为相对 DOM 父节点的坐标。
 /// </para>
 /// </summary>
 internal static class BrowserAriaCodec
@@ -287,16 +287,8 @@ internal static class BrowserAriaCodec
             if (started) sb.Append(']');
         }
 
-        var bounds = node.Bounds;
-        sb.Append(",\"b\":[");
-        AppendNumber(sb, bounds.X);
-        sb.Append(',');
-        AppendNumber(sb, bounds.Y);
-        sb.Append(',');
-        AppendNumber(sb, bounds.Width);
-        sb.Append(',');
-        AppendNumber(sb, bounds.Height);
-        sb.Append(']');
+        sb.Append(",\"b\":");
+        AppendBounds(sb, node.Bounds);
 
         AppendIdArray(sb, "c", node.ChildIds);
 
@@ -378,7 +370,7 @@ internal static class BrowserAriaCodec
         return false;
     }
 
-    static bool HasState(IReadOnlyList<string>? states, string state)
+    internal static bool HasState(IReadOnlyList<string>? states, string state)
     {
         if (states is null) return false;
         for (int i = 0; i < states.Count; i++)
@@ -427,6 +419,19 @@ internal static class BrowserAriaCodec
 
     // ------------------------------------------------------------ JSON 原语
 
+    internal static void AppendBounds(StringBuilder sb, Rect bounds)
+    {
+        sb.Append('[');
+        AppendNumber(sb, bounds.X);
+        sb.Append(',');
+        AppendNumber(sb, bounds.Y);
+        sb.Append(',');
+        AppendNumber(sb, bounds.Width);
+        sb.Append(',');
+        AppendNumber(sb, bounds.Height);
+        sb.Append(']');
+    }
+
     static void AppendNumber(StringBuilder sb, float value)
     {
         if (float.IsNaN(value) || float.IsInfinity(value))
@@ -434,11 +439,16 @@ internal static class BrowserAriaCodec
             sb.Append('0');
             return;
         }
-        sb.Append(value.ToString("0.####", CultureInfo.InvariantCulture));
+        // Non-negative integers have no culture-dependent sign or decimal
+        // separator. StringBuilder formats them directly on modern runtimes.
+        if (value >= 0 && value <= 16777216 && (int)value == value)
+            sb.Append((int)value);
+        else
+            sb.Append(value.ToString("0.####", CultureInfo.InvariantCulture));
     }
 
     /// <summary>JSON 字符串转义。控制字符、代理项、引号与反斜杠都被转义，其余字符原样输出。</summary>
-    static void AppendString(StringBuilder sb, string value)
+    internal static void AppendString(StringBuilder sb, string value)
     {
         sb.Append('"');
         for (int i = 0; i < value.Length; i++)

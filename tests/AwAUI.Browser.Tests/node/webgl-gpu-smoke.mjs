@@ -101,10 +101,10 @@ try {
 
         heap = new Uint8Array(1 << 16);
         const CMD = 0, DATA = 4096;
-        const OUT_FB = 40000, OUT_TEX = 41000, OUT_COPY = 42000;
-        const data = new Uint8Array(512);
+        const OUT_FB = 40000, OUT_TEX = 41000, OUT_COPY = 42000, OUT_MASK = 43000;
+        const data = new Uint8Array(640 + 5 * 176 + 32);
         data.set([1, 2, 3, 4, 5, 6, 7, 8], 0);
-        const I1 = 16, I2 = 208, U = 384;
+        const I1 = 16, I2 = 208, U = 384, I3 = 416, UM = 592;
         const instance = (off, x0, y0, x1, y1, r, g, b) => {
             const f = new Float32Array(data.buffer, off, 44);
             f[0] = x0; f[1] = y0; f[2] = x1; f[3] = y1;    // bounds
@@ -115,6 +115,36 @@ try {
         instance(I1, 0, 0, 8, 8, 0.2, 0.4, 0.6);           // 默认帧缓冲整幅
         instance(I2, 0, 0, 8, 4, 1.0, 0.0, 0.0);           // 离屏目标上半部
         new Float32Array(data.buffer, U, 8).set([0, 0, 2 / 8, 2 / 8, 1, 1, 0, 0]);
+
+        instance(I3, 0, 63, 192, 64, 1.0, 0.0, 0.0);       // R8 遮罩的最后一行
+        new Float32Array(data.buffer, UM, 8).set([0, 0, 2 / 192, 2 / 64, 0, 0, 0, 0]);
+
+        // 同批绘制最近邻、双线性（非预乘输入、50% 不透明度）与纯色。
+        const IMAGE = 640, OUT_IMAGE = 44000;
+        data.set([192, 64, 120, 128, 64, 128, 40, 128], 624);
+        for (let i = 0; i < 3; i++) {
+            const off = IMAGE + i * 176;
+            instance(off, i * 2, 0, i * 2 + 2, 2, 1, 0, 0);
+            if (i === 2) break;
+            const f = new Float32Array(data.buffer, off, 44);
+            f[22] = 1; f[26] = 0.5; f[27] = i === 0 ? 1 : 0.5; // uv, opacity
+            f[38] = 1;                                        // texel bounds [0,1] × [0,0]
+            new Uint32Array(data.buffer, off + 160, 4)[1] = i === 0 ? 5 : 5 | 16 | 512;
+        }
+
+        // 线性渐变取首个纹素。DstIn 用其 alpha 乘以独立目标纹理的颜色。
+        const PAINT = IMAGE + 3 * 176, UP = PAINT + 176, OUT_PAINT = 45000;
+        instance(PAINT, 0, 0, 2, 1, 0, 0, 0);
+        new Uint32Array(data.buffer, PAINT + 160, 4).set([0, 1, 0, 4]);
+        new Float32Array(data.buffer, UP, 8).set([0, 0, 2 / 8, 2 / 8, 0, 0, 0, 0]);
+
+        // 单个滤镜用颜色矩阵对调蓝绿通道，同时保留半透明度。
+        const FILTER = UP + 32, OUT_FILTER = 46000;
+        const matrix = new Float32Array(data.buffer, FILTER, 44);
+        matrix.set([0, 0, 2, 1]);
+        matrix[5] = matrix[11] = matrix[20] = matrix[26] = 1;
+        matrix.set([0, 0, 4, 4], 12);
+        new Uint32Array(data.buffer, FILTER + 160, 4)[0] = 7;
 
         class Writer {
             constructor() { this.buffer = new ArrayBuffer(4096); this.view = new DataView(this.buffer); this.length = 0; }
@@ -147,6 +177,42 @@ try {
         w.u8(13).i32(0).i32(0).i32(0).i32(8).i32(8).i32(OUT_FB);
         w.u8(13).i32(3).i32(0).i32(0).i32(8).i32(8).i32(OUT_TEX);
         w.u8(13).i32(1).i32(0).i32(0).i32(4).i32(4).i32(OUT_COPY);
+        // 物理存储多一行的 R8 目标，逻辑坐标和读回边界不能变化。
+        w.u8(1).i32(4).i32(192).i32(64).u8(2).u8(3).u8(1);
+        w.u8(5).i32(4).i32(192).i32(64).u8(1).f32(0).f32(0).f32(0).f32(0);
+        w.u8(9).u8(0).i32(1).u8(0);  // 槽位 0 必须与当前渲染目标不同
+        w.u8(7).u8(0).u8(0);
+        w.u8(10).u8(0).i32(79).i32(0).i32(176).i32(I3).i32(176);
+        w.u8(11).u8(1).i32(UM).i32(32);
+        w.u8(12).i32(4).i32(1).i32(0);
+        w.u8(6);
+        w.u8(13).i32(4).i32(190).i32(62).i32(2).i32(2).i32(OUT_MASK);
+        w.u8(3).i32(1).i32(0).i32(0).i32(2).i32(1).i32(624).i32(8);
+        w.u8(5).i32(3).i32(8).i32(8).u8(1).f32(0).f32(0).f32(0).f32(0);
+        w.u8(9).u8(1).i32(1).u8(0);
+        w.u8(7).u8(0).u8(0);
+        w.u8(10).u8(0).i32(80).i32(0).i32(3 * 176).i32(IMAGE).i32(3 * 176);
+        w.u8(11).u8(1).i32(U).i32(32);
+        w.u8(12).i32(4).i32(3).i32(0);
+        w.u8(6);
+        w.u8(13).i32(3).i32(0).i32(0).i32(8).i32(8).i32(OUT_IMAGE);
+        w.u8(5).i32(3).i32(8).i32(8).u8(1).f32(0).f32(0).f32(0).f32(0);
+        w.u8(9).u8(1).i32(1).u8(0);
+        w.u8(9).u8(3).i32(1).u8(0);
+        w.u8(7).u8(0).u8(0);
+        w.u8(10).u8(0).i32(81).i32(0).i32(176).i32(PAINT).i32(176);
+        w.u8(11).u8(1).i32(UP).i32(32);
+        w.u8(12).i32(4).i32(1).i32(0);
+        w.u8(6);
+        w.u8(13).i32(3).i32(0).i32(0).i32(8).i32(8).i32(OUT_PAINT);
+        w.u8(5).i32(3).i32(8).i32(8).u8(1).f32(0).f32(0).f32(0).f32(0);
+        w.u8(9).u8(0).i32(1).u8(0);
+        w.u8(7).u8(0).u8(0);
+        w.u8(10).u8(0).i32(82).i32(0).i32(176).i32(FILTER).i32(176);
+        w.u8(11).u8(1).i32(UP).i32(32);
+        w.u8(12).i32(4).i32(1).i32(0);
+        w.u8(6);
+        w.u8(13).i32(3).i32(0).i32(0).i32(8).i32(8).i32(OUT_FILTER);
         w.u8(14);
         heap.set(w.bytes(), CMD);
         heap.set(data, DATA);
@@ -160,6 +226,10 @@ try {
         };
         out.tex = { top: px(OUT_TEX, 0, 0, 8), topMid: px(OUT_TEX, 3, 3, 8), bottom: px(OUT_TEX, 0, 4, 8), bottomLast: px(OUT_TEX, 7, 7, 8) };
         out.copied = { first: px(OUT_COPY, 0, 0, 4), last: px(OUT_COPY, 3, 3, 4) };
+        out.mask = [...heap.slice(OUT_MASK, OUT_MASK + 4)];
+        out.bitmap = [0, 2, 4].map(x => px(OUT_IMAGE, x, 0, 8));
+        out.paint = [0, 1].map(x => px(OUT_PAINT, x, 0, 8));
+        out.filtered = px(OUT_FILTER, 1, 0, 8);
         out.contextLost = gl.isContextLost();
         return out;
     })()`);
@@ -184,6 +254,15 @@ try {
             JSON.stringify(result.tex));
         check('blitFramebuffer copy preserves the top-left pixels',
             near(result.copied?.first, ...RED) && near(result.copied?.last, ...RED), JSON.stringify(result.copied));
+        check('padded R8 mask draws and reads its last logical row', result.mask?.join() === '0,0,255,255', JSON.stringify(result.mask));
+        check('linear gradient and DstIn preserve premultiplied destination pixels',
+            near(result.paint?.[0], 96, 32, 60, 64) && near(result.paint?.[1], 32, 64, 20, 64),
+            JSON.stringify(result.paint));
+        check('isolated color matrix samples the correct source and preserves alpha',
+            near(result.filtered, 64, 40, 128, 128), JSON.stringify(result.filtered));
+        check('image and solid batch preserves sampling, premultiplication and opacity',
+            near(result.bitmap?.[0], 64, 128, 40, 128) && near(result.bitmap?.[1], 32, 24, 20, 64) &&
+            near(result.bitmap?.[2], ...RED), JSON.stringify(result.bitmap));
         check('context remains healthy', result.contextLost === false);
     }
 } finally {

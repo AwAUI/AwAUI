@@ -544,7 +544,7 @@ public sealed partial class RenderPipeline : FramePipeline
         }
         // 纯滚动帧：只有滚动偏移变化，没有样式 / 布局 / 绘制变化，滚动条外观也没变。绘制之后若能证明安全，
         // PaintPass 会把损伤缩小到新露出的条带并提供帧缓冲位块搬移（design/18）。
-        _allowScrollShift = ScrollShiftOptimization && !SuppressScrollShift && !geometryChanged && !_forceRepaint && !_scrollInkFull
+        _allowScrollShift = ScrollShiftOptimization && !SuppressScrollShift && !geometryChanged && !_forceRepaint && !_scrollInkMixed
                             && !_scrollbarVisualChanged && dirty == ElementDirtyFlags.None && _shiftCandidate is not null;
         // 传给绘制阶段的几何标记只表示「墨迹可能变了」：纯 _forceRepaint（InvalidateAll、滚动条样式变化等）
         // 不改几何，墨迹沿用上一帧，只沿绘制脏路径重算即可。
@@ -560,7 +560,12 @@ public sealed partial class RenderPipeline : FramePipeline
             CollectNewDamage();
             FinishFrameDamage(root);
         }
-        else if (repaint) PaintPass(root, geometryChanged || _scrollInkFull, fullInk: layoutRan || _scrollInkFull || _lastGeometryFullWalk);
+        else if (repaint)
+        {
+            // _lastGeometryFullWalk 仅描述最近一次布局遍历，不能把旧值带到后续纯滚动帧。
+            PaintPass(root, geometryChanged || _scrollInkMixed,
+                fullInk: layoutRan || _scrollPerspectiveMoved || (geometryChanged && _lastGeometryFullWalk) || ForceFullGeometryWalk);
+        }
         else
         {
             _recordedUnits = _reusedUnits = 0;
@@ -570,7 +575,7 @@ public sealed partial class RenderPipeline : FramePipeline
         _textColorDamage?.Clear();
         if (root.HasDirtyComposite) ClearCompositeQueueFlags(root.SwapDirtyComposite());
         if (root.HasDirtyLiveText) ClearLiveTextQueueFlags(root.SwapDirtyLiveText());
-        _scrollRepaint = _scrollInkFull = false;
+        _scrollRepaint = _scrollInkMixed = _scrollPerspectiveMoved = false;
         _scrollbarVisualChanged = false;
         ClearAllFlags(root.RootElement);
         // 动画事件与下一帧的请求（继续采样进行中的动画，或为延迟阶段安排定时器）

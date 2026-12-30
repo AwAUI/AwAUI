@@ -30,7 +30,9 @@ const callbacks = {
     OnKey(handle, down, code, key, keyCode) { keys.push({ handle, down, code, key, keyCode }); return true; },
     OnActivation() { }, OnLifecycle() { }, OnFullscreen() { },
 };
+let lifetime = new AbortController();
 globalThis.getDotnetRuntime = () => ({
+    awauiLifetime: lifetime.signal,
     getAssemblyExports: async () => ({ AwAUI: { Browser: { Interop: { BrowserCallbacks: callbacks } } } }),
 });
 await glue.init();
@@ -94,6 +96,42 @@ check('slider value exposed', slider.getAttribute('aria-valuetext') === '5' && s
 check('live region role / aria-live', live.getAttribute('role') === 'status' && live.getAttribute('aria-live') === 'polite' &&
     live.getAttribute('aria-atomic') === 'true' && live.textContent === '已保存', live.getAttribute('role'));
 
+// Scroll must keep focus, editable text and action targets intact. A rejected
+// patch cannot move an earlier node, and a full model may restore old bounds.
+const move = (...bounds) => glue.a11yUpdate(1, JSON.stringify({ v: 1, bounds }));
+const moved = ['btn', [12, -2.25, 80, 30]];
+check('unknown bounds target rejects patch atomically',
+    !move(moved, ['unknown', [1, 2, 3, 4]]) && btn.style.top === '20px');
+check('invalid coordinates rejected', !move(['btn', ['junk', 2, 3, 4]]) && !move(['btn', [1]]));
+check('bounds-only update preserves nodes and focus',
+    move(moved, ['txt', [10, 30, 120, 24]]) && btn.style.top === '-2.25px' &&
+    btn.style.left === '12px' && btn.getAttribute('tabindex') === '0' &&
+    txt.style.top === '30px' && txt.textContent === 'abc' && find(container, 'btn') === btn);
+check('full model restores bounds after partial update',
+    glue.a11yUpdate(1, JSON.stringify(model('已保存'))) && btn.style.top === '20px' && txt.style.top === '60px');
+
+const edit = (edits, moves = []) => glue.a11yUpdate(1, JSON.stringify({ v: 1, edits, moves }));
+const rename = ['btn', '关闭 (2)', '关闭对话框', null, true];
+check('unknown node or malformed edit cannot commit part of a patch',
+    !edit([rename, ['missing', null, null, null, false]], [moved]) &&
+    !edit([rename, ['txt', 'X', '', {}, false]], [moved]) &&
+    !edit([rename], [['txt', [1, 2, 'bad', 4]]]) &&
+    !edit([['btn', 'test', null, null, 1]]) &&
+    btn.style.top === '20px' && btn.textContent === '关闭');
+check('local edit preserves focus, updates descriptions, selection, editable value and IME proxy',
+    edit([rename, ['txt', '搜索', null, 'new', false], ['slider', '音量', null, '8', false]], [moved]) &&
+    btn.style.top === '-2.25px' && btn.getAttribute('aria-selected') === 'true' &&
+    btn.getAttribute('aria-description') === '关闭对话框' && btn.getAttribute('tabindex') === '0' &&
+    btn.textContent === '关闭 (2)' && proxyTextarea.getAttribute('aria-label') === '关闭 (2)' &&
+    txt.textContent === 'new' && txt.getAttribute('tabindex') === '-1' && slider.getAttribute('aria-valuenow') === '8');
+check('clear local values and selection',
+    edit([['txt', null, null, null, false], ['btn', null, null, null, false]]) &&
+    txt.textContent === '' && btn.getAttribute('aria-selected') === null && btn.getAttribute('aria-description') === null);
+check('later full update restores text and coordinates without remounting',
+    glue.a11yUpdate(1, JSON.stringify(model('已保存'))) && btn.style.top === '20px' &&
+    btn.textContent === '关闭' && txt.textContent === 'abc' && slider.getAttribute('aria-valuenow') === '5' &&
+    proxyTextarea.getAttribute('aria-label') === '关闭' && find(container, 'btn') === btn);
+
 // 点击 → Invoke
 actions.length = 0;
 btn.fire('click');
@@ -127,6 +165,17 @@ check('live update', glue.a11yUpdate(1, JSON.stringify(model('已更新'))) === 
 check('live text cleared before rewrite', live.textContent === '', `"${live.textContent}"`);
 await tick();
 check('live text rewritten', live.textContent === '已更新', `"${live.textContent}"`);
+actions.length = 0;
+check('patch queues a live announcement and preserves DOM focus',
+    edit([rename, ['live', '两项已保存', null, null, false]]) && live.textContent === '' &&
+    document.activeElement === btn && focuses.length === 1 &&
+    container.getAttribute('aria-activedescendant') === btn.getAttribute('id'));
+btn.fire('click');
+live.fire('click');
+check('patch keeps the original action mapping',
+    actions.length === 1 && actions[0].nodeId === 'btn' && actions[0].kind === 0);
+await tick();
+check('live patch is announced', live.textContent === '两项已保存');
 
 // Tab 在影子树代理上转发给框架 OnKey 并 preventDefault
 keys.length = 0;
@@ -152,6 +201,10 @@ const pwdModel = {
 };
 check('password model update', glue.a11yUpdate(1, JSON.stringify(pwdModel)) === true);
 const pwdEl = find(container, 'pwd');
+const masked = pwdEl.textContent;
+check('password text patch is rejected before applying any movement',
+    !edit([['pwd', '密码', null, 'changed', false]], [['pwd', [30, 40, 120, 24]]]) &&
+    pwdEl.style.top === '20px' && pwdEl.textContent === masked && pwdEl.getAttribute('aria-label') === '密码');
 actions.length = 0;
 pwdEl.textContent = '••••••a';
 pwdEl.fire('input');
@@ -196,6 +249,37 @@ const container2 = document.body.children.find((el) => el.getAttribute('data-awa
 check('attach recreated container', !!container2);
 glue.detach(1, false);
 check('window detach removes shadow tree', document.body.children.indexOf(container2) < 0);
+
+let events = 0;
+callbacks.OnFullscreen = () => events++;
+const locations = [];
+callbacks.OnHistoryLocationChanged = path => locations.push(path);
+globalThis.window = new EventTarget();
+window.location = { pathname: '/arc', search: '?dark=1', hash: '#usage' };
+for (let i = 0; i < 3; i++) {
+    if (i) {
+        lifetime = new AbortController();
+        await glue.init();
+    }
+    glue.attachCanvas(1, canvas.id, false, 0);
+    glue.a11yAttach(1);
+    document.fire('fullscreenchange');
+    check('one listener per runtime', events === i + 1);
+    glue.historyInit();
+    glue.historyInit();
+    window.dispatchEvent(new Event('popstate'));
+    check('history uses the current runtime once', locations.length === i + 1 && locations[i] === '/arc?dark=1#usage');
+    glue.scheduleDrain();
+    lifetime.abort();
+    window.dispatchEvent(new Event('hashchange'));
+    check('no callbacks after shutdown', locations.length === i + 1);
+    await tick();
+    check('shutdown releases windows, inputs and ARIA nodes',
+        !globalThis.__awauiCanvases.has(1) && !document.querySelector('textarea') &&
+        document.body.children.every(el => el.getAttribute('data-awaui-a11y') == null));
+    glue.shutdown(); // idempotent
+}
+delete globalThis.window;
 
 console.log(failures === 0 ? '# all a11y checks passed' : `# ${failures} a11y check(s) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

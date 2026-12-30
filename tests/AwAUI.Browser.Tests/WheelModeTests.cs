@@ -8,8 +8,25 @@ public class WheelModeTests
 {
     static readonly Size Client = new(640, 440);
 
-    static DomWheelSample Wheel(double dx, double dy, int mode, double legacy = double.NaN) =>
-        new(10, 20, 640, 440, dx, dy, mode, legacy, 0, 0, 1000);
+    static DomWheelSample Wheel(double dx, double dy, int mode, double legacy = double.NaN, double timeMs = 1000) =>
+        new(10, 20, 640, 440, dx, dy, mode, legacy, 0, 0, timeMs);
+
+    [Fact]
+    public void Legacy_multiples_of_120_inside_a_precise_pixel_gesture_keep_their_mode_until_a_gap_or_unit_change()
+    {
+        double last = double.NegativeInfinity;
+        bool Precise(double time, double legacy, int mode = DomProtocol.DeltaPixel) =>
+            PointerTranslator.TranslateWheel(Wheel(0, -legacy / 3, mode, legacy, time), Client, ref last).PreciseWheel;
+
+        Assert.False(Precise(0, -120));
+        Assert.True(Precise(100, -27));
+        Assert.True(Precise(116, -120));
+        Assert.True(Precise(132, -240));
+        Assert.False(Precise(250, -120));
+        Assert.True(Precise(300, 18));
+        Assert.False(Precise(316, 120, DomProtocol.DeltaLine));
+        Assert.False(Precise(332, 120));
+    }
 
     [Fact]
     public void Delta_modes_map_to_wheel_modes_and_browsers_never_report_phases()

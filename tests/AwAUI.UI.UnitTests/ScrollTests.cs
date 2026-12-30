@@ -94,7 +94,7 @@ internal static partial class ScrollSupport
     {
         var px = PixelSize.FromSize(host.Pipeline.Viewport, host.Pipeline.Scale);
         using var target = (BitmapRenderTarget)new SoftwareRenderBackend().CreateOffscreenTarget(px, host.Pipeline.Scale);
-        target.Render(host.PresentedFrame, new RenderOptions(host.ClearColor));
+        target.Render(host.PresentedFrame, new RenderOptions(host.ClearColor, visualSlots: host.Pipeline.VisualSlots));
         return target.Bitmap.ToRgbaUnpremultiplied();
     }
 
@@ -104,6 +104,49 @@ internal static partial class ScrollSupport
 /// <summary>滚动容器的几何、绘制、命中测试与损伤（design/21「滚动」）。</summary>
 public class ScrollGeometryTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Continuous_visual_updates_cannot_hide_pending_scroll_geometry(bool smooth)
+    {
+        var (host, window, clock) = ScrollSupport.Create(new Div
+        {
+            Children =
+            [
+                new ScrollSupport.ListApp(),
+                new Div { Id = "indicator", Style = "position: absolute; left: 235px; top: 10px; width: 12px; height: 12px; background: red;" },
+            ],
+        }, smooth: smooth);
+        var root = host.Root.RootElement;
+        var indicator = root.ById("indicator");
+        var c = root.ById("scroller").ScrollController;
+        var row = root.ById("row-0");
+        float top = row.BoundingRect.Y;
+        int frame = 0;
+        void Animate()
+        {
+            indicator.SetVisualOverride(new VisualProps { TranslateY = ++frame });
+            ScrollSupport.Step(host, clock);
+        }
+
+        Animate(); // 首次分配合成槽
+        Animate();
+        Assert.True(host.Pipeline.LastFramePureComposite, host.Pipeline.LastPureCompositeRejectReason);
+        var inside = new Point(100, 100);
+        window.WheelNotches(inside, 1);
+        for (int i = 0; i < 12; i++)
+        {
+            Animate();
+            Assert.InRange(Math.Abs(row.BoundingRect.Y - (top - c.Offset.Y)), 0, 0.51f);
+        }
+        Assert.Equal(100, c.Offset.Y, 3);
+        Assert.Equal("row-5", host.Pipeline.HitTest(inside)?.Id);
+        Assert.Equal(ScrollSupport.FullRaster(host), ScrollSupport.Pixels(window));
+        // 停止滚动后仍能复用合成帧。
+        Animate();
+        Assert.True(host.Pipeline.LastFramePureComposite, host.Pipeline.LastPureCompositeRejectReason);
+    }
+
     [Fact]
     public void Scroll_container_reports_metrics_and_wheel_moves_content_and_hit_testing()
     {

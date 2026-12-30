@@ -386,6 +386,15 @@ public sealed class AccessibilityNode
     /// <summary>可编辑控件的文本信息；非可编辑控件为 null。</summary>
     public AccessibilityTextInfo? Text { get; internal set; }
 
+    // 语义值不可变。新的几何快照需要自己的父子引用，避免改动已经公开的节点。
+    internal AccessibilityNode CopyWithoutLinks()
+    {
+        var copy = (AccessibilityNode)MemberwiseClone();
+        copy.Parent = null;
+        copy._children = null;
+        return copy;
+    }
+
     internal void AddChild(AccessibilityNode child)
     {
         child.Parent = this;
