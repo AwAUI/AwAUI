@@ -18,14 +18,17 @@ public static class DesktopServices
 {
     static readonly object Gate = new();
     static string? s_appId;
+    static string? s_appDisplayName;
+    static string? s_appIconUri;
     static DesktopAppActivationService? s_activation;
     static PreferencesStore? s_preferences;
     static SecureStorage? s_secureStorage;
     static AutoStartService? s_autoStart;
 
     /// <summary>
-    /// 应用标识（推荐反向 DNS，例如 <c>com.example.app</c>）：决定首选项目录、钥匙串服务名、凭据管理器前缀与单实例通道。
-    /// 未设置时取入口程序集名称。应在首次访问 <see cref="Preferences"/> / <see cref="SecureStorage"/> 之前设置。
+    /// 应用标识（推荐反向 DNS，例如 <c>com.example.app</c>）：决定首选项目录、钥匙串服务名、凭据管理器前缀、
+    /// 单实例通道与 Windows 未打包应用的通知 AUMID。未设置时取入口程序集名称。应在首次访问
+    /// <see cref="Preferences"/> / <see cref="SecureStorage"/> / 系统通知之前设置。
     /// </summary>
     public static string AppId
     {
@@ -38,6 +41,37 @@ public static class DesktopServices
             if (string.IsNullOrWhiteSpace(value))
                 throw new ArgumentException("AppId must not be null or whitespace.", nameof(value));
             lock (Gate) s_appId = value.Trim();
+        }
+    }
+
+    /// <summary>
+    /// 可选的应用显示名称（例如 Windows 未打包应用通知在注册表中写入的 <c>DisplayName</c>）。
+    /// 为 null 时回退到入口程序集 / 进程名或 <see cref="AppId"/>。
+    /// </summary>
+    public static string? AppDisplayName
+    {
+        get
+        {
+            lock (Gate) return s_appDisplayName;
+        }
+        set
+        {
+            lock (Gate) s_appDisplayName = string.IsNullOrWhiteSpace(value) ? null : value!.Trim();
+        }
+    }
+
+    /// <summary>
+    /// 可选的应用图标文件路径或 URI（例如 Windows 未打包应用通知在注册表中写入的 <c>IconUri</c>）。
+    /// </summary>
+    public static string? AppIconUri
+    {
+        get
+        {
+            lock (Gate) return s_appIconUri;
+        }
+        set
+        {
+            lock (Gate) s_appIconUri = string.IsNullOrWhiteSpace(value) ? null : value!.Trim();
         }
     }
 
@@ -136,6 +170,8 @@ public static class DesktopServices
         lock (Gate)
         {
             s_appId = null;
+            s_appDisplayName = null;
+            s_appIconUri = null;
             s_activation = null;
             s_preferences = null;
             s_secureStorage = null;

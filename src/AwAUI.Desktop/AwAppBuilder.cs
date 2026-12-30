@@ -145,13 +145,26 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
 
     /// <summary>
     /// 设置应用标识（推荐反向 DNS，例如 <c>com.example.app</c>，design/59）：决定首选项目录、钥匙串服务名、
-    /// 凭据管理器前缀与单实例通道；同时作为主窗口的 <see cref="WindowOptions.AppId"/>（未显式设置时）。
+    /// 凭据管理器前缀、单实例通道与 Windows 未打包应用的通知 AUMID；同时作为主窗口的
+    /// <see cref="WindowOptions.AppId"/>（未显式设置时）。
     /// </summary>
     public AwAppBuilder UseAppId(string appId)
     {
         ThrowIfDisposed();
         DesktopServices.AppId = appId;
         WindowOptions.AppId ??= appId;
+        return this;
+    }
+
+    /// <summary>
+    /// 设置应用标识以及可选的应用显示名称与图标路径 / URI（用于 Windows 未打包应用系统通知注册
+    /// <c>DisplayName</c> / <c>IconUri</c>）。
+    /// </summary>
+    public AwAppBuilder UseAppId(string appId, string? displayName, string? iconUri = null)
+    {
+        UseAppId(appId);
+        if (displayName is not null) DesktopServices.AppDisplayName = displayName;
+        if (iconUri is not null) DesktopServices.AppIconUri = iconUri;
         return this;
     }
 

@@ -1,9 +1,8 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
@@ -13,187 +12,14 @@ using static AwAUI.Win32.Interop.Const;
 
 namespace AwAUI.Win32;
 
-/// <summary>Windows 系统通知纯逻辑（Toast XML 生成/转义、动作解析、气泡降级标志映射，跨平台可单测）。</summary>
-internal static class Win32NotificationLogic
-{
-    public const int MaxBalloonTitleChars = 63;
-    public const int MaxBalloonBodyChars = 255;
-    public const int MaxToastTagChars = 64;
-
-    public static string NormalizeId(string? requestedId, ref int sequence)
-    {
-        string raw = string.IsNullOrWhiteSpace(requestedId)
-            ? "awaui-win-notif-" + Interlocked.Increment(ref sequence).ToString(CultureInfo.InvariantCulture)
-            : requestedId!;
-        return raw.Length <= MaxToastTagChars ? raw : raw.Substring(0, MaxToastTagChars);
-    }
-
-    public static string EscapeXml(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return string.Empty;
-        var sb = new StringBuilder(text!.Length + 16);
-        for (int i = 0; i < text.Length; i++)
-        {
-            char c = text[i];
-            switch (c)
-            {
-                case '&': sb.Append("&amp;"); break;
-                case '<': sb.Append("&lt;"); break;
-                case '>': sb.Append("&gt;"); break;
-                case '"': sb.Append("&quot;"); break;
-                case '\'': sb.Append("&apos;"); break;
-                default:
-                    if (c >= 0x20 || c == '\t' || c == '\n' || c == '\r')
-                        sb.Append(c);
-                    break;
-            }
-        }
-        return sb.ToString();
-    }
-
-    public static string BuildLaunchArguments(string notificationId, string? actionId = null)
-    {
-        string idEnc = Uri.EscapeDataString(notificationId ?? "");
-        if (string.IsNullOrEmpty(actionId))
-            return "awaui:id=" + idEnc;
-        return "awaui:id=" + idEnc + "&action=" + Uri.EscapeDataString(actionId!);
-    }
-
-    public static (string NotificationId, string? ActionId) ParseActivationArguments(string? args)
-    {
-        if (string.IsNullOrWhiteSpace(args) || !args!.StartsWith("awaui:", StringComparison.Ordinal))
-            return (string.Empty, null);
-
-        string query = args.Substring("awaui:".Length);
-        string id = string.Empty;
-        string? action = null;
-        foreach (string part in query.Split('&'))
-        {
-            int eq = part.IndexOf('=');
-            if (eq <= 0) continue;
-            string key = part.Substring(0, eq);
-            string val = Uri.UnescapeDataString(part.Substring(eq + 1));
-            if (key == "id") id = val;
-            else if (key == "action" && val.Length > 0) action = val;
-        }
-        return (id, action);
-    }
-
-    public static string BuildToastXml(string notificationId, NotificationRequest request, string? iconFileUri = null)
-    {
-        var sb = new StringBuilder(256);
-        string launch = EscapeXml(BuildLaunchArguments(notificationId));
-        sb.Append("<toast launch=\"").Append(launch).Append('"');
-        if (request.Urgency == NotificationUrgency.Critical)
-            sb.Append(" scenario=\"reminder\"");
-        sb.Append("><visual><binding template=\"ToastGeneric\">");
-
-        if (!string.IsNullOrEmpty(request.Title))
-            sb.Append("<text>").Append(EscapeXml(request.Title)).Append("</text>");
-        if (!string.IsNullOrEmpty(request.Subtitle))
-            sb.Append("<text>").Append(EscapeXml(request.Subtitle)).Append("</text>");
-        if (!string.IsNullOrEmpty(request.Body))
-            sb.Append("<text>").Append(EscapeXml(request.Body)).Append("</text>");
-
-        if (!string.IsNullOrEmpty(iconFileUri))
-        {
-            sb.Append("<image placement=\"appLogoOverride\" src=\"")
-              .Append(EscapeXml(iconFileUri))
-              .Append("\"/>");
-        }
-
-        sb.Append("</binding></visual>");
-
-        if (request.Actions.Count > 0)
-        {
-            sb.Append("<actions>");
-            int count = Math.Min(request.Actions.Count, 5); // Windows Toast 最多支持 5 个按钮
-            for (int i = 0; i < count; i++)
-            {
-                var act = request.Actions[i];
-                sb.Append("<action content=\"")
-                  .Append(EscapeXml(act.Title))
-                  .Append("\" arguments=\"")
-                  .Append(EscapeXml(BuildLaunchArguments(notificationId, act.Id)))
-                  .Append("\" activationType=\"foreground\"/>");
-            }
-            sb.Append("</actions>");
-        }
-
-        if (request.Silent)
-            sb.Append("<audio silent=\"true\"/>");
-
-        sb.Append("</toast>");
-        return sb.ToString();
-    }
-
-    public static uint MapBalloonFlags(NotificationRequest request)
-    {
-        uint flags = request.Urgency switch
-        {
-            NotificationUrgency.Critical => NIIF_ERROR,
-            NotificationUrgency.Low => NIIF_NONE,
-            _ => NIIF_INFO,
-        };
-        if (request.Silent) flags |= NIIF_NOSOUND;
-        return flags;
-    }
-
-    public static string Truncate(string? text, int maxChars)
-    {
-        if (string.IsNullOrEmpty(text) || maxChars <= 0) return string.Empty;
-        return text!.Length <= maxChars ? text : text.Substring(0, maxChars);
-    }
-
-    /// <summary>将非预乘 RGBA8 编码为 32-bit BGRA BMP（用于 Toast 本地临时图标，零外部编解码依赖）。</summary>
-    public static byte[] EncodeBmp32(Bitmap bitmap)
-    {
-        int w = bitmap.Width;
-        int h = bitmap.Height;
-        byte[] rgba = bitmap.ToRgbaUnpremultiplied();
-        int pixelBytes = checked(w * h * 4);
-        int fileSize = 54 + pixelBytes;
-        var bmp = new byte[fileSize];
-
-        // BITMAPFILEHEADER (14 bytes)
-        bmp[0] = (byte)'B';
-        bmp[1] = (byte)'M';
-        WriteInt32Le(bmp, 2, fileSize);
-        WriteInt32Le(bmp, 10, 54);
-
-        // BITMAPINFOHEADER (40 bytes)
-        WriteInt32Le(bmp, 14, 40);
-        WriteInt32Le(bmp, 18, w);
-        WriteInt32Le(bmp, 22, -h); // top-down
-        bmp[26] = 1; // planes
-        bmp[28] = 32; // bpp
-        WriteInt32Le(bmp, 34, pixelBytes);
-
-        int dst = 54;
-        for (int i = 0; i < pixelBytes; i += 4)
-        {
-            bmp[dst++] = rgba[i + 2]; // B
-            bmp[dst++] = rgba[i + 1]; // G
-            bmp[dst++] = rgba[i];     // R
-            bmp[dst++] = rgba[i + 3]; // A
-        }
-        return bmp;
-    }
-
-    static void WriteInt32Le(byte[] buf, int offset, int value)
-    {
-        buf[offset] = (byte)(value & 0xFF);
-        buf[offset + 1] = (byte)((value >> 8) & 0xFF);
-        buf[offset + 2] = (byte)((value >> 16) & 0xFF);
-        buf[offset + 3] = (byte)((value >> 24) & 0xFF);
-    }
-}
-
 /// <summary>
 /// Windows 系统通知实现：
 /// <list type="bullet">
-/// <item>主路径：纯 COM / WinRT ABI 调用 <c>Windows.UI.Notifications.ToastNotificationManager</c>（零反射、NativeAOT 安全）；</item>
-/// <item>降级路径：未打包进程无有效 AUMID 或 WinRT 不可用时自动无感降级为 <c>Shell_NotifyIconW</c>（<c>NIF_INFO</c>）气泡通知，
+/// <item>主路径：纯 COM / WinRT ABI 调用 <c>Windows.UI.Notifications.ToastNotificationManager</c>（零反射、NativeAOT 安全）；
+/// 对未打包桌面应用自动注册 <c>HKCU\Software\Classes\AppUserModelId\&lt;aumid&gt;</c>（<c>DisplayName</c> / <c>CustomActivator</c> / 可选 <c>IconUri</c>）
+/// 并通过 <c>CoRegisterClassObject</c> 注册 <c>INotificationActivationCallback</c>，同时挂接 <c>IToastNotification</c> 的
+/// <c>Activated</c> / <c>Dismissed</c> / <c>Failed</c> 事件；</item>
+/// <item>降级路径：未打包进程无法注册有效 AUMID 或 WinRT 不可用时自动无感降级为 <c>Shell_NotifyIconW</c>（<c>NIF_INFO</c>）气泡通知，
 /// 并经 <see cref="Win32Platform.BalloonCallback"/> 回传点击与超时关闭事件。</item>
 /// </list>
 /// </summary>
@@ -202,22 +28,104 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
     const string ToastGroup = "AwAUI";
     const int BalloonIdBase = 0x50000;
 
-    // WinRT IIDs
-    static readonly Guid IID_IXmlDocumentIO = new("6CD0E74E-EE65-4489-9EBF-CA43E87BA637");
-    static readonly Guid IID_IToastNotificationManagerStatics = new("50AC103F-D235-4598-BBEF-98FE4D1A3AD4");
-    static readonly Guid IID_IToastNotificationManagerStatics2 = new("7AB93C52-0E48-4750-BA9D-1A4113981847");
-    static readonly Guid IID_IToastNotificationFactory = new("04124B20-82C6-4229-B109-FD9ED4662B53");
-    static readonly Guid IID_IToastNotification2 = new("9DFB9FD1-143A-490E-90BF-B9FBA7132DE7");
-
     readonly Win32Platform _platform;
     readonly object _gate = new();
+    readonly Win32ToastTracker _toastTracker = new();
+    readonly Dictionary<string, ActiveToastHandle> _activeToasts = new(StringComparer.Ordinal);
     readonly Dictionary<int, BalloonEntry> _balloons = new();
     readonly Dictionary<string, int> _idToBalloon = new(StringComparer.Ordinal);
     readonly List<string> _tempIconFiles = new();
+    readonly ActivatorCallbackSink _activatorSink;
+
     string? _appUserModelId;
+    string? _appDisplayName;
+    string? _appIconUri;
+    string? _registeredAumid;
+    string? _registeredDisplayName;
+    bool _registeredExplicitDisplayName;
+    string? _registeredIconUri;
+    bool _aumidRegistryReady;
+
+    // COM CustomActivator 状态（仅在 UI 线程注册/撤销）
+    IntPtr _activatorFactory;
+    uint _activatorCookie;
+    Guid _registeredActivatorClsid;
+    bool _activatorRegistered;
+
     int _nextId;
     int _nextBalloonId = BalloonIdBase;
-    bool _disposed;
+    volatile bool _disposed;
+
+    sealed class ActivatorCallbackSink
+    {
+        volatile Win32NotificationService? _owner;
+
+        public ActivatorCallbackSink(Win32NotificationService owner) => _owner = owner;
+
+        public void Detach() => _owner = null;
+
+        public void Invoke(string? appUserModelId, string? invokedArgs)
+        {
+            _owner?.OnComActivated(appUserModelId, invokedArgs);
+        }
+    }
+
+    sealed class ActiveToastHandle
+    {
+        IntPtr _toast;
+        long _activatedToken;
+        long _dismissedToken;
+        long _failedToken;
+        int _detached;
+
+        public ActiveToastHandle(string notificationId, long generation, IntPtr toast, long activatedToken, long dismissedToken, long failedToken)
+        {
+            NotificationId = notificationId;
+            Generation = generation;
+            _toast = toast;
+            _activatedToken = activatedToken;
+            _dismissedToken = dismissedToken;
+            _failedToken = failedToken;
+        }
+
+        public string NotificationId { get; }
+        public long Generation { get; }
+
+        public void DetachAndRelease()
+        {
+            if (Interlocked.Exchange(ref _detached, 1) != 0) return;
+            IntPtr toast = _toast;
+            _toast = IntPtr.Zero;
+            if (toast == IntPtr.Zero) return;
+
+            try
+            {
+                if (_activatedToken != 0)
+                {
+                    var removeActivated = (delegate* unmanaged[Stdcall]<IntPtr, long, int>)(*(IntPtr**)toast)[Win32NotificationLogic.SlotToastRemoveActivated];
+                    _ = removeActivated(toast, _activatedToken);
+                    _activatedToken = 0;
+                }
+                if (_dismissedToken != 0)
+                {
+                    var removeDismissed = (delegate* unmanaged[Stdcall]<IntPtr, long, int>)(*(IntPtr**)toast)[Win32NotificationLogic.SlotToastRemoveDismissed];
+                    _ = removeDismissed(toast, _dismissedToken);
+                    _dismissedToken = 0;
+                }
+                if (_failedToken != 0)
+                {
+                    var removeFailed = (delegate* unmanaged[Stdcall]<IntPtr, long, int>)(*(IntPtr**)toast)[Win32NotificationLogic.SlotToastRemoveFailed];
+                    _ = removeFailed(toast, _failedToken);
+                    _failedToken = 0;
+                }
+            }
+            catch { }
+            finally
+            {
+                WinRt.Release(toast);
+            }
+        }
+    }
 
     sealed class BalloonEntry
     {
@@ -236,15 +144,44 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
     public Win32NotificationService(Win32Platform platform)
     {
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
+        _activatorSink = new ActivatorCallbackSink(this);
         _platform.BalloonCallback = OnBalloonCallback;
+
+        // 尽早完成未打包应用的 AUMID 注册与 COM CustomActivator 登记：
+        // Windows 操作中心异步读取 HKCU\Software\Classes\AppUserModelId\<aumid>，越早写入首条通知越能正确显示应用名称。
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            try { _ = EnsureAumidAndActivatorReady(out _, out _); }
+            catch { }
+        }
     }
 
-    /// <summary>可选覆盖当前进程的 Application User Model ID（未设置时优先取打包 AUMID，再回退进程名）。</summary>
+    /// <summary>可选覆盖当前进程的 Application User Model ID（未设置时优先取打包 AUMID、进程显式 AUMID 或 <see cref="DesktopServices.AppId"/>）。</summary>
     public string? AppUserModelId
     {
         get => _appUserModelId;
         set => _appUserModelId = value;
     }
+
+    /// <summary>可选覆盖未打包应用注册到注册表的 <c>DisplayName</c>（未设置时取 <see cref="DesktopServices.AppDisplayName"/> 或程序集名）。</summary>
+    public string? AppDisplayName
+    {
+        get => _appDisplayName;
+        set => _appDisplayName = value;
+    }
+
+    /// <summary>可选覆盖未打包应用注册到注册表的 <c>IconUri</c>（未设置时取 <see cref="DesktopServices.AppIconUri"/>）。</summary>
+    public string? AppIconUri
+    {
+        get => _appIconUri;
+        set => _appIconUri = value;
+    }
+
+    /// <summary>诊断与冒烟测试：COM CustomActivator 是否已通过 <c>CoRegisterClassObject</c> 注册。</summary>
+    internal bool IsActivatorRegistered => _activatorRegistered;
+
+    /// <summary>诊断与冒烟测试：当前解析出的通知 AUMID 与打包标志。</summary>
+    internal (string Aumid, bool IsPackaged) ResolveIdentity() => ResolveAumidAndPackageState();
 
     public override NotificationCapabilities Capabilities =>
         NotificationCapabilities.Actions |
@@ -281,7 +218,10 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
         if (_disposed || string.IsNullOrEmpty(notificationId) || !RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             return Task.CompletedTask;
 
-        TryRemoveWinRtToast(notificationId);
+        _ = TryRemoveWinRtToast(notificationId);
+        DetachActiveToastById(notificationId);
+        if (_toastTracker.TryDismissProgrammatic(notificationId) is { } dismissed)
+            DispatchDismissed(dismissed);
         RemoveBalloonById(notificationId, emitDismissed: true);
         return Task.CompletedTask;
     }
@@ -292,6 +232,10 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
             return Task.CompletedTask;
 
         TryClearWinRtToasts();
+        DetachAllActiveToasts();
+        foreach (var dismissed in _toastTracker.ClearAll())
+            DispatchDismissed(dismissed);
+
         string[] ids;
         lock (_gate)
             ids = new List<string>(_idToBalloon.Keys).ToArray();
@@ -300,9 +244,31 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
         return Task.CompletedTask;
     }
 
-    string ResolveAumid()
+    // ------------------------------------------------------------ AUMID 与 COM 激活器注册
+
+    (string Aumid, bool IsPackaged) ResolveAumidAndPackageState()
     {
-        if (!string.IsNullOrWhiteSpace(_appUserModelId)) return _appUserModelId!;
+        string? packagedAumid = null;
+        if (string.IsNullOrWhiteSpace(_appUserModelId))
+            packagedAumid = TryGetPackagedAumid();
+
+        string? explicitProcessAumid = null;
+        if (string.IsNullOrWhiteSpace(_appUserModelId) && string.IsNullOrWhiteSpace(packagedAumid))
+            explicitProcessAumid = TryGetProcessExplicitAumid();
+
+        string? desktopAppId = null;
+        try { desktopAppId = DesktopServices.AppId; } catch { }
+
+        return Win32NotificationLogic.ResolveAumid(
+            _appUserModelId,
+            packagedAumid,
+            explicitProcessAumid,
+            desktopAppId,
+            ResolveDefaultDisplayName());
+    }
+
+    static string? TryGetPackagedAumid()
+    {
         try
         {
             uint len = 256;
@@ -311,13 +277,314 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
             if (hr == 0 && len > 1)
                 return new string(buf, 0, (int)len - 1);
         }
-        catch
+        catch { }
+        return null;
+    }
+
+    static string? TryGetProcessExplicitAumid()
+    {
+        char* appId = null;
+        try
         {
+            if (Shell32.GetCurrentProcessExplicitAppUserModelID(out appId) >= 0 && appId != null)
+            {
+                string value = new string(appId);
+                return string.IsNullOrWhiteSpace(value) ? null : value;
+            }
+        }
+        catch { }
+        finally
+        {
+            if (appId != null)
+            {
+                try { Ole32.CoTaskMemFree((IntPtr)appId); } catch { }
+            }
+        }
+        return null;
+    }
+
+    static string? ResolveDefaultDisplayName()
+    {
+        try
+        {
+            string? name = Assembly.GetEntryAssembly()?.GetName().Name;
+            if (!string.IsNullOrWhiteSpace(name)) return name;
+        }
+        catch { }
+        try
+        {
+            string? proc = Path.GetFileNameWithoutExtension(Environment.ProcessPath);
+            if (!string.IsNullOrWhiteSpace(proc)) return proc;
+        }
+        catch { }
+        string friendly = AppDomain.CurrentDomain.FriendlyName;
+        return string.IsNullOrWhiteSpace(friendly) ? null : friendly;
+    }
+
+    /// <summary>
+    /// 确保未打包应用已在 HKCU 注册 AUMID 与 <c>CustomActivator</c> 并向 COM 登记 <c>IClassFactory</c>。
+    /// 打包应用直接返回 true（由 MSIX 清单提供身份）。未打包应用注册失败且系统未预先注册该 AUMID 时返回 false，
+    /// 使 <see cref="TryShowWinRtToast"/> 退回托盘气泡通知而不是静默吞掉。
+    /// </summary>
+    bool EnsureAumidAndActivatorReady(out string aumid, out bool isPackaged)
+    {
+        (aumid, isPackaged) = ResolveAumidAndPackageState();
+        if (isPackaged)
+            return true;
+
+        var (displayName, isExplicitDisplayName) = Win32NotificationLogic.ResolveDisplayName(
+            _appDisplayName,
+            DesktopServices.AppDisplayName,
+            ResolveDefaultDisplayName(),
+            aumid);
+        string? iconUri = !string.IsNullOrWhiteSpace(_appIconUri) ? _appIconUri!.Trim() : DesktopServices.AppIconUri;
+        Guid clsid = Win32NotificationLogic.ComputeActivatorClsid(aumid);
+
+        bool needRegistryUpdate;
+        lock (_gate)
+        {
+            needRegistryUpdate = !_aumidRegistryReady
+                || !string.Equals(_registeredAumid, aumid, StringComparison.Ordinal)
+                || !string.Equals(_registeredDisplayName, displayName, StringComparison.Ordinal)
+                || _registeredExplicitDisplayName != isExplicitDisplayName
+                || !string.Equals(_registeredIconUri, iconUri, StringComparison.Ordinal);
         }
 
-        string name = AppDomain.CurrentDomain.FriendlyName;
-        return string.IsNullOrWhiteSpace(name) ? "AwAUI.App" : name;
+        bool registryOk;
+        if (needRegistryUpdate)
+        {
+            registryOk = EnsureAumidRegistryKey(aumid, displayName, isExplicitDisplayName, clsid, iconUri)
+                || HasExistingAumidRegistration(aumid);
+
+            lock (_gate)
+            {
+                _registeredAumid = aumid;
+                _registeredDisplayName = displayName;
+                _registeredExplicitDisplayName = isExplicitDisplayName;
+                _registeredIconUri = iconUri;
+                _aumidRegistryReady = registryOk;
+            }
+        }
+        else
+        {
+            lock (_gate) registryOk = _aumidRegistryReady;
+        }
+
+        if (registryOk)
+            EnsureComActivatorRegistered(clsid);
+
+        return registryOk;
     }
+
+    static bool EnsureAumidRegistryKey(string aumid, string displayName, bool isExplicitDisplayName, Guid activatorClsid, string? iconUri)
+    {
+        string subKey = Win32NotificationLogic.AumidRegistrySubKey(aumid);
+        IntPtr key = IntPtr.Zero;
+        try
+        {
+            fixed (char* pSubKey = subKey)
+            {
+                int rc = Advapi32.RegCreateKeyExW(
+                    Advapi32.HKEY_CURRENT_USER,
+                    pSubKey,
+                    0,
+                    null,
+                    0,
+                    Advapi32.KEY_READ | Advapi32.KEY_WRITE,
+                    IntPtr.Zero,
+                    out key,
+                    out _);
+                if (rc != 0 || key == IntPtr.Zero)
+                    return false;
+            }
+
+            string? existingDisplayName = TryReadRegistryString(key, "DisplayName");
+            bool shouldWriteDisplayName = string.IsNullOrWhiteSpace(existingDisplayName)
+                || (isExplicitDisplayName && !string.Equals(existingDisplayName, displayName, StringComparison.Ordinal));
+            if (shouldWriteDisplayName && !TryWriteRegistryString(key, "DisplayName", displayName))
+                return false;
+
+            string clsidText = Win32NotificationLogic.FormatClsid(activatorClsid);
+            string? existingActivator = TryReadRegistryString(key, "CustomActivator");
+            if (!string.Equals(existingActivator, clsidText, StringComparison.OrdinalIgnoreCase))
+                _ = TryWriteRegistryString(key, "CustomActivator", clsidText);
+
+            if (!string.IsNullOrWhiteSpace(iconUri))
+            {
+                string? existingIcon = TryReadRegistryString(key, "IconUri");
+                if (!string.Equals(existingIcon, iconUri, StringComparison.Ordinal))
+                    _ = TryWriteRegistryString(key, "IconUri", iconUri!);
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (key != IntPtr.Zero)
+                _ = Advapi32.RegCloseKey(key);
+        }
+    }
+
+    static bool HasExistingAumidRegistration(string aumid)
+    {
+        string subKey = Win32NotificationLogic.AumidRegistrySubKey(aumid);
+        return HasDisplayNameInRoot(Advapi32.HKEY_CURRENT_USER, subKey)
+            || HasDisplayNameInRoot(Advapi32.HKEY_LOCAL_MACHINE, subKey);
+    }
+
+    static bool HasDisplayNameInRoot(IntPtr root, string subKey)
+    {
+        IntPtr key = IntPtr.Zero;
+        try
+        {
+            fixed (char* pSubKey = subKey)
+            {
+                if (Advapi32.RegOpenKeyExW(root, pSubKey, 0, Advapi32.KEY_READ, out key) != 0 || key == IntPtr.Zero)
+                    return false;
+            }
+            return !string.IsNullOrWhiteSpace(TryReadRegistryString(key, "DisplayName"));
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (key != IntPtr.Zero) _ = Advapi32.RegCloseKey(key);
+        }
+    }
+
+    static string? TryReadRegistryString(IntPtr key, string valueName)
+    {
+        fixed (char* pName = valueName)
+        {
+            uint size = 0;
+            if (Advapi32.RegQueryValueExW(key, pName, IntPtr.Zero, out uint type, null, ref size) != 0)
+                return null;
+            if ((type != Advapi32.REG_SZ && type != Advapi32.REG_EXPAND_SZ) || size < sizeof(char) || size > 65536)
+                return null;
+
+            byte[] buffer = new byte[size];
+            fixed (byte* pBuf = buffer)
+            {
+                if (Advapi32.RegQueryValueExW(key, pName, IntPtr.Zero, out type, pBuf, ref size) != 0)
+                    return null;
+                int chars = (int)(size / sizeof(char));
+                while (chars > 0 && ((char*)pBuf)[chars - 1] == '\0')
+                    chars--;
+                return chars > 0 ? new string((char*)pBuf, 0, chars) : string.Empty;
+            }
+        }
+    }
+
+    static bool TryWriteRegistryString(IntPtr key, string valueName, string value)
+    {
+        fixed (char* pName = valueName)
+        fixed (char* pValue = value)
+        {
+            uint byteCount = checked((uint)((value.Length + 1) * sizeof(char)));
+            return Advapi32.RegSetValueExW(key, pName, 0, Advapi32.REG_SZ, (byte*)pValue, byteCount) == 0;
+        }
+    }
+
+    void EnsureComActivatorRegistered(Guid clsid)
+    {
+        if (_disposed) return;
+        lock (_gate)
+        {
+            if (_activatorRegistered && _registeredActivatorClsid == clsid) return;
+        }
+
+        if (_platform.Dispatcher.CheckAccess())
+            RegisterComActivatorOnUiThread(clsid);
+        else
+            _platform.Dispatcher.Post(() => RegisterComActivatorOnUiThread(clsid));
+    }
+
+    void RegisterComActivatorOnUiThread(Guid clsid)
+    {
+        if (_disposed) return;
+        lock (_gate)
+        {
+            if (_activatorRegistered && _registeredActivatorClsid == clsid) return;
+        }
+
+        RevokeComActivator();
+
+        IntPtr factory = IntPtr.Zero;
+        uint cookie = 0;
+        try
+        {
+            // UI 线程运行 Win32 消息循环，初始化 STA 后 COM 会通过该线程消息泵派发跨进程激活请求
+            if (!_platform.EnsureOleInitialized())
+                _ = WinRt.RoInitialize(0);
+
+            factory = Win32NotificationComObjects.CreateActivatorClassFactory(_activatorSink.Invoke);
+            Guid targetClsid = clsid;
+            int hr = Ole32.CoRegisterClassObject(ref targetClsid, factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE, out cookie);
+            if (hr < 0)
+            {
+                Win32NotificationComObjects.Release(factory);
+                return;
+            }
+
+            bool racedWithDispose;
+            lock (_gate)
+            {
+                racedWithDispose = _disposed;
+                if (!racedWithDispose)
+                {
+                    _activatorFactory = factory;
+                    _activatorCookie = cookie;
+                    _registeredActivatorClsid = clsid;
+                    _activatorRegistered = true;
+                }
+            }
+
+            if (racedWithDispose)
+            {
+                try { _ = Ole32.CoRevokeClassObject(cookie); } catch { }
+                try { Win32NotificationComObjects.Release(factory); } catch { }
+            }
+        }
+        catch
+        {
+            if (cookie != 0)
+                try { _ = Ole32.CoRevokeClassObject(cookie); } catch { }
+            if (factory != IntPtr.Zero)
+                try { Win32NotificationComObjects.Release(factory); } catch { }
+        }
+    }
+
+    void RevokeComActivator()
+    {
+        uint cookie;
+        IntPtr factory;
+        lock (_gate)
+        {
+            cookie = _activatorCookie;
+            factory = _activatorFactory;
+            _activatorCookie = 0;
+            _activatorFactory = IntPtr.Zero;
+            _activatorRegistered = false;
+            _registeredActivatorClsid = Guid.Empty;
+        }
+
+        if (cookie != 0)
+        {
+            try { _ = Ole32.CoRevokeClassObject(cookie); } catch { }
+        }
+        if (factory != IntPtr.Zero)
+        {
+            try { Win32NotificationComObjects.Release(factory); } catch { }
+        }
+    }
+
+    // ------------------------------------------------------------ WinRT Toast 主路径
 
     string? TryWriteTempIcon(Bitmap? bitmap)
     {
@@ -339,6 +606,9 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
 
     bool TryShowWinRtToast(string notificationId, NotificationRequest request, string? iconFileUri)
     {
+        if (!EnsureAumidAndActivatorReady(out string aumid, out bool isPackaged))
+            return false;
+
         IntPtr xmlDoc = IntPtr.Zero;
         IntPtr xmlDocIo = IntPtr.Zero;
         IntPtr toastFactory = IntPtr.Zero;
@@ -346,143 +616,378 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
         IntPtr toast2 = IntPtr.Zero;
         IntPtr mgrStatics = IntPtr.Zero;
         IntPtr notifier = IntPtr.Zero;
+        ActiveToastHandle? handle = null;
+        long generation = 0;
         try
         {
-            _ = RoInitialize(0); // RO_INIT_SINGLETHREADED (RPC_E_CHANGED_MODE 也可继续)
+            _ = WinRt.RoInitialize(0); // RO_INIT_SINGLETHREADED (RPC_E_CHANGED_MODE 也可继续)
 
-            if (!TryActivate("Windows.Data.Xml.Dom.XmlDocument", out xmlDoc)) return false;
-            if (!TryQueryInterface(xmlDoc, IID_IXmlDocumentIO, out xmlDocIo)) return false;
+            if (!WinRt.TryActivate("Windows.Data.Xml.Dom.XmlDocument", out xmlDoc)) return false;
+            if (!WinRt.TryQueryInterface(xmlDoc, Win32NotificationLogic.IID_IXmlDocumentIO, out xmlDocIo)) return false;
 
             string xml = Win32NotificationLogic.BuildToastXml(notificationId, request, iconFileUri);
-            IntPtr hXml = CreateHString(xml);
+            IntPtr hXml = WinRt.CreateHString(xml);
             try
             {
                 // IXmlDocumentIO::LoadXml is vtable slot 6
                 var loadXml = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)xmlDocIo)[6];
                 if (loadXml(xmlDocIo, hXml) < 0) return false;
             }
-            finally { DeleteHString(hXml); }
+            finally { WinRt.DeleteHString(hXml); }
 
-            if (!TryGetActivationFactory("Windows.UI.Notifications.ToastNotification", IID_IToastNotificationFactory, out toastFactory))
+            if (!WinRt.TryGetActivationFactory("Windows.UI.Notifications.ToastNotification", Win32NotificationLogic.IID_IToastNotificationFactory, out toastFactory))
                 return false;
 
             // IToastNotificationFactory::CreateToastNotification is vtable slot 6
             var createToast = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)(*(IntPtr**)toastFactory)[6];
             if (createToast(toastFactory, xmlDoc, &toast) < 0 || toast == IntPtr.Zero) return false;
 
-            if (TryQueryInterface(toast, IID_IToastNotification2, out toast2))
+            if (WinRt.TryQueryInterface(toast, Win32NotificationLogic.IID_IToastNotification2, out toast2))
             {
-                // IToastNotification2::put_Tag (slot 6), put_Group (slot 8)
-                IntPtr hTag = CreateHString(notificationId);
-                IntPtr hGroup = CreateHString(ToastGroup);
+                IntPtr hTag = WinRt.CreateHString(notificationId);
+                IntPtr hGroup = WinRt.CreateHString(ToastGroup);
                 try
                 {
-                    var putTag = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)toast2)[6];
-                    var putGroup = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)toast2)[8];
+                    var putTag = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)toast2)[Win32NotificationLogic.SlotToastPutTag];
+                    var putGroup = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)toast2)[Win32NotificationLogic.SlotToastPutGroup];
                     _ = putTag(toast2, hTag);
                     _ = putGroup(toast2, hGroup);
                 }
                 finally
                 {
-                    DeleteHString(hGroup);
-                    DeleteHString(hTag);
+                    WinRt.DeleteHString(hGroup);
+                    WinRt.DeleteHString(hTag);
                 }
             }
 
-            if (!TryGetActivationFactory("Windows.UI.Notifications.ToastNotificationManager", IID_IToastNotificationManagerStatics, out mgrStatics))
+            if (!WinRt.TryGetActivationFactory("Windows.UI.Notifications.ToastNotificationManager", Win32NotificationLogic.IID_IToastNotificationManagerStatics, out mgrStatics))
                 return false;
 
-            // IToastNotificationManagerStatics::CreateToastNotifierWithId is vtable slot 7
-            IntPtr hAumid = CreateHString(ResolveAumid());
-            try
+            if (isPackaged)
             {
-                var createNotifier = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)(*(IntPtr**)mgrStatics)[7];
-                if (createNotifier(mgrStatics, hAumid, &notifier) < 0 || notifier == IntPtr.Zero) return false;
+                var createNotifier = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)mgrStatics)[Win32NotificationLogic.SlotCreateToastNotifier];
+                if (createNotifier(mgrStatics, &notifier) < 0 || notifier == IntPtr.Zero) return false;
             }
-            finally { DeleteHString(hAumid); }
+            else
+            {
+                IntPtr hAumid = WinRt.CreateHString(aumid);
+                try
+                {
+                    var createNotifierWithId = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr*, int>)(*(IntPtr**)mgrStatics)[Win32NotificationLogic.SlotCreateToastNotifierWithId];
+                    if (createNotifierWithId(mgrStatics, hAumid, &notifier) < 0 || notifier == IntPtr.Zero) return false;
+                }
+                finally { WinRt.DeleteHString(hAumid); }
+            }
 
-            // IToastNotifier::Show is vtable slot 6
-            var show = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)notifier)[6];
-            return show(notifier, toast) >= 0;
+            // 在 Show 之前登记状态并挂接 WinRT Activated / Dismissed / Failed 事件，避免竞态丢事件
+            generation = _toastTracker.Register(notificationId, request.Payload);
+            handle = AttachToastEvents(notificationId, generation, toast);
+            IntPtr toastToShow = toast;
+            toast = IntPtr.Zero; // 所有权已转移给 handle
+
+            ActiveToastHandle? replaced = null;
+            lock (_gate)
+            {
+                if (_activeToasts.TryGetValue(notificationId, out var prev))
+                    replaced = prev;
+                _activeToasts[notificationId] = handle;
+            }
+            replaced?.DetachAndRelease();
+
+            var show = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)notifier)[Win32NotificationLogic.SlotToastNotifierShow];
+            if (show(notifier, toastToShow) >= 0)
+                return true;
+
+            // Show 失败：回滚句柄与状态记录
+            _toastTracker.MarkFailed(notificationId, generation);
+            DetachActiveToast(notificationId, generation, asyncCleanup: false);
+            return false;
         }
         catch
         {
+            if (generation != 0)
+            {
+                _toastTracker.MarkFailed(notificationId, generation);
+                DetachActiveToast(notificationId, generation, asyncCleanup: false);
+            }
+            else
+            {
+                handle?.DetachAndRelease();
+            }
             return false;
         }
         finally
         {
-            ReleaseCom(notifier);
-            ReleaseCom(mgrStatics);
-            ReleaseCom(toast2);
-            ReleaseCom(toast);
-            ReleaseCom(toastFactory);
-            ReleaseCom(xmlDocIo);
-            ReleaseCom(xmlDoc);
+            WinRt.Release(notifier);
+            WinRt.Release(mgrStatics);
+            WinRt.Release(toast2);
+            WinRt.Release(toast);
+            WinRt.Release(toastFactory);
+            WinRt.Release(xmlDocIo);
+            WinRt.Release(xmlDoc);
         }
     }
 
-    void TryRemoveWinRtToast(string notificationId)
+    ActiveToastHandle AttachToastEvents(string notificationId, long generation, IntPtr toast)
+    {
+        long activatedToken = 0;
+        long dismissedToken = 0;
+        long failedToken = 0;
+
+        IntPtr activatedHandler = IntPtr.Zero;
+        IntPtr dismissedHandler = IntPtr.Zero;
+        IntPtr failedHandler = IntPtr.Zero;
+        try
+        {
+            activatedHandler = Win32NotificationComObjects.CreateTypedEventHandler(
+                Win32NotificationLogic.IID_ToastActivatedHandler,
+                (_, args) => OnWinRtActivated(notificationId, generation, args));
+            var addActivated = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, long*, int>)(*(IntPtr**)toast)[Win32NotificationLogic.SlotToastAddActivated];
+            if (addActivated(toast, activatedHandler, &activatedToken) < 0)
+                activatedToken = 0;
+
+            dismissedHandler = Win32NotificationComObjects.CreateTypedEventHandler(
+                Win32NotificationLogic.IID_ToastDismissedHandler,
+                (_, args) => OnWinRtDismissed(notificationId, generation, args));
+            var addDismissed = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, long*, int>)(*(IntPtr**)toast)[Win32NotificationLogic.SlotToastAddDismissed];
+            if (addDismissed(toast, dismissedHandler, &dismissedToken) < 0)
+                dismissedToken = 0;
+
+            failedHandler = Win32NotificationComObjects.CreateTypedEventHandler(
+                Win32NotificationLogic.IID_ToastFailedHandler,
+                (_, _) => OnWinRtFailed(notificationId, generation));
+            var addFailed = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, long*, int>)(*(IntPtr**)toast)[Win32NotificationLogic.SlotToastAddFailed];
+            if (addFailed(toast, failedHandler, &failedToken) < 0)
+                failedToken = 0;
+        }
+        catch { }
+        finally
+        {
+            Win32NotificationComObjects.Release(failedHandler);
+            Win32NotificationComObjects.Release(dismissedHandler);
+            Win32NotificationComObjects.Release(activatedHandler);
+        }
+
+        return new ActiveToastHandle(notificationId, generation, toast, activatedToken, dismissedToken, failedToken);
+    }
+
+    internal bool TryRemoveWinRtToast(string notificationId)
     {
         IntPtr statics2 = IntPtr.Zero;
         IntPtr history = IntPtr.Zero;
         try
         {
-            if (!TryGetActivationFactory("Windows.UI.Notifications.ToastNotificationManager", IID_IToastNotificationManagerStatics2, out statics2))
-                return;
-            var getHistory = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)statics2)[6];
-            if (getHistory(statics2, &history) < 0 || history == IntPtr.Zero) return;
+            _ = WinRt.RoInitialize(0);
+            if (!WinRt.TryGetActivationFactory("Windows.UI.Notifications.ToastNotificationManager", Win32NotificationLogic.IID_IToastNotificationManagerStatics2, out statics2))
+                return false;
+            var getHistory = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)statics2)[Win32NotificationLogic.SlotManagerGetHistory];
+            if (getHistory(statics2, &history) < 0 || history == IntPtr.Zero) return false;
 
-            IntPtr hTag = CreateHString(notificationId);
-            IntPtr hGroup = CreateHString(ToastGroup);
-            IntPtr hAumid = CreateHString(ResolveAumid());
+            var (aumid, isPackaged) = ResolveAumidAndPackageState();
+            IntPtr hTag = WinRt.CreateHString(notificationId);
+            IntPtr hGroup = WinRt.CreateHString(ToastGroup);
+            IntPtr hAumid = isPackaged ? IntPtr.Zero : WinRt.CreateHString(aumid);
             try
             {
-                // IToastNotificationHistory::RemoveGroupedTagWithId is vtable slot 10
-                var remove = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, int>)(*(IntPtr**)history)[10];
-                _ = remove(history, hTag, hGroup, hAumid);
+                if (isPackaged)
+                {
+                    var removeGrouped = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, int>)(*(IntPtr**)history)[Win32NotificationLogic.SlotHistoryRemoveGroupedTag];
+                    return removeGrouped(history, hTag, hGroup) >= 0;
+                }
+                else
+                {
+                    // IToastNotificationHistory::RemoveGroupedTagWithId 是 vtable 槽位 8（槽位 10 是单参数 Remove(tag)）
+                    var removeWithId = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, IntPtr, IntPtr, int>)(*(IntPtr**)history)[Win32NotificationLogic.SlotHistoryRemoveGroupedTagWithId];
+                    return removeWithId(history, hTag, hGroup, hAumid) >= 0;
+                }
             }
             finally
             {
-                DeleteHString(hAumid);
-                DeleteHString(hGroup);
-                DeleteHString(hTag);
+                WinRt.DeleteHString(hAumid);
+                WinRt.DeleteHString(hGroup);
+                WinRt.DeleteHString(hTag);
             }
         }
-        catch { }
+        catch { return false; }
         finally
         {
-            ReleaseCom(history);
-            ReleaseCom(statics2);
+            WinRt.Release(history);
+            WinRt.Release(statics2);
         }
     }
 
-    void TryClearWinRtToasts()
+    internal bool TryClearWinRtToasts()
     {
         IntPtr statics2 = IntPtr.Zero;
         IntPtr history = IntPtr.Zero;
         try
         {
-            if (!TryGetActivationFactory("Windows.UI.Notifications.ToastNotificationManager", IID_IToastNotificationManagerStatics2, out statics2))
-                return;
-            var getHistory = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)statics2)[6];
-            if (getHistory(statics2, &history) < 0 || history == IntPtr.Zero) return;
+            _ = WinRt.RoInitialize(0);
+            if (!WinRt.TryGetActivationFactory("Windows.UI.Notifications.ToastNotificationManager", Win32NotificationLogic.IID_IToastNotificationManagerStatics2, out statics2))
+                return false;
+            var getHistory = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)statics2)[Win32NotificationLogic.SlotManagerGetHistory];
+            if (getHistory(statics2, &history) < 0 || history == IntPtr.Zero) return false;
 
-            IntPtr hAumid = CreateHString(ResolveAumid());
+            var (aumid, isPackaged) = ResolveAumidAndPackageState();
+            if (isPackaged)
+            {
+                var clear = (delegate* unmanaged[Stdcall]<IntPtr, int>)(*(IntPtr**)history)[Win32NotificationLogic.SlotHistoryClear];
+                return clear(history) >= 0;
+            }
+
+            IntPtr hAumid = WinRt.CreateHString(aumid);
             try
             {
-                // IToastNotificationHistory::ClearWithId is vtable slot 12
-                var clearWithId = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)history)[12];
-                _ = clearWithId(history, hAumid);
+                var clearWithId = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)history)[Win32NotificationLogic.SlotHistoryClearWithId];
+                return clearWithId(history, hAumid) >= 0;
             }
-            finally { DeleteHString(hAumid); }
+            finally { WinRt.DeleteHString(hAumid); }
         }
-        catch { }
+        catch { return false; }
         finally
         {
-            ReleaseCom(history);
-            ReleaseCom(statics2);
+            WinRt.Release(history);
+            WinRt.Release(statics2);
         }
     }
+
+    // ------------------------------------------------------------ WinRT / COM 回调路由
+
+    void OnComActivated(string? appUserModelId, string? invokedArgs)
+    {
+        if (_disposed) return;
+        var args = _toastTracker.TryActivateFromCom(invokedArgs);
+        if (args is null) return;
+
+        DetachActiveToastById(args.NotificationId, asyncCleanup: true);
+        DispatchActivated(args);
+    }
+
+    void OnWinRtActivated(string notificationId, long generation, IntPtr argsPtr)
+    {
+        if (_disposed) return;
+        string? invokedArgs = null;
+        if (argsPtr != IntPtr.Zero && WinRt.TryQueryInterface(argsPtr, Win32NotificationLogic.IID_IToastActivatedEventArgs, out IntPtr activatedArgs))
+        {
+            try { invokedArgs = WinRt.GetHString(activatedArgs, Win32NotificationLogic.SlotToastActivatedGetArguments); }
+            finally { WinRt.Release(activatedArgs); }
+        }
+
+        var args = _toastTracker.TryActivateFromWinRt(notificationId, generation, invokedArgs);
+        DetachActiveToast(notificationId, generation, asyncCleanup: true);
+        if (args is not null)
+            DispatchActivated(args);
+    }
+
+    void OnWinRtDismissed(string notificationId, long generation, IntPtr argsPtr)
+    {
+        if (_disposed) return;
+        int rawReason = -1;
+        if (argsPtr != IntPtr.Zero)
+        {
+            try
+            {
+                var getReason = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)(*(IntPtr**)argsPtr)[Win32NotificationLogic.SlotToastDismissedGetReason];
+                int r;
+                if (getReason(argsPtr, &r) >= 0) rawReason = r;
+            }
+            catch { }
+        }
+
+        var reason = Win32NotificationLogic.MapToastDismissalReason(rawReason);
+        var args = _toastTracker.TryDismissFromWinRt(notificationId, generation, reason);
+        DetachActiveToast(notificationId, generation, asyncCleanup: true);
+        if (args is not null)
+            DispatchDismissed(args);
+    }
+
+    void OnWinRtFailed(string notificationId, long generation)
+    {
+        if (_disposed) return;
+        _toastTracker.MarkFailed(notificationId, generation);
+        DetachActiveToast(notificationId, generation, asyncCleanup: true);
+    }
+
+    void DispatchActivated(NotificationActivatedEventArgs args)
+    {
+        if (_disposed) return;
+        void Raise()
+        {
+            if (!_disposed) OnActivated(args);
+        }
+        if (_platform.Dispatcher.CheckAccess()) Raise();
+        else _platform.Dispatcher.Post(Raise);
+    }
+
+    void DispatchDismissed(NotificationDismissedEventArgs args)
+    {
+        if (_disposed) return;
+        void Raise()
+        {
+            if (!_disposed) OnDismissed(args);
+        }
+        if (_platform.Dispatcher.CheckAccess()) Raise();
+        else _platform.Dispatcher.Post(Raise);
+    }
+
+    void DetachActiveToast(string notificationId, long generation, bool asyncCleanup)
+    {
+        ActiveToastHandle? handle = null;
+        lock (_gate)
+        {
+            if (_activeToasts.TryGetValue(notificationId, out var existing) && existing.Generation == generation)
+            {
+                _activeToasts.Remove(notificationId);
+                handle = existing;
+            }
+        }
+        if (handle is null) return;
+        if (asyncCleanup) ScheduleDetach(handle);
+        else handle.DetachAndRelease();
+    }
+
+    void DetachActiveToastById(string notificationId, bool asyncCleanup = false)
+    {
+        ActiveToastHandle? handle = null;
+        lock (_gate)
+        {
+            if (_activeToasts.TryGetValue(notificationId, out var existing))
+            {
+                _activeToasts.Remove(notificationId);
+                handle = existing;
+            }
+        }
+        if (handle is null) return;
+        if (asyncCleanup) ScheduleDetach(handle);
+        else handle.DetachAndRelease();
+    }
+
+    void DetachAllActiveToasts()
+    {
+        ActiveToastHandle[] handles;
+        lock (_gate)
+        {
+            if (_activeToasts.Count == 0) return;
+            handles = new ActiveToastHandle[_activeToasts.Count];
+            _activeToasts.Values.CopyTo(handles, 0);
+            _activeToasts.Clear();
+        }
+        for (int i = 0; i < handles.Length; i++)
+            handles[i].DetachAndRelease();
+    }
+
+    void ScheduleDetach(ActiveToastHandle handle)
+    {
+        if (_disposed)
+        {
+            handle.DetachAndRelease();
+            return;
+        }
+        // 避免在 WinRT 回调栈上同步 remove_* / Release 触发内部事件锁重入
+        _platform.Dispatcher.Post(handle.DetachAndRelease);
+    }
+
+    // ------------------------------------------------------------ Shell_NotifyIconW 气泡降级路径
 
     Task<string?> ShowBalloonFallbackAsync(string notificationId, NotificationRequest request)
     {
@@ -604,83 +1109,6 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
         dst[len] = '\0';
     }
 
-    static IntPtr CreateHString(string value)
-    {
-        IntPtr h;
-        fixed (char* p = value)
-        {
-            int hr = WindowsCreateString(p, (uint)value.Length, &h);
-            return hr >= 0 ? h : IntPtr.Zero;
-        }
-    }
-
-    static void DeleteHString(IntPtr h)
-    {
-        if (h != IntPtr.Zero) _ = WindowsDeleteString(h);
-    }
-
-    static bool TryActivate(string activatableClassId, out IntPtr instance)
-    {
-        instance = IntPtr.Zero;
-        IntPtr h = CreateHString(activatableClassId);
-        if (h == IntPtr.Zero) return false;
-        try
-        {
-            IntPtr ptr;
-            int hr = RoActivateInstance(h, &ptr);
-            if (hr >= 0 && ptr != IntPtr.Zero) { instance = ptr; return true; }
-            return false;
-        }
-        finally { DeleteHString(h); }
-    }
-
-    static bool TryGetActivationFactory(string activatableClassId, Guid iid, out IntPtr factory)
-    {
-        factory = IntPtr.Zero;
-        IntPtr h = CreateHString(activatableClassId);
-        if (h == IntPtr.Zero) return false;
-        try
-        {
-            IntPtr ptr;
-            int hr = RoGetActivationFactory(h, &iid, &ptr);
-            if (hr >= 0 && ptr != IntPtr.Zero) { factory = ptr; return true; }
-            return false;
-        }
-        finally { DeleteHString(h); }
-    }
-
-    static bool TryQueryInterface(IntPtr unk, Guid iid, out IntPtr result)
-    {
-        result = IntPtr.Zero;
-        if (unk == IntPtr.Zero) return false;
-        var qi = (delegate* unmanaged[Stdcall]<IntPtr, Guid*, IntPtr*, int>)(*(IntPtr**)unk)[0];
-        IntPtr ptr;
-        if (qi(unk, &iid, &ptr) >= 0 && ptr != IntPtr.Zero) { result = ptr; return true; }
-        return false;
-    }
-
-    static void ReleaseCom(IntPtr unk)
-    {
-        if (unk == IntPtr.Zero) return;
-        var rel = (delegate* unmanaged[Stdcall]<IntPtr, uint>)(*(IntPtr**)unk)[2];
-        _ = rel(unk);
-    }
-
-    [DllImport("combase.dll", ExactSpelling = true)]
-    static extern int RoInitialize(int initType);
-
-    [DllImport("combase.dll", ExactSpelling = true)]
-    static extern int WindowsCreateString(char* sourceString, uint length, IntPtr* hstring);
-
-    [DllImport("combase.dll", ExactSpelling = true)]
-    static extern int WindowsDeleteString(IntPtr hstring);
-
-    [DllImport("combase.dll", ExactSpelling = true)]
-    static extern int RoActivateInstance(IntPtr activatableClassId, IntPtr* instance);
-
-    [DllImport("combase.dll", ExactSpelling = true)]
-    static extern int RoGetActivationFactory(IntPtr activatableClassId, Guid* iid, IntPtr* factory);
-
     [DllImport("kernel32.dll", ExactSpelling = true)]
     static extern int GetCurrentApplicationUserModelId(uint* applicationUserModelIdLength, char* applicationUserModelId);
 
@@ -688,7 +1116,10 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
     {
         if (_disposed) return;
         _disposed = true;
+        _activatorSink.Detach();
         _platform.BalloonCallback = null;
+        RevokeComActivator();
+        DetachAllActiveToasts();
         lock (_gate)
         {
             foreach (string path in _tempIconFiles)

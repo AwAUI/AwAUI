@@ -526,6 +526,8 @@ public sealed unsafe class Win32Platform : PlatformBackend, IDisposable
             }
             _hotKeys?.Dispose();
             _hotKeys = null;
+            _notifications?.Dispose();
+            _notifications = null;
             _share?.Dispose();
             _share = null;
             if (_trayWindow != IntPtr.Zero)

@@ -99,6 +99,7 @@ internal static unsafe class Program
         Section("7. owner / modal windows", CheckOwnerModal);
         Section("8. LCD text opt-in", CheckLcdTextOptIn);
         Section("9. share (WinRT DataTransferManager, hand-written vtables)", CheckShare);
+        Section("10. notifications (WinRT Toast, unpackaged AUMID, COM CustomActivator)", CheckNotifications);
 
         // 关掉所有剩余窗口
         while (s_platform.Windows.Count > 0)
@@ -168,6 +169,35 @@ internal static unsafe class Program
         Check(!share.ShareAsync(new ShareRequest { Files = new StorageFile[] { new Win32StorageFile(@"C:\x.txt") } }).Result,
             "9.11 file-only requests are rejected without touching WinRT");
         win.Close();
+        Pump(50);
+    }
+
+    static void CheckNotifications()
+    {
+        DesktopServices.AppId = "AwAUI.Win32.Smoke";
+        DesktopServices.AppDisplayName = "AwAUI Win32 Smoke";
+
+        var service = s_platform.Notifications;
+        Check(service is Win32NotificationService, "10.1 Platform.Notifications returns Win32NotificationService", service?.GetType().FullName);
+        if (service is not Win32NotificationService winNotif) return;
+
+        var (aumid, isPackaged) = winNotif.ResolveIdentity();
+        Check(!string.IsNullOrWhiteSpace(aumid), "10.2 ResolveIdentity produces a non-empty AUMID", $"aumid={aumid} packaged={isPackaged}");
+        if (!isPackaged)
+        {
+            Check(winNotif.IsActivatorRegistered, "10.3 COM CustomActivator registered via CoRegisterClassObject");
+        }
+
+        var req = new NotificationRequest { Id = "smoke-notif-1", Title = "AwAUI Smoke", Body = "Toast verification", Silent = true };
+        req.Actions.Add(new NotificationAction("ok", "OK"));
+        string? shownId = winNotif.ShowAsync(req).GetAwaiter().GetResult();
+        Check(shownId == "smoke-notif-1", "10.4 ShowAsync returns requested notification id", $"id={shownId}");
+        Pump(50);
+
+        bool removed = winNotif.TryRemoveWinRtToast("smoke-notif-1");
+        Check(removed, "10.5 TryRemoveWinRtToast (IToastNotificationHistory slot 8) succeeds");
+        winNotif.CloseAsync("smoke-notif-1").GetAwaiter().GetResult();
+        winNotif.ClearAllAsync().GetAwaiter().GetResult();
         Pump(50);
     }
 

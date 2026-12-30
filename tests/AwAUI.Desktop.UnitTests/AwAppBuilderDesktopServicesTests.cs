@@ -106,4 +106,23 @@ public class AwAppBuilderDesktopServicesTests
         Assert.Equal(["--before-ready", "--while-running"], received);
         Assert.True(onUiThread);
     }
+
+    [Fact]
+    public void Use_app_id_sets_desktop_services_id_display_name_and_icon_uri()
+    {
+        DesktopServices.ResetForTesting();
+        try
+        {
+            using var builder = AwAppBuilder.Create()
+                .UseAppId("com.example.toastapp", "Toast App", @"C:\ToastApp\icon.png");
+
+            Assert.Equal("com.example.toastapp", DesktopServices.AppId);
+            Assert.Equal("Toast App", DesktopServices.AppDisplayName);
+            Assert.Equal(@"C:\ToastApp\icon.png", DesktopServices.AppIconUri);
+        }
+        finally
+        {
+            DesktopServices.ResetForTesting();
+        }
+    }
 }

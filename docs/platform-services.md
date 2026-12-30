@@ -140,6 +140,8 @@ if (notifications.IsSupported && await notifications.RequestPermissionAsync() ==
     await notifications.ShowAsync(new NotificationRequest { Title = "完成", Body = "导出已完成" });
 ```
 
+Windows 未打包（非 MSIX）桌面应用在访问 `Platform.Notifications` 时会自动使用 `DesktopServices.AppId`（可通过 `AwAppBuilder.UseAppId(appId, displayName, iconUri)` 或 `DesktopServices.AppId` / `AppDisplayName` / `AppIconUri` 提前设置）在 `HKCU\Software\Classes\AppUserModelId\<aumid>` 注册 `DisplayName`、`CustomActivator`（以及可选的 `IconUri`），并经 `CoRegisterClassObject` 注册进程内 `INotificationActivationCallback` 以接收 Toast 点击事件。建议在应用启动阶段调用 `UseAppId(appId, displayName)` 并提前访问一次 `Platform.Notifications`（例如订阅 `Activated`），确保 Windows 操作中心在首条通知发出前已读取到应用显示名。
+
 ## 依赖注入
 
 `UseHosting(...)` 构建的内置容器默认注册上表中的全部服务（`AwAuiHostBuilder.RegisterPlatformServices`，默认 `true`）；

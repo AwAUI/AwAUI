@@ -252,6 +252,9 @@ internal static unsafe class Shell32
     /// <summary>任务栏应用栏查询（如 ABM_GETAUTOHIDEBAREX 检测自动隐藏任务栏所在边）。</summary>
     [DllImport(Lib, ExactSpelling = true)]
     public static extern UIntPtr SHAppBarMessage(uint dwMessage, APPBARDATA* pData);
+    /// <summary>查询当前进程显式设置的 AUMID（非零失败；成功时需用 <see cref="Ole32.CoTaskMemFree"/> 释放）。</summary>
+    [DllImport(Lib, ExactSpelling = true)]
+    public static extern int GetCurrentProcessExplicitAppUserModelID(out char* appId);
 }
 
 /// <summary>comdlg32.dll：经典打开/保存文件对话框。</summary>
@@ -280,6 +283,10 @@ internal static unsafe class Ole32
     [DllImport("ole32.dll", ExactSpelling = true)] public static extern void CoTaskMemFree(IntPtr memory);
     [DllImport("ole32.dll", ExactSpelling = true)]
     public static extern int CoCreateInstance(ref Guid rclsid, IntPtr pUnkOuter, uint dwClsContext, ref Guid riid, out IntPtr ppv);
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    public static extern int CoRegisterClassObject(ref Guid rclsid, IntPtr pUnk, uint dwClsContext, uint flags, out uint lpdwRegister);
+    [DllImport("ole32.dll", ExactSpelling = true)]
+    public static extern int CoRevokeClassObject(uint dwRegister);
 }
 
 /// <summary>dwmapi.dll：Windows Vista+。</summary>
@@ -454,6 +461,8 @@ internal static class Const
     /// <summary>DirectManipulation 触控板命中测试消息（Windows 8+；winuser.h）。</summary>
     public const uint DM_POINTERHITTEST = 0x0250;
     public const uint CLSCTX_INPROC_SERVER = 0x1;
+    public const uint CLSCTX_LOCAL_SERVER = 0x4;
+    public const uint REGCLS_MULTIPLEUSE = 1;
     public const uint WM_NCMOUSEMOVE = 0x00A0;
     public const uint WM_NCLBUTTONDOWN = 0x00A1;
     public const uint WM_NCLBUTTONUP = 0x00A2;
