@@ -64,35 +64,16 @@ internal sealed unsafe class MacNotificationService : NotificationService, IDisp
     const ulong CategoryOptionCustomDismiss = 1UL << 0;
     const long NSBitmapImageFileTypePNG = 4;
 
-    [StructLayout(LayoutKind.Sequential)]
-    struct BlockDescriptor
-    {
-        public UIntPtr Reserved;
-        public UIntPtr Size;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct BlockLiteral
-    {
-        public IntPtr Isa;
-        public int Flags;
-        public int Reserved;
-        public IntPtr Invoke;
-        public IntPtr Descriptor;
-    }
-
     static readonly object s_initGate = new();
     static bool s_frameworkAttempted;
     static bool s_frameworkLoaded;
     static bool s_delegateClassRegistered;
-    static IntPtr s_globalBlockIsa;
-    static IntPtr s_blockDescriptor;
+    static MacNotificationPermissionBlocks? s_permissionBlocks;
     static MacNotificationService? s_activeService;
 
-    // 供异步授权/状态查询块使用的全局单发完成源（按顺序序列化调用）
-    static readonly object s_authGate = new();
-    static TaskCompletionSource<NotificationPermission>? s_pendingPermissionTcs;
-    static TaskCompletionSource<NotificationPermission>? s_pendingRequestTcs;
+    // 供异步授权/状态查询全局块使用的 FIFO 完成队列（支持顺序与并发调用）
+    static readonly MacNotificationPermissionQueue s_pendingSettings = new();
+    static readonly MacNotificationPermissionQueue s_pendingRequests = new();
 
     readonly MacPlatform _platform;
     readonly object _gate = new();
@@ -155,44 +136,42 @@ internal sealed unsafe class MacNotificationService : NotificationService, IDisp
 
     public override Task<NotificationPermission> GetPermissionAsync()
     {
-        if (!_supported || _disposed || _center == IntPtr.Zero || s_globalBlockIsa == IntPtr.Zero)
+        var blocks = Volatile.Read(ref s_permissionBlocks);
+        if (!_supported || _disposed || _center == IntPtr.Zero || blocks is not { IsValid: true })
             return Task.FromResult(NotificationPermission.Unsupported);
 
-        var tcs = new TaskCompletionSource<NotificationPermission>(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (s_authGate)
-            s_pendingPermissionTcs = tcs;
-
-        var block = new BlockLiteral
+        return s_pendingSettings.Start(blocks.SettingsBlock, _center, static (center, blockPtr) =>
         {
-            Isa = s_globalBlockIsa,
-            Flags = 1 << 28, // BLOCK_IS_GLOBAL
-            Reserved = 0,
-            Invoke = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&OnNotificationSettingsCallback,
-            Descriptor = s_blockDescriptor,
-        };
-        SendVoid(_center, Sel("getNotificationSettingsWithCompletionHandler:"), (IntPtr)(&block));
-        return tcs.Task;
+            var pool = objc_autoreleasePoolPush();
+            try
+            {
+                SendVoid(center, Sel("getNotificationSettingsWithCompletionHandler:"), blockPtr);
+            }
+            finally
+            {
+                objc_autoreleasePoolPop(pool);
+            }
+        });
     }
 
     public override Task<NotificationPermission> RequestPermissionAsync()
     {
-        if (!_supported || _disposed || _center == IntPtr.Zero || s_globalBlockIsa == IntPtr.Zero)
+        var blocks = Volatile.Read(ref s_permissionBlocks);
+        if (!_supported || _disposed || _center == IntPtr.Zero || blocks is not { IsValid: true })
             return Task.FromResult(NotificationPermission.Unsupported);
 
-        var tcs = new TaskCompletionSource<NotificationPermission>(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (s_authGate)
-            s_pendingRequestTcs = tcs;
-
-        var block = new BlockLiteral
+        return s_pendingRequests.Start(blocks.RequestBlock, _center, static (center, blockPtr) =>
         {
-            Isa = s_globalBlockIsa,
-            Flags = 1 << 28,
-            Reserved = 0,
-            Invoke = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte, IntPtr, void>)&OnAuthorizationRequestCallback,
-            Descriptor = s_blockDescriptor,
-        };
-        SendVoidULongPtr(_center, Sel("requestAuthorizationWithOptions:completionHandler:"), AuthOptions, (IntPtr)(&block));
-        return tcs.Task;
+            var pool = objc_autoreleasePoolPush();
+            try
+            {
+                SendVoidULongPtr(center, Sel("requestAuthorizationWithOptions:completionHandler:"), AuthOptions, blockPtr);
+            }
+            finally
+            {
+                objc_autoreleasePoolPop(pool);
+            }
+        });
     }
 
     public override Task<string?> ShowAsync(NotificationRequest request, CancellationToken cancellationToken = default)
@@ -454,13 +433,13 @@ internal sealed unsafe class MacNotificationService : NotificationService, IDisp
             if (s_frameworkLoaded && NativeLibrary.TryLoad("/usr/lib/libSystem.B.dylib", out var sysLib))
             {
                 if (NativeLibrary.TryGetExport(sysLib, "_NSConcreteGlobalBlock", out var globalIsa))
-                    s_globalBlockIsa = globalIsa;
-                s_blockDescriptor = Marshal.AllocHGlobal(sizeof(BlockDescriptor));
-                *(BlockDescriptor*)s_blockDescriptor = new BlockDescriptor
                 {
-                    Reserved = UIntPtr.Zero,
-                    Size = (UIntPtr)sizeof(BlockLiteral),
-                };
+                    var blocks = MacNotificationPermissionBlocks.TryCreate(
+                        globalIsa,
+                        (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)&OnNotificationSettingsCallback,
+                        (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, byte, IntPtr, void>)&OnAuthorizationRequestCallback);
+                    Volatile.Write(ref s_permissionBlocks, blocks);
+                }
             }
             return s_frameworkLoaded;
         }
@@ -577,34 +556,40 @@ internal sealed unsafe class MacNotificationService : NotificationService, IDisp
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static void OnNotificationSettingsCallback(IntPtr block, IntPtr settings)
     {
-        TaskCompletionSource<NotificationPermission>? tcs;
-        lock (s_authGate)
-        {
-            tcs = s_pendingPermissionTcs;
-            s_pendingPermissionTcs = null;
-        }
-        if (tcs is null) return;
         try
         {
-            long status = settings != IntPtr.Zero ? unchecked((long)SendULong(settings, Sel("authorizationStatus"))) : -1;
-            tcs.TrySetResult(MacNotificationLogic.MapAuthorizationStatus(status));
+            s_pendingSettings.TryCompleteNext(settings, static s =>
+            {
+                if (s == IntPtr.Zero) return NotificationPermission.Unsupported;
+                var pool = objc_autoreleasePoolPush();
+                try
+                {
+                    long status = unchecked((long)SendULong(s, Sel("authorizationStatus")));
+                    return MacNotificationLogic.MapAuthorizationStatus(status);
+                }
+                finally
+                {
+                    objc_autoreleasePoolPop(pool);
+                }
+            });
         }
         catch
         {
-            tcs.TrySetResult(NotificationPermission.Unsupported);
+            // 禁止托管异常跨过 [UnmanagedCallersOnly] 原生边界导致进程直接 fail-fast
         }
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static void OnAuthorizationRequestCallback(IntPtr block, byte granted, IntPtr error)
     {
-        TaskCompletionSource<NotificationPermission>? tcs;
-        lock (s_authGate)
+        try
         {
-            tcs = s_pendingRequestTcs;
-            s_pendingRequestTcs = null;
+            s_pendingRequests.TryCompleteNext(granted != 0 ? NotificationPermission.Granted : NotificationPermission.Denied);
         }
-        tcs?.TrySetResult(granted != 0 ? NotificationPermission.Granted : NotificationPermission.Denied);
+        catch
+        {
+            // 禁止托管异常跨过 [UnmanagedCallersOnly] 原生边界导致进程直接 fail-fast
+        }
     }
 
     [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
