@@ -7,6 +7,8 @@
 
 内置 Fluent 标准控件、DataGrid、Shadcn 组件与 Tailwind CSS v4、图表、MVVM、文件路由、本地化、原生媒体、WebView 以及 CLI / IDE 语言服务器，默认项目模板推荐使用 [**AwA.Arc**](https://github.com/AwAUI/AwA.Arc)（`AwAUI.Arc`）组件库。
 
+动手教程：[使用 CSS 构建原生应用：AwAUI 桌面开发入门](docs/css-native-app.zh-CN.md)，从一张专注记录卡学会布局、响应式状态和样式调试。
+
 ## 界面预览
 
 以下截图均由 AwAUI 纯 C# 渲染引擎直接渲染（对应仓库内 `samples/ShadcnGallery`、`samples/WorkspaceApp` 与 `samples/ControlCatalog` 示例）：
