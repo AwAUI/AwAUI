@@ -63,12 +63,51 @@ internal sealed class BrowserStorageProvider : StorageProvider
     /// <summary>浏览器没有可移植的目录选择器；返回 null（而不是假装有一个空目录）。</summary>
     public override Task<StorageFolder?> OpenFolderAsync(FilePickerOptions options) => Task.FromResult<StorageFolder?>(null);
 
-    static IReadOnlyList<StorageFile> Parse(string? payload)
+    internal static IReadOnlyList<StorageFile> Parse(string? payload)
     {
+        if (string.IsNullOrEmpty(payload)) return Array.Empty<StorageFile>();
         var entries = BrowserStorageCodec.Parse(payload);
         var files = new List<StorageFile>(entries.Count);
-        foreach (var entry in entries) files.Add(new BrowserStorageFile(entry));
+        foreach (var entry in entries)
+            if (!entry.IsFolder) files.Add(new BrowserStorageFile(entry));
         return files;
+    }
+
+    internal static void ReadDrop(DataTransfer data, string? payload)
+    {
+        if (string.IsNullOrEmpty(payload)) return;
+        var files = new List<StorageFile>();
+        var folders = new List<StorageFolder>();
+        foreach (var entry in BrowserStorageCodec.Parse(payload))
+        {
+            if (entry.IsFolder) folders.Add(new BrowserStorageFolder(entry));
+            else files.Add(new BrowserStorageFile(entry));
+        }
+        data.Files = files;
+        data.Folders = folders;
+    }
+}
+
+// Browser directory entries are available only during the DOM drop callback. JS retains
+// the handle, then reads one level at a time when the app opts into folder enumeration.
+internal sealed class BrowserStorageFolder(BrowserStorageEntry entry) : StorageFolder
+{
+    Task<DataTransfer>? _children;
+    public override string Name => entry.Name;
+    public override string Path => string.Empty;
+
+    public override async Task<IReadOnlyList<StorageFile>> GetFilesAsync() =>
+        (await (_children ??= ReadChildrenAsync()).ConfigureAwait(true)).Files;
+
+    public override async Task<IReadOnlyList<StorageFolder>> GetFoldersAsync() =>
+        (await (_children ??= ReadChildrenAsync()).ConfigureAwait(true)).Folders;
+
+    async Task<DataTransfer> ReadChildrenAsync()
+    {
+        var children = new DataTransfer();
+        var payload = await BrowserInterop.StorageFolderChildren(entry.Handle).ConfigureAwait(true);
+        BrowserStorageProvider.ReadDrop(children, payload);
+        return children;
     }
 }
 
@@ -87,11 +126,13 @@ internal sealed class BrowserStorageFile : StorageFile
     {
         _handle = entry.Handle;
         _name = entry.Name;
+        ContentType = string.IsNullOrWhiteSpace(entry.Type) ? null : entry.Type;
         _writable = entry.Writable;
         _size = entry.Size;
     }
 
     public override string Name => _name;
+    public override string? ContentType { get; }
 
     /// <summary>浏览器没有文件系统路径；返回空串（<see cref="StorageFile.Path"/> 允许为空）。</summary>
     public override string Path => string.Empty;

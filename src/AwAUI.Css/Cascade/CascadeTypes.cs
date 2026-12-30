@@ -491,6 +491,7 @@ public sealed class HasInvalidationSet
                     switch (pc.PseudoClass)
                     {
                         case PseudoClass.Hover: _states |= PseudoStates.Hover; break;
+                        case PseudoClass.DragOver: _states |= PseudoStates.DragOver; break;
                         case PseudoClass.Active: _states |= PseudoStates.Active; break;
                         case PseudoClass.Focus: _states |= PseudoStates.Focus; break;
                         case PseudoClass.FocusVisible: _states |= PseudoStates.FocusVisible; break;

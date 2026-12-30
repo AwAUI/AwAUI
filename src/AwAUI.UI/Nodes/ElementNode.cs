@@ -132,7 +132,7 @@ public abstract class ElementNode : Node
     public bool? AriaHidden
     {
         get => AttributesOrNull?["aria-hidden"] is { } text ? string.Equals(text.Trim(), "true", StringComparison.OrdinalIgnoreCase) : null;
-        set => SetAriaFlag("aria-hidden", value);
+        set => SetBoolAttribute("aria-hidden", value);
     }
 
     /// <summary>
@@ -144,10 +144,21 @@ public abstract class ElementNode : Node
     {
         // 与无障碍树一致：除 "false" 以外的值（含空串）都视为禁用
         get => AttributesOrNull?["aria-disabled"] is { } text ? AttributeFlag(text) : null;
-        set => SetAriaFlag("aria-disabled", value);
+        set => SetBoolAttribute("aria-disabled", value);
     }
 
-    void SetAriaFlag(string name, bool? value)
+    /// <summary>
+    /// HTML <c>draggable</c>：为 true 时按下并移动超过阈值后派发 <c>dragstart</c> 并发起拖动；
+    /// 为 false 时显式关闭（并阻断祖先的 <c>draggable="true"</c>）；null 表示未设置（默认关闭）。
+    /// 与 <c>Attributes["draggable"]</c> 是同一个值，后写入的生效。
+    /// </summary>
+    public bool? Draggable
+    {
+        get => Element.ParseDraggable(AttributesOrNull?["draggable"]);
+        set => SetBoolAttribute("draggable", value);
+    }
+
+    void SetBoolAttribute(string name, bool? value)
     {
         if (value is { } flag) Attributes[name] = flag ? "true" : "false";
         else if (AttributesOrNull is { } map) map[name] = null;
@@ -215,6 +226,12 @@ public abstract class ElementNode : Node
     public Action<PointerEvent>? OnPointerLeave { get => Get<PointerEvent>(EventKind.PointerLeave); set => Set(EventKind.PointerLeave, value); }
 
     public Action<PointerEvent>? OnPointerCancel { get => Get<PointerEvent>(EventKind.PointerCancel); set => Set(EventKind.PointerCancel, value); }
+
+    /// <summary>从本元素或其可拖动后代开始拖动时触发（冒泡）；可在处理器中填充 <see cref="DragEvent.Data"/>、调整 <see cref="DragEvent.AllowedEffects"/> 或调用 <see cref="Event.PreventDefault"/> 取消拖动。</summary>
+    public Action<DragEvent>? OnDragStart { get => Get<DragEvent>(EventKind.DragStart); set => Set(EventKind.DragStart, value); }
+
+    /// <summary>从本元素发起的拖动结束时触发（冒泡）；<see cref="DragEvent.Effect"/> 为最终执行的效果。</summary>
+    public Action<DragEvent>? OnDragEnd { get => Get<DragEvent>(EventKind.DragEnd); set => Set(EventKind.DragEnd, value); }
 
     /// <summary>拖动进入本元素或其后代（冒泡；design/04「拖放」）。处理器的 <see cref="DragEvent.Effect"/> 默认是 None（拒绝）。</summary>
     public Action<DragEvent>? OnDragEnter { get => Get<DragEvent>(EventKind.DragEnter); set => Set(EventKind.DragEnter, value); }
@@ -405,6 +422,13 @@ public abstract class ElementNode : Node
                     else if (int.TryParse(AttributeText(name, value)?.Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int n)) TabIndex = n;
                 }
                 return true;
+            case "draggable":
+                if (Draggable is null)
+                {
+                    if (value is bool b) Draggable = b;
+                    else if (Element.ParseDraggable(AttributeText(name, value)) is { } parsed) Draggable = parsed;
+                }
+                return true;
             case "onclick": return MergeHandler<PointerEvent>(EventKind.Click, name, value);
             case "ondblclick":
             case "ondoubleclick": return MergeHandler<PointerEvent>(EventKind.DoubleClick, name, value);
@@ -421,6 +445,8 @@ public abstract class ElementNode : Node
             case "onpointerenter": return MergeHandler<PointerEvent>(EventKind.PointerEnter, name, value);
             case "onpointerleave": return MergeHandler<PointerEvent>(EventKind.PointerLeave, name, value);
             case "onpointercancel": return MergeHandler<PointerEvent>(EventKind.PointerCancel, name, value);
+            case "ondragstart": return MergeHandler<DragEvent>(EventKind.DragStart, name, value);
+            case "ondragend": return MergeHandler<DragEvent>(EventKind.DragEnd, name, value);
             case "ondragenter": return MergeHandler<DragEvent>(EventKind.DragEnter, name, value);
             case "ondragover": return MergeHandler<DragEvent>(EventKind.DragOver, name, value);
             case "ondragleave": return MergeHandler<DragEvent>(EventKind.DragLeave, name, value);

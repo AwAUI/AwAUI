@@ -15,6 +15,11 @@ namespace AwAUI.Controls;
 /// </summary>
 public sealed partial class ListBox : ItemsControl
 {
+    ReorderBehavior<int>? _reorder;
+
+    /// <summary>Enables drag reordering. Apply the requested move to the source collection using its original indices.</summary>
+    public Action<ReorderRequest<int>>? OnReorder { get; set; }
+
     static readonly RovingFocusOptions s_navigation = new() { Orientation = Orientation.Vertical };
     readonly SelectionModel<object?> _selection = new();
     ItemRow? _focusedRow;
@@ -120,10 +125,6 @@ public sealed partial class ListBox : ItemsControl
                 if (!tabStop) Invalidate();
             },
             OnClick = e => SelectFromPointer(items, row, e, rightButton: false),
-            OnPointerDown = e =>
-            {
-                if (e.Button == PointerButtons.Right) SelectFromPointer(items, row, e, rightButton: true);
-            },
             OnKeyDown = e => SelectFromKey(items, row, e),
         };
         option.Attributes["part"] = "item";
@@ -132,6 +133,13 @@ public sealed partial class ListBox : ItemsControl
         option.Attributes["aria-setsize"] = items.Count.ToString(CultureInfo.InvariantCulture);
         option.Attributes["data-state"] = selected ? "selected" : "unselected";
         option.Attributes["aria-disabled"] = IsEnabled ? null : "true";
+        if (IsEnabled && OnReorder is { } reorder)
+            option.MergeAttributes((_reorder ??= new()).Handlers(index, reorder, horizontal: Orientation == Orientation.Horizontal));
+        // MergeAttributes preserves an existing handler, so add right-click selection last.
+        option.OnPointerDown += e =>
+        {
+            if (e.Button == PointerButtons.Right) SelectFromPointer(items, row, e, rightButton: true);
+        };
         return option;
     }
 

@@ -22,6 +22,8 @@
     <Compile Include="../../src/Mobile/AwAUI.Android/Input/AndroidInputMapping.cs" Link="Platforms/Android/AndroidInputMapping.cs" />
     <Compile Include="../../src/Mobile/AwAUI.Android.App/AndroidRendererSelection.cs" Link="Platforms/Android/AndroidRendererSelection.cs" />
     <Compile Include="../../src/Mobile/AwAUI.iOS/Input/IosInputMapping.cs" Link="Platforms/iOS/IosInputMapping.cs" />
+    <Compile Include="../../src/Mobile/AwAUI.iOS/IosDragDropLogic.cs" Link="Platforms/iOS/IosDragDropLogic.cs" />
+    <Compile Include="../../src/Mobile/AwAUI.iOS/IosDropFile.cs" Link="Platforms/iOS/IosDropFile.cs" />
     <Compile Include="../../src/Mobile/Shared/MobileStorageLogic.cs" Link="Platforms/Shared/MobileStorageLogic.cs" />
   </ItemGroup>
   <ItemGroup>

@@ -1,10 +1,31 @@
+using System;
+using System.IO;
+using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using AwAUI.Platform;
 
 namespace AwAUI.Wayland.UnitTests;
 
 public unsafe class WaylandDragDropTests
 {
+    [Fact]
+    public async Task Clipboard_keeps_local_files_and_exposes_repeatable_image_streams()
+    {
+        var uris = Encoding.UTF8.GetBytes("file:///tmp/a%20b.txt\r\nhttps://example.com/ignored\r\n");
+        Assert.Equal("/tmp/a b.txt", Assert.Single(WaylandClipboard.DecodeFiles("text/uri-list", uris)).Path);
+        Assert.Empty(WaylandClipboard.DecodeFiles("text/plain", uris));
+        Assert.Empty(WaylandClipboard.DecodeFiles("image/png", []));
+        var image = Assert.Single(WaylandClipboard.DecodeFiles("image/png", [137, 80, 78, 71]));
+        Assert.Equal("image/png", image.ContentType);
+        Assert.Equal("clipboard.png", image.Name);
+        using var a = await image.OpenReadAsync();
+        using var b = await image.OpenReadAsync();
+        Assert.False(a.CanWrite);
+        Assert.Equal(137, a.ReadByte());
+        Assert.Equal(137, b.ReadByte());
+    }
+
     [Fact]
     public void DataDevice_protocol_descriptors_include_v3_dnd_methods_and_events()
     {
@@ -145,6 +166,117 @@ public unsafe class WaylandDragDropTests
     }
 
     [Fact]
+    public async Task DecodePayloadForMime_separates_dropped_folders_from_files_and_supports_recursive_enumeration()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        string root = Path.Combine(Path.GetTempPath(), "awaui-wayland-dnd-folder-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string looseFile = Path.Combine(root, "loose.txt");
+            File.WriteAllText(looseFile, "hello");
+
+            string folderPath = Path.Combine(root, "project");
+            string subPath = Path.Combine(folderPath, "src");
+            Directory.CreateDirectory(subPath);
+            string nestedFile = Path.Combine(subPath, "main.cs");
+            File.WriteAllText(nestedFile, "class Program {}");
+
+            string syntheticFile = Path.Combine(root, "non-existent.txt");
+
+            string uriList = string.Join("\r\n", new[]
+            {
+                new Uri(looseFile).AbsoluteUri,
+                new Uri(folderPath + "/").AbsoluteUri,
+                new Uri(syntheticFile).AbsoluteUri,
+                "https://example.org/docs",
+            }) + "\r\n";
+
+            var decoded = WaylandDragDropLogic.DecodePayloadForMime("text/uri-list", Encoding.UTF8.GetBytes(uriList));
+            Assert.NotNull(decoded);
+            Assert.Equal(new[] { looseFile, syntheticFile }, decoded!.Files.Select(f => f.Path).ToArray());
+            Assert.Single(decoded.Folders);
+            Assert.Equal(folderPath, decoded.Folders[0].Path);
+            Assert.Equal("project", decoded.Folders[0].Name);
+            Assert.Single(decoded.Uris);
+            Assert.Equal("https://example.org/docs", decoded.Uris[0].AbsoluteUri);
+
+            var folderEnum = await decoded.Folders[0].EnumerateFilesRecursiveAsync();
+            Assert.Single(folderEnum.Files);
+            Assert.Equal(nestedFile, folderEnum.Files[0].Path);
+            Assert.Equal("src/main.cs", folderEnum.Entries[0].RelativePath);
+
+            var allEnum = await decoded.EnumerateAllFilesAsync();
+            Assert.Equal(3, allEnum.Files.Count);
+            Assert.Contains(allEnum.Entries, e => e.RelativePath == "loose.txt");
+            Assert.Contains(allEnum.Entries, e => e.RelativePath == "non-existent.txt");
+            Assert.Contains(allEnum.Entries, e => e.RelativePath == "project/src/main.cs");
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Folder_only_DataTransfer_round_trips_through_wayland_uri_list()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        string dir = Path.Combine(Path.GetTempPath(), "awaui-wayland-dnd-only-folder-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var data = new DataTransfer
+            {
+                Folders = new StorageFolder[] { new AwAUI.Linux.Shared.LinuxStorageFolder(dir) },
+            };
+
+            Assert.False(data.IsEmpty);
+            var offered = WaylandDragDropLogic.GetOfferedMimes(data);
+            Assert.Contains("text/uri-list", offered);
+
+            byte[]? encoded = WaylandDragDropLogic.EncodePayloadForMime(data, "text/uri-list");
+            Assert.NotNull(encoded);
+
+            var decoded = WaylandDragDropLogic.DecodePayloadForMime("text/uri-list", encoded);
+            Assert.NotNull(decoded);
+            Assert.Empty(decoded!.Files);
+            Assert.Single(decoded.Folders);
+            Assert.Equal(dir, decoded.Folders[0].Path);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void DragTargetState_hover_uses_format_only_transfer_without_reading_folders()
+    {
+        var events = new RecordingDragTarget
+        {
+            EnterEffect = DragDropEffects.Copy,
+            OverEffect = DragDropEffects.Copy,
+        };
+        var offer = new WaylandDragOfferMetadata();
+        offer.AddMime("text/uri-list");
+        offer.SetSourceActions(WaylandNative.WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+
+        var target = new WaylandDragTargetState();
+        var enter = target.HandleEnter(1, events, offer, new Point(10, 10), KeyModifiers.None);
+        var motion = target.HandleMotion(events, new Point(20, 20), KeyModifiers.None);
+
+        Assert.True(enter.Accepted);
+        Assert.True(motion.Accepted);
+        Assert.NotNull(events.LastHoverData);
+        Assert.Empty(events.LastHoverData!.Files);
+        Assert.Empty(events.LastHoverData.Folders);
+        Assert.Single(events.LastHoverData.Uris);
+    }
+
+    [Fact]
     public void DragTargetState_drives_enter_motion_drop_and_leave_semantics()
     {
         var events = new RecordingDragTarget
@@ -258,12 +390,14 @@ public unsafe class WaylandDragDropTests
         public int LeaveCount { get; private set; }
         public int DropCount { get; private set; }
         public Point LastPosition { get; private set; }
+        public DataTransfer? LastHoverData { get; private set; }
         public string? DroppedText { get; private set; }
 
         public DragDropEffects OnDragEnter(RawDragEvent e)
         {
             EnterCount++;
             LastPosition = e.Position;
+            LastHoverData = e.Data;
             return EnterEffect;
         }
 
@@ -271,6 +405,7 @@ public unsafe class WaylandDragDropTests
         {
             OverCount++;
             LastPosition = e.Position;
+            LastHoverData = e.Data;
             return OverEffect;
         }
 

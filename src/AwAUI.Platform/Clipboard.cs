@@ -7,6 +7,16 @@ using AwAUI.Graphics;
 namespace AwAUI.Platform;
 
 /// <summary>
+/// 接收平台原生粘贴事件，例如浏览器在用户粘贴的当次事件中提供的文件。
+/// 供 <see cref="TextInputMethod.HandlesClipboardShortcuts"/> 为 true 的后端使用。
+/// </summary>
+public interface IWindowClipboardEvents
+{
+    /// <summary>返回 true 时控件已阻止默认粘贴，平台不再向文本客户端插入文本。</summary>
+    bool OnPaste(string? text, IReadOnlyList<StorageFile> files);
+}
+
+/// <summary>
 /// 系统剪贴板（design/04）。接口全异步：Web 上的剪贴板只能异步访问且受权限与用户手势限制；桌面平台的实现通常同步完成并返回已完成的任务。
 /// 只在 UI 线程上调用；返回的任务可能在 UI 线程之外完成，调用方自行回到 UI 线程。文本是基线能力；HTML、图片与文件以虚成员追加，
 /// 不支持的平台返回 null / false / 空列表。

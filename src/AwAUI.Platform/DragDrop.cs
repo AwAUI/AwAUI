@@ -30,14 +30,23 @@ public sealed class DataTransfer
     /// <summary>URI 列表（text/uri-list 中不是本地文件的项）。</summary>
     public IReadOnlyList<Uri> Uris { get; set; } = Array.Empty<Uri>();
 
-    /// <summary>文件与文件夹。</summary>
+    /// <summary>普通文件列表；目录放在 <see cref="Folders"/> 中，不作为普通文件上传。</summary>
     public IReadOnlyList<StorageFile> Files { get; set; } = Array.Empty<StorageFile>();
+
+    /// <summary>拖入的目录列表。</summary>
+    public IReadOnlyList<StorageFolder> Folders { get; set; } = Array.Empty<StorageFolder>();
 
     /// <summary>应用自定义格式（格式名 → 字节）。格式名建议用 MIME 类型。</summary>
     public IDictionary<string, byte[]> Custom { get; } = new Dictionary<string, byte[]>(StringComparer.Ordinal);
 
     /// <summary>没有任何数据。</summary>
-    public bool IsEmpty => Text is null && Html is null && Uris.Count == 0 && Files.Count == 0 && Custom.Count == 0;
+    public bool IsEmpty =>
+        Text is null
+        && Html is null
+        && (Uris is null || Uris.Count == 0)
+        && (Files is null || Files.Count == 0)
+        && (Folders is null || Folders.Count == 0)
+        && Custom.Count == 0;
 }
 
 /// <summary>平台 → 框架的一次拖放事件：位置为窗口客户区逻辑像素。</summary>

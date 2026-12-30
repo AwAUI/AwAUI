@@ -294,6 +294,14 @@ public sealed class AndroidStorageFile : StorageFile
 
     public override string Name => _name;
     public override string Path => _uri.ToString() ?? string.Empty;
+    public override string? ContentType
+    {
+        get
+        {
+            try { return _context.ContentResolver?.GetType(_uri); }
+            catch (Exception ex) when (ex is Java.Lang.SecurityException or Java.Lang.IllegalArgumentException) { return null; }
+        }
+    }
 
     public override Task<Stream> OpenReadAsync()
     {

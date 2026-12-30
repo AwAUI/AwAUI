@@ -320,14 +320,30 @@ public sealed class AndroidScreens : Screens, IDisposable
 /// <summary>Android 系统剪贴板（<see cref="ClipboardManager"/>）。</summary>
 public sealed class AndroidClipboard : Clipboard
 {
+    readonly Context _context;
     readonly ClipboardManager? _manager;
 
     public AndroidClipboard(Context context)
     {
+        _context = context;
         _manager = context.GetSystemService(Context.ClipboardService) as ClipboardManager;
     }
 
-    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html;
+    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html | ClipboardFormats.Files;
+
+    public override Task<IReadOnlyList<StorageFile>> GetFilesAsync()
+    {
+        var files = new List<StorageFile>();
+        try
+        {
+            if (_manager?.PrimaryClip is { } clip)
+                for (int i = 0; i < clip.ItemCount; i++)
+                    if (clip.GetItemAt(i)?.Uri is { Scheme: "content" } uri)
+                        files.Add(new AndroidStorageFile(_context, uri));
+        }
+        catch (Java.Lang.SecurityException) { files.Clear(); }
+        return Task.FromResult<IReadOnlyList<StorageFile>>(files);
+    }
 
     internal bool HasText()
     {

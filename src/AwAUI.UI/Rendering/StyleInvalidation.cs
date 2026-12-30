@@ -256,7 +256,7 @@ internal sealed class StyleInvalidation
     // 的必要键（id > class > 类型 > :is()/:where() > 属性 > &）：元素不具备任何一个键时，状态变化不影响对应范围，不必重算。
     // 没有键的复合选择器（:hover、*:hover、:not(...):hover、伪元素之后的状态）记为通配。
 
-    const int StateBitCount = 8;
+    const int StateBitCount = 9;
     readonly StateKeyTable _selfStates = new();
     readonly StateKeyTable _deepStates = new();
     readonly StateKeyTable _siblingStates = new();
@@ -1133,6 +1133,7 @@ internal sealed class StyleInvalidation
     internal static PseudoStates MapState(PseudoClass pc) => pc switch
     {
         PseudoClass.Hover => PseudoStates.Hover,
+        PseudoClass.DragOver => PseudoStates.DragOver,
         PseudoClass.Active => PseudoStates.Active,
         PseudoClass.Focus => PseudoStates.Focus,
         PseudoClass.FocusVisible => PseudoStates.FocusVisible,

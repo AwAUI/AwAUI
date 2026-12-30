@@ -470,6 +470,30 @@ public sealed partial class InputManager
 
     // ------------------------------------------------------------ 编辑键
 
+    // Native paste carries a snapshot. A keyboard shortcut reads the clipboard only on demand.
+    internal bool HandlePaste(string? text, IReadOnlyList<StorageFile> files)
+    {
+        _root.BeginDispatch();
+        try
+        {
+            var target = _root.FocusManager.FocusedElement ?? _root.RootElement;
+            if (!target.IsAttached) return false;
+            return DispatchPaste(target, text, files ?? Array.Empty<StorageFile>(), source: null);
+        }
+        finally
+        {
+            _root.EndDispatch();
+        }
+    }
+
+    bool DispatchPaste(Element target) => DispatchPaste(target, text: null, files: null, source: Clipboard);
+
+    bool DispatchPaste(Element target, string? text, IReadOnlyList<StorageFile>? files, Clipboard? source)
+    {
+        if (IsInsideDisabled(target) || !HasHandlerOnPath(target, EventKind.Paste)) return false;
+        return !Dispatch(target, new ClipboardEvent(source, text, files), EventKind.Paste, null);
+    }
+
     /// <summary>输入框上的按下默认动作；返回 true 表示已处理（不再执行通用默认动作）。</summary>
     bool EditingKeyAction(InputElement input, in RawKeyEvent raw, string logicalKey)
     {
@@ -506,7 +530,7 @@ public sealed partial class InputManager
                 case PhysicalKey.KeyV:
                     if (!composing && editable && !(_textInput?.HandlesClipboardShortcuts ?? false))
                     {
-                        if (Dispatch(input, new ClipboardEvent("paste"), EventKind.Paste, null))
+                        if (!DispatchPaste(input))
                             Paste(input);
                     }
                     return true;

@@ -236,7 +236,29 @@ public sealed class IosClipboard : Clipboard
 
     public IosClipboard(IosDispatcher dispatcher) => _dispatcher = dispatcher;
 
-    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html;
+    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html | ClipboardFormats.Files;
+
+    public override Task<IReadOnlyList<StorageFile>> GetFilesAsync() => RunOnMain<IReadOnlyList<StorageFile>>(() =>
+    {
+        var files = new List<StorageFile>();
+        var clipboard = UIPasteboard.General;
+        if (clipboard.Urls is { } urls)
+            foreach (var url in urls)
+                if (url.IsFileUrl && !url.HasDirectoryPath)
+                    files.Add(new IosStorageFile(url, securityScoped: true));
+
+        if (files.Count > 0 || clipboard.Images is not { } images) return files;
+        foreach (var image in images)
+        {
+            using var png = image.AsPNG();
+            if (png is null || png.Length == 0 || png.Length > MaxDataLength) continue;
+            var bytes = png.ToArray();
+            string name = files.Count == 0 ? "clipboard.png" : $"clipboard-{files.Count + 1}.png";
+            files.Add(new VirtualStorageFile(name, () => Task.FromResult<System.IO.Stream>(
+                new System.IO.MemoryStream(bytes, writable: false)), bytes.Length, "image/png"));
+        }
+        return files;
+    });
 
     public override Task<string?> GetTextAsync() => RunOnMain(() =>
     {

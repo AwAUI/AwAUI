@@ -20,6 +20,7 @@ sealed class DragDropManager
 {
     readonly UIRoot _root;
     Element? _target;
+    SelectionDragAutoScroll? _autoScroll;
 
     internal DragDropManager(UIRoot root) => _root = root;
 
@@ -47,7 +48,8 @@ sealed class DragDropManager
     }
 
     /// <summary>移动：目标变化时派发离 / 进事件，然后向最深目标派发 <c>dragover</c>。</summary>
-    internal DragDropEffects Over(DataTransfer data, Point position, DragDropEffects allowed, KeyModifiers modifiers)
+    internal DragDropEffects Over(DataTransfer data, Point position, DragDropEffects allowed, KeyModifiers modifiers,
+        bool fromScroll = false)
     {
         _root.BeginDispatch();
         try
@@ -55,10 +57,19 @@ sealed class DragDropManager
             IsActive = true;
             var hit = HitTest(position);
             if (!ReferenceEquals(hit, _target)) Transition(hit, data, position, allowed, modifiers);
-            if (_target is null) return DragDropEffects.None;
+            if (_target is null)
+            {
+                _autoScroll?.Stop();
+                return DragDropEffects.None;
+            }
             var e = new DragEvent("dragover", data, position, allowed, modifiers);
             Dispatch(_target, e, EventKind.DragOver);
-            return Clamp(e.Effect, allowed);
+            var effect = Clamp(e.Effect, allowed);
+            if (effect == DragDropEffects.None || !e.AutoScroll || _target is null)
+                _autoScroll?.Stop();
+            else if (!fromScroll)
+                (_autoScroll ??= new SelectionDragAutoScroll(_root, RefreshAfterScroll)).Update(_target, position);
+            return effect;
         }
         finally
         {
@@ -82,12 +93,11 @@ sealed class DragDropManager
                 effect = Clamp(e.Effect, allowed);
             }
             // drop 是终点：目标链已经收到 drop，不再补发 dragleave
-            _target = null;
-            IsActive = false;
             return effect;
         }
         finally
         {
+            ResetTarget();
             _root.EndDispatch();
         }
     }
@@ -99,11 +109,10 @@ sealed class DragDropManager
         try
         {
             LeaveChain(_target);
-            _target = null;
-            IsActive = false;
         }
         finally
         {
+            ResetTarget();
             _root.EndDispatch();
         }
     }
@@ -115,11 +124,32 @@ sealed class DragDropManager
     internal void OnSubtreeRemoved(Element removed)
     {
         if (_target is null) return;
-        if (removed.IsInclusiveAncestorOf(_target))
-        {
-            _target = null;
-            IsActive = false;
-        }
+        if (removed.IsInclusiveAncestorOf(_target)) ResetTarget();
+    }
+
+    void RefreshAfterScroll(Point position)
+    {
+        if (IsActive && _lastData is { } data)
+            Over(data, position, _lastAllowed, _lastModifiers, fromScroll: true);
+    }
+
+    void ResetTarget()
+    {
+        _autoScroll?.Stop();
+        SetTarget(null);
+        _lastData = null;
+        IsActive = false;
+    }
+
+    void SetTarget(Element? hit)
+    {
+        // Keep :drag-over on the common ancestors when moving between siblings.
+        var common = InputManager.CommonAncestor(_target, hit);
+        for (var e = _target; e is not null && !ReferenceEquals(e, common); e = e.Parent)
+            e.SetState(PseudoStates.DragOver, false);
+        for (var e = hit; e is not null && !ReferenceEquals(e, common); e = e.Parent)
+            e.SetState(PseudoStates.DragOver, true);
+        _target = hit;
     }
 
     /// <summary>命中测试（与指针派发一致：文本节点归到父元素，模态指针屏蔽下落到根元素）。</summary>
@@ -143,7 +173,7 @@ sealed class DragDropManager
         var old = _target;
         if (old is not null && old.IsAttached)
             Dispatch(old, new DragEvent("dragleave", data, position, allowed, modifiers), EventKind.DragLeave);
-        _target = hit;
+        SetTarget(hit);
         if (hit is null) return DragDropEffects.None;
         var e = new DragEvent("dragenter", data, position, allowed, modifiers);
         Dispatch(hit, e, EventKind.DragEnter);

@@ -196,18 +196,28 @@ public sealed class IosStorageFile : StorageFile
     readonly NSUrl _url;
     readonly NSUrl? _scopeUrl;
     readonly bool _securityScoped;
+    readonly string? _contentType;
 
-    public IosStorageFile(NSUrl url, bool securityScoped, NSUrl? parentScopeUrl = null)
+    public IosStorageFile(NSUrl url, bool securityScoped, NSUrl? parentScopeUrl = null, string? contentType = null)
     {
         _url = url ?? throw new ArgumentNullException(nameof(url));
         _securityScoped = securityScoped;
         _scopeUrl = parentScopeUrl ?? url;
+        _contentType = string.IsNullOrWhiteSpace(contentType) ? null : contentType!.Trim();
     }
 
     public NSUrl FileUrl => _url;
 
     public override string Name => _url.LastPathComponent ?? System.IO.Path.GetFileName(Path);
     public override string Path => _url.Path ?? _url.AbsoluteString ?? string.Empty;
+    public override string? ContentType => _contentType ?? ResolveContentType(Name);
+
+    static string? ResolveContentType(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return null;
+        string guessed = MobileFileTypeMapping.GuessMimeType(fileName, fallback: string.Empty);
+        return guessed.Length > 0 ? guessed : null;
+    }
 
     public override Task<Stream> OpenReadAsync()
     {

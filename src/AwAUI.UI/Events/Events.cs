@@ -1,4 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+using AwAUI.Imaging;
 using AwAUI.Platform;
 
 namespace AwAUI.UI;
@@ -40,6 +44,8 @@ internal enum EventKind : byte
     Scroll,
     Wheel,
     // 拖放（design/04；UIHost 作为 IWindowDragDropEvents 与元素内建拖动共用）
+    DragStart,
+    DragEnd,
     DragEnter,
     DragOver,
     DragLeave,
@@ -254,10 +260,39 @@ public sealed class TextSelectionEvent : Event
 /// <summary>剪贴板操作事件（<c>copy</c>、<c>cut</c>、<c>paste</c>）；调用 <see cref="Event.PreventDefault"/> 阻止默认读写行为。</summary>
 public sealed class ClipboardEvent : Event
 {
+    readonly Clipboard? _source;
+    Task<IReadOnlyList<StorageFile>>? _files;
+
     public ClipboardEvent(string type, string? text = null) : base(type) => Text = text;
+
+    internal ClipboardEvent(Clipboard? source, string? text, IReadOnlyList<StorageFile>? files) : this("paste", text)
+    {
+        _source = files is null ? source : null;
+        if (files is not null) _files = Task.FromResult(files);
+    }
 
     /// <summary>复制/剪切时的选中文本（粘贴时若调用方未知则为 null）。</summary>
     public string? Text { get; }
+
+    /// <summary>
+    /// 在粘贴处理器内调用。按需读取文件列表，只有位图时返回可重复读取的 PNG。
+    /// 同一事件的所有处理器共享一次读取，原生粘贴事件直接使用随事件传入的快照。
+    /// </summary>
+    public Task<IReadOnlyList<StorageFile>> GetFilesAsync() => _files ??= ReadFilesAsync();
+
+    async Task<IReadOnlyList<StorageFile>> ReadFilesAsync()
+    {
+        if (_source is null) return Array.Empty<StorageFile>();
+        var files = await _source.GetFilesAsync();
+        if (files.Count > 0) return files;
+
+        // Unsupported formats yield empty/null. Let actual failures reach the caller's error handler.
+        using var image = await _source.GetImageAsync();
+        if (image is null || image.IsDisposed) return Array.Empty<StorageFile>();
+        var bytes = PngCodec.Encode(image);
+        return [new VirtualStorageFile("clipboard.png",
+            () => Task.FromResult<Stream>(new MemoryStream(bytes, writable: false)), bytes.Length, "image/png")];
+    }
 }
 
 /// <summary>输入法组合状态事件（<c>compositionstart</c>、<c>compositionupdate</c>、<c>compositionend</c>）。</summary>

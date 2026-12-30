@@ -57,6 +57,8 @@ internal static unsafe class ObjC
     /// <summary>-(void)xxx:(NSRect)r yyy:(id)o（如 setDraggingFrame:contents:）。</summary>
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendVoidRectObj(IntPtr self, IntPtr sel, NSRect a, IntPtr b);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendBool(IntPtr self, IntPtr sel, byte a);
+    /// <summary>-(id)xxx:(id)a yyy:(BOOL)b（如 NSURL fileURLWithPath:isDirectory:）。</summary>
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, byte b);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void Send(IntPtr self, IntPtr sel, IntPtr a, IntPtr b, byte c);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendRectBool(IntPtr self, IntPtr sel, NSRect a, byte b);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendDoubleArg(IntPtr self, IntPtr sel, double a);

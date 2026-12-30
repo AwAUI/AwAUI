@@ -365,6 +365,62 @@
     background-color: var(--aw-disabled-surface);
   }
 
+  /* File targets highlight only when the transfer can be accepted. */
+  :where(:root[data-aw-fluent]) :is(.aw-file-upload, .aw-drop-zone) {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--aw-control-gap);
+    min-height: calc(var(--aw-control-height) * 2);
+    min-width: 0;
+    padding: var(--aw-content-padding);
+    background-color: var(--aw-control);
+    color: var(--aw-text);
+    border: 1px dashed var(--aw-control-edge);
+    border-radius: var(--aw-radius);
+  }
+
+  :where(:root[data-aw-fluent]) .aw-file-upload {
+    cursor: pointer;
+    color: var(--aw-accent);
+    font-weight: 600;
+  }
+
+  :where(:root[data-aw-fluent]) .aw-file-upload:hover {
+    background-color: var(--aw-control-hover);
+  }
+
+  :where(:root[data-aw-fluent]) .aw-file-upload:focus-visible {
+    outline: 2px solid var(--aw-focus);
+    outline-offset: 2px;
+  }
+
+  :where(:root[data-aw-fluent]) :is(.aw-file-upload, .aw-drop-zone)[data-drag-over="true"] {
+    color: var(--aw-accent);
+    border: 1px solid var(--aw-accent);
+    background-color: var(--aw-control-pressed);
+  }
+
+  :where(:root[data-aw-fluent]) :is(.aw-file-upload, .aw-drop-zone)[aria-disabled="true"] {
+    cursor: default;
+    color: var(--aw-disabled-text);
+    border-color: var(--aw-disabled-border);
+    background-color: var(--aw-disabled-surface);
+  }
+
+  :where(:root[data-aw-fluent]) .aw-file-upload-files {
+    color: var(--aw-text);
+    font-weight: 400;
+    max-width: 100%;
+  }
+
+  :where(:root[data-aw-fluent]) .aw-file-upload-file {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
   /* The shell owns the border and focus treatment; the inner input owns text editing. */
   :where(:root[data-aw-fluent]) .aw-textbox {
     display: flex;

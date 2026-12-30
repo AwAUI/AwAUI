@@ -89,7 +89,7 @@ internal static class RuntimeElements
         ["dir"] = new("dir", RuntimeAttrKind.PassThrough),
         // 有行为但运行时尚未实现
         ["hidden"] = new("hidden", RuntimeAttrKind.PassThrough, unsupported: true),
-        ["draggable"] = new("draggable", RuntimeAttrKind.PassThrough, unsupported: true),
+        ["draggable"] = new("draggable", RuntimeAttrKind.PassThrough),
     };
 
     static readonly Dictionary<string, Dictionary<string, RuntimeAttr>> PerElement = new(StringComparer.Ordinal)
@@ -147,6 +147,8 @@ internal static class RuntimeElements
         ["pointerenter"] = new("OnPointerEnter", "PointerEvent"),
         ["pointerleave"] = new("OnPointerLeave", "PointerEvent"),
         ["pointercancel"] = new("OnPointerCancel", "PointerEvent"),
+        ["dragstart"] = new("OnDragStart", "DragEvent"),
+        ["dragend"] = new("OnDragEnd", "DragEvent"),
         ["dragenter"] = new("OnDragEnter", "DragEvent"),
         ["dragover"] = new("OnDragOver", "DragEvent"),
         ["dragleave"] = new("OnDragLeave", "DragEvent"),

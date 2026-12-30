@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using AwAUI.Platform;
 using AwAUI.Win32.Interop;
@@ -42,7 +43,7 @@ internal static unsafe class Win32DataObjectReader
     }
 
     /// <summary>读取所有受支持的格式；<paramref name="dataObject"/> 为 0 时返回空数据。</summary>
-    public static DataTransfer Read(IntPtr dataObject)
+    public static DataTransfer Read(IntPtr dataObject, bool dropping = false)
     {
         var data = new DataTransfer();
         if (dataObject == IntPtr.Zero) return data;
@@ -64,9 +65,28 @@ internal static unsafe class Win32DataObjectReader
                 var paths = Win32DragDropLogic.ParseHDrop(drop);
                 if (paths.Count > 0)
                 {
-                    var files = new List<StorageFile>(paths.Count);
-                    foreach (string path in paths) files.Add(new Win32StorageFile(path));
+                    StorageTransferPaths.ClassifyLocalPaths(
+                        paths,
+                        static p => new Win32StorageFile(p),
+                        static p => new Win32StorageFolder(p),
+                        out var files,
+                        out var folders);
                     data.Files = files;
+                    data.Folders = folders;
+                }
+            }
+
+            if (data.Files.Count == 0 && data.Folders.Count == 0 &&
+                ReadRaw(dataObject, ClipboardFormat("FileGroupDescriptorW")) is { Length: >= 4 } descriptors)
+            {
+                // Never fetch file contents on hover. Copy during Drop on the OLE apartment,
+                // before the source can revoke the IDataObject or its temporary streams.
+                if (!dropping) data.Custom["Files"] = Array.Empty<byte>();
+                else
+                {
+                    uint contents = ClipboardFormat("FileContents");
+                    data.Files = Win32VirtualFiles.Read(descriptors, (index, size, limit) =>
+                        ReadRaw(dataObject, contents, index, size, limit));
                 }
             }
 
@@ -87,8 +107,9 @@ internal static unsafe class Win32DataObjectReader
         return data;
     }
 
-    /// <summary>调用 GetData 并在 TYMED_HGLOBAL 时复制一块内存；失败返回 null。</summary>
-    static byte[]? ReadRaw(IntPtr dataObject, uint format)
+    const uint TymedStream = 4;
+
+    static byte[]? ReadRaw(IntPtr dataObject, uint format, int index = -1, long expected = -1, int limit = Clipboard.MaxTextLength)
     {
         if (format == 0 || format > ushort.MaxValue) return null;
         try
@@ -107,25 +128,31 @@ internal static unsafe class Win32DataObjectReader
                 cfFormat = (ushort)format,
                 ptd = IntPtr.Zero,
                 dwAspect = Win32OleConstants.DVASPECT_CONTENT,
-                lindex = -1,
-                tymed = Win32OleConstants.TYMED_HGLOBAL,
+                lindex = index,
+                tymed = index < 0 ? Win32OleConstants.TYMED_HGLOBAL : TymedStream,
             };
             var medium = default(Win32StgMedium);
             int hr = getData(dataObject, &fetc, &medium);
-            if (hr < 0 || medium.tymed != Win32OleConstants.TYMED_HGLOBAL || medium.data == IntPtr.Zero)
+            if (hr < 0 && index >= 0)
             {
-                if (hr >= 0) Ole32.ReleaseStgMedium(&medium);
-                return null;
+                medium = default;
+                fetc.tymed = Win32OleConstants.TYMED_HGLOBAL;
+                hr = getData(dataObject, &fetc, &medium);
             }
+            if (hr < 0) return null;
             try
             {
+                if (medium.data == IntPtr.Zero) return null;
+                if (index >= 0 && medium.tymed == TymedStream) return ReadStream(medium.data, expected, limit);
+                if (medium.tymed != Win32OleConstants.TYMED_HGLOBAL) return null;
                 var p = Kernel32.GlobalLock(medium.data);
                 if (p is null) return null;
                 try
                 {
                     long size = (long)(ulong)Kernel32.GlobalSize(medium.data);
                     if (size <= 0) return null;
-                    int length = (int)Math.Min(size, Clipboard.MaxTextLength);
+                    if (index >= 0 && (size < expected || (expected < 0 && size > limit))) return null;
+                    int length = expected >= 0 ? (int)expected : (int)Math.Min(size, limit);
                     var bytes = new byte[length];
                     Marshal.Copy((IntPtr)p, bytes, 0, length);
                     return bytes;
@@ -144,5 +171,33 @@ internal static unsafe class Win32DataObjectReader
         {
             return null;
         }
+    }
+
+    static byte[]? ReadStream(IntPtr stream, long expected, int limit)
+    {
+        var methods = *(IntPtr**)stream;
+        if (methods == null) return null;
+        var read = (delegate* unmanaged[Stdcall]<IntPtr, byte*, uint, uint*, int>)methods[3];
+        if (read == null) return null;
+        // Some providers hand over the stream at the end of their last write.
+        // A sequential stream can reject Seek and still support Read.
+        var seek = (delegate* unmanaged[Stdcall]<IntPtr, long, uint, ulong*, int>)methods[5];
+        if (seek != null) _ = seek(stream, 0, 0, null);
+        using var output = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        fixed (byte* p = buffer)
+        {
+            while (expected < 0 || output.Length < expected)
+            {
+                uint request = (uint)Math.Min(buffer.Length, (expected < 0 ? limit + 1L : expected) - output.Length);
+                uint actual = 0;
+                int hr = read(stream, p, request, &actual);
+                if (hr < 0 || actual > request || output.Length + actual > limit) return null;
+                if (actual == 0) break;
+                output.Write(buffer, 0, (int)actual);
+                if (hr == 1) break; // S_FALSE at end of stream
+            }
+        }
+        return output.ToArray();
     }
 }

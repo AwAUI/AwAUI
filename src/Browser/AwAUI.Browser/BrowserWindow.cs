@@ -461,16 +461,7 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
         var data = kind == BrowserDragCodec.DropKind
             ? BrowserDragCodec.DecodeDrop(formats, text, html, uriList, custom)
             : BrowserDragCodec.DecodeFormatOnly(formats);
-        if (kind == BrowserDragCodec.DropKind && !string.IsNullOrEmpty(files))
-        {
-            var entries = BrowserStorageCodec.Parse(files);
-            if (entries.Count > 0)
-            {
-                var list = new List<StorageFile>(entries.Count);
-                foreach (var entry in entries) list.Add(new BrowserStorageFile(entry));
-                data.Files = list;
-            }
-        }
+        if (kind == BrowserDragCodec.DropKind) BrowserStorageProvider.ReadDrop(data, files);
 
         var allowed = BrowserDragCodec.FromEffectAllowed(effectAllowed);
         var e = new RawDragEvent(data, new Point((float)offsetX, (float)offsetY), allowed, BrowserDragCodec.ToModifiers(modifiers));
@@ -669,10 +660,11 @@ public sealed class BrowserWindow : WindowImpl, ITextInputSink, IWebCanvasSurfac
         }
     }
 
-    internal void HandlePaste(string text)
+    internal void HandlePaste(string text, string? files)
     {
         if (_closed) return;
         var s = TextInputFilter.SanitizeCommit(text);
+        if (Events is IWindowClipboardEvents target && target.OnPaste(s, BrowserStorageProvider.Parse(files))) return;
         if (s.Length == 0) return;
         if (_platform.Clipboard.RaisePasted(this, s)) return;
         if (Client is { } client) client.ReplaceRange(client.Selection, s);

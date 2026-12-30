@@ -29,6 +29,14 @@ public sealed partial class DataTable<T> : Component
     static readonly DataTableColumn<T>[] NoColumns = Array.Empty<DataTableColumn<T>>();
 
     readonly string _id = TabsParts.NextId("data-table");
+    ReorderBehavior<string>? _rowDrag;
+    ReorderBehavior<string>? _columnDrag;
+
+    /// <summary>Request a row move using stable row keys, including when the visible page is filtered.</summary>
+    public Action<ReorderRequest<string>>? OnRowReorder { get; set; }
+
+    /// <summary>Request a column move using column keys. The application owns the column order.</summary>
+    public Action<ReorderRequest<string>>? OnColumnReorder { get; set; }
     DataTableModel<T>? _internalModel;
     DataTableModel<T>? _activeModel;
     int _appliedPageSize;
@@ -386,6 +394,9 @@ public sealed partial class DataTable<T> : Component
         bool sorted = direction != DataTableSortDirection.None;
 
         var rest = new AttributeDictionary { ["data-column-key"] = column.Key };
+        if (OnColumnReorder is { } move)
+            foreach (var pair in (_columnDrag ??= new()).Handlers(column.Key, move, horizontal: true, allowFromButton: true))
+                rest[pair.Key] = pair.Value;
         if (column.EnableSorting)
             rest["aria-sort"] = sorted
                 ? direction == DataTableSortDirection.Ascending ? "ascending" : "descending"
@@ -550,6 +561,9 @@ public sealed partial class DataTable<T> : Component
         for (int i = 0; i < columns.Count; i++) cells.Add(BuildCell(item, columns[i]));
 
         var rowRest = new AttributeDictionary { ["data-row-key"] = key };
+        if (OnRowReorder is { } move)
+            foreach (var pair in (_rowDrag ??= new()).Handlers(key, move))
+                rowRest[pair.Key] = pair.Value;
         if (selected) rowRest["data-state"] = "selected";
         bool clickable = OnRowClick is not null || OnRowDoubleClick is not null;
         if (clickable)

@@ -16,7 +16,7 @@ public static partial class CssPropertyRegistry
     static readonly string[] s_pseudoClasses =
     {
         // 交互与状态
-        ":hover", ":active", ":focus", ":focus-visible", ":focus-within", ":disabled", ":enabled", ":checked",
+        ":hover", ":drag-over", ":active", ":focus", ":focus-visible", ":focus-within", ":disabled", ":enabled", ":checked",
         ":placeholder-shown", ":required", ":optional", ":valid", ":invalid", ":user-valid", ":user-invalid",
         ":read-only", ":read-write", ":indeterminate", ":default", ":in-range", ":out-of-range", ":autofill",
         ":open", ":closed", ":popover-open", ":modal", ":fullscreen", ":playing", ":paused",

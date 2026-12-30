@@ -256,6 +256,7 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
         _platform.ReducedMotion.PrefersReducedMotionChanged -= OnPrefersReducedMotionChanged;
         _frameClock.Stop();
         _nativeViewHost.DisposeAll();
+        _view.DisposeDropResources();
         if (_backdropView is not null)
         {
             _backdropView.RemoveFromSuperview();
@@ -583,6 +584,8 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
 
         _keyCommands = CreateStandardKeyCommands();
     }
+
+    internal void DisposeDropResources() => _dropDelegate.Dispose();
 
     public override bool CanBecomeFirstResponder => true;
 

@@ -393,19 +393,19 @@ internal sealed class MacStorageFolder : StorageFolder
     public override string Name { get; }
     public override string Path { get; }
 
-    public override Task<IReadOnlyList<StorageFile>> GetFilesAsync()
+    public override Task<IReadOnlyList<StorageFile>> GetFilesAsync() => Task.Run<IReadOnlyList<StorageFile>>(() =>
     {
         var files = new List<StorageFile>();
         foreach (var path in MacStoragePaths.Contents(Path, directories: false)) files.Add(new MacStorageFile(path));
-        return Task.FromResult<IReadOnlyList<StorageFile>>(files);
-    }
+        return files;
+    });
 
-    public override Task<IReadOnlyList<StorageFolder>> GetFoldersAsync()
+    public override Task<IReadOnlyList<StorageFolder>> GetFoldersAsync() => Task.Run<IReadOnlyList<StorageFolder>>(() =>
     {
         var folders = new List<StorageFolder>();
         foreach (var path in MacStoragePaths.Contents(Path, directories: true)) folders.Add(new MacStorageFolder(path));
-        return Task.FromResult<IReadOnlyList<StorageFolder>>(folders);
-    }
+        return folders;
+    });
 }
 
 /// <summary>StorageProvider 的路径校验、存在性与目录枚举（经 NSFileManager）。</summary>

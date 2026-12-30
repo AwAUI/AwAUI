@@ -135,6 +135,7 @@ internal static unsafe partial class GtkNative
                 Version = GtkApiVersion.None;
                 return false;
             }
+            BindDragDropSymbols();
             return true;
         }
     }

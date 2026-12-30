@@ -229,6 +229,7 @@ internal sealed class ElementInspectableTree : InspectableTree
         (PseudoStates.Hover, "hover"), (PseudoStates.Active, "active"), (PseudoStates.Focus, "focus"),
         (PseudoStates.FocusVisible, "focus-visible"), (PseudoStates.FocusWithin, "focus-within"), (PseudoStates.Disabled, "disabled"),
         (PseudoStates.Checked, "checked"), (PseudoStates.PlaceholderShown, "placeholder-shown"),
+        (PseudoStates.DragOver, "drag-over"),
     };
 
     internal static IReadOnlyList<string> StateNames(PseudoStates states)

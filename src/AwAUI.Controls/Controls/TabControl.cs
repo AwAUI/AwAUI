@@ -16,6 +16,13 @@ public sealed partial class TabControl : Control
 {
     readonly string _id = PrimitiveIds.Next("tab-control");
     readonly ControllableState<int> _selection = new();
+    ReorderBehavior<int>? _reorder;
+
+    /// <summary>Requests a move using original tab indices. The application owns the item order.</summary>
+    public Action<ReorderRequest<int>>? OnReorder { get; set; }
+
+    /// <summary>Released outside the tab strip in the current window. The host can open a window for this tab.</summary>
+    public Action<int, Point>? OnTabDetachRequested { get; set; }
 
     public IReadOnlyList<TabItem>? Items { get; set; }
     public int? SelectedIndex { get; set; }
@@ -32,6 +39,14 @@ public sealed partial class TabControl : Control
             i => items[i].IsEnabled,
             i => new(items[i].Header, items[i].Key, PartId("tab", i), PartId("panel", i)),
             _selection.Set, out selection);
+        if (OnReorder is not null || OnTabDetachRequested is not null)
+        {
+            for (int i = 0; i < items.Count; i++)
+                if (items[i].IsEnabled && headers.Children[i] is UIButton tab)
+                    tab.MergeAttributes((_reorder ??= new()).Handlers(i, request => OnReorder?.Invoke(request),
+                        horizontal: Orientation == Orientation.Horizontal, canDrop: (_, _) => OnReorder is not null,
+                        onOutside: OnTabDetachRequested));
+        }
         var root = new Div { Children = [headers] };
         root.Attributes["data-orientation"] = TabHeaderList.Axis(Orientation);
         for (int i = 0; i < items.Count; i++)

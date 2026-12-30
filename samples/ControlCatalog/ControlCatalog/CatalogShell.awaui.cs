@@ -12,7 +12,7 @@ public static class CatalogPages
     public static readonly IReadOnlyList<CatalogPageInfo> All =
     [
         new("buttons", "Buttons & Toggles", "Button, Accent, ToggleButton, RepeatButton, HyperlinkButton, CheckBox, ToggleSwitch, RadioButton"),
-        new("inputs", "Inputs & Progress", "TextBox, Password, Multiline, NumericUpDown, AutoCompleteBox, Slider, ProgressBar, ProgressRing"),
+        new("inputs", "Inputs & Progress", "FileUpload, DropZone, TextBox, NumericUpDown, AutoCompleteBox, Slider, ProgressBar, ProgressRing"),
         new("selection", "Lists, Tree & Virtualization", "ComboBox, 10,000-row virtualized ListBox, lazy-loading TreeView, 4-column ItemsRepeater grid"),
         new("layout", "Panels, Split & Tabs", "StackPanel, WrapPanel, Grid, DockPanel, GridSplitter, SplitView, Expander, TabControl"),
         new("overlays", "Overlays & Feedback", "Flyout, MenuFlyout, DialogHost, Popup, ToolTip, InfoBar"),

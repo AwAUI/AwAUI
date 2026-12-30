@@ -440,6 +440,7 @@ public static class SelectorParser
         static PseudoClass? KeywordPseudoClass(string lower) => lower switch
         {
             "hover" => PseudoClass.Hover,
+            "drag-over" => PseudoClass.DragOver,
             "active" => PseudoClass.Active,
             "focus" => PseudoClass.Focus,
             "focus-visible" => PseudoClass.FocusVisible,

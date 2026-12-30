@@ -61,6 +61,9 @@ public abstract class StorageFile
     /// <summary>完整路径或平台可识别的定位字符串；Web 上可能为空。</summary>
     public abstract string Path { get; }
 
+    /// <summary>平台报告的 MIME 类型，未知时为空。只用于筛选或展示，不保证与文件内容一致。</summary>
+    public virtual string? ContentType => null;
+
     /// <summary>打开只读流；调用方负责释放。</summary>
     public abstract Task<Stream> OpenReadAsync();
 

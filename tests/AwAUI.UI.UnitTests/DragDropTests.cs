@@ -75,6 +75,107 @@ public class DragDropTests
     }
 
     [Fact]
+    public void Drag_over_styles_follow_the_hit_path_and_clear_on_drop_or_leave()
+    {
+        using var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Id = "panel", Children = [new Div { Id = "a" }, new Div { Id = "b" }],
+        }, Css + "#panel { color: red } #panel:drag-over { color: blue } #panel > div:drag-over { color: green }");
+        var drag = (IWindowDragDropEvents)host;
+        var panel = host.Root.RootElement.ById("panel");
+        var a = panel.ById("a");
+        var b = panel.ById("b");
+        var original = panel.ComputedStyle!.Color;
+        var left = DragAt(new Point(50, 50));
+        var right = DragAt(new Point(200, 50));
+        drag.OnDragEnter(left);
+        host.Root.RunFrame();
+        var over = panel.ComputedStyle!.Color;
+        var hit = a.ComputedStyle!.Color;
+        Assert.NotEqual(original, over);
+        Assert.NotEqual(hit, over);
+        Assert.Equal(over, b.ComputedStyle!.Color);
+        drag.OnDragOver(right);
+        host.Root.RunFrame();
+        Assert.Equal(over, a.ComputedStyle!.Color);
+        Assert.Equal(hit, b.ComputedStyle!.Color);
+        drag.OnDrop(right);
+        host.Root.RunFrame();
+        Assert.Equal(original, b.ComputedStyle!.Color);
+        drag.OnDragEnter(left);
+        drag.OnDragLeave();
+        host.Root.RunFrame();
+        Assert.Equal(original, a.ComputedStyle!.Color);
+    }
+
+    [Fact]
+    public void Edge_scrolling_requires_an_accepted_drag_and_stops_on_leave()
+    {
+        var effect = DragDropEffects.None;
+        bool autoScroll = true;
+        using var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Id = "panel",
+            OnDragOver = e => { e.Effect = effect; e.AutoScroll = autoScroll; },
+            Children = [new Div { Id = "tall" }],
+        }, Css + "#panel { overflow-y: auto; } #tall { height: 900px; width: 250px; }");
+        var clock = new ManualUIClock();
+        host.Root.Clock = clock;
+        var drag = (IWindowDragDropEvents)host;
+        var scroller = host.Root.RootElement.ById("panel").ScrollController;
+        var edge = DragAt(new Point(50, 117));
+        drag.OnDragEnter(edge);
+        drag.OnDragOver(edge);
+        Assert.Equal(0, scroller.OffsetY);
+        effect = DragDropEffects.Copy;
+        autoScroll = false;
+        drag.OnDragOver(edge);
+        Assert.Equal(0, scroller.OffsetY);
+        autoScroll = true;
+        drag.OnDragOver(edge);
+        Assert.True(scroller.OffsetY > 0);
+        drag.OnDragLeave();
+        double after = scroller.OffsetY;
+        clock.Advance(TimeSpan.FromMilliseconds(32));
+        Assert.Equal(after, scroller.OffsetY);
+    }
+
+    [Fact]
+    public async Task Virtual_file_drags_keep_streams_readable_after_a_local_drop()
+    {
+        var platform = new PlatformIntegrationSupport.FakeDragSource();
+        int reads = 0;
+        var file = new VirtualStorageFile("clip.png", () =>
+        {
+            reads++;
+            return Task.FromResult<System.IO.Stream>(new System.IO.MemoryStream([1, 2]));
+        }, 2, "image/png");
+        StorageFile? received = null;
+        Task<DragDropEffects>? task = null;
+        using var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Children =
+            [
+                new Div { Id = "a", OnPointerDown = e => task = e.CurrentTarget!.StartDragAsync(
+                    new DataTransfer { Files = [file] }, DragDropEffects.Copy) },
+                new Div { Id = "b", OnDrop = e => { received = e.Data.Files[0]; e.Effect = DragDropEffects.Copy; } },
+            ],
+        }, Css, dragSource: platform);
+        var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+        window.SendPointer(Down(new Point(50, 50), TimeSpan.FromMilliseconds(100)));
+        window.SendPointer(Move(new Point(200, 50)));
+        window.SendPointer(Up(new Point(200, 50)));
+        Assert.Equal(0, platform.Starts);
+        Assert.Equal(DragDropEffects.Copy, await task!);
+        Assert.Equal(0, reads);
+        Assert.Same(file, received);
+        using var first = await received!.OpenReadAsync();
+        using var second = await received.OpenReadAsync();
+        Assert.Equal(1, first.ReadByte());
+        Assert.Equal(1, second.ReadByte());
+    }
+
+    [Fact]
     public void Platform_drag_leave_ends_the_operation_and_fires_dragleave()
     {
         var (host, log) = CreateDragHost();
@@ -466,6 +567,338 @@ public class DragDropTests
             window.SendKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Escape, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(200)));
             Assert.Equal(DragDropEffects.None, await task!);
             Assert.Null(FindDragVisualElement(host.Root.RootElement));
+        }
+    }
+
+    // ------------------------------------------------------------ 声明式拖动源（draggable / dragstart / dragend）
+
+    [Fact]
+    public void Draggable_element_starts_drag_after_threshold_and_reports_final_effect_on_dragend()
+    {
+        var log = new List<string>();
+        int clicks = 0;
+        DragDropEffects endEffect = (DragDropEffects)(-1);
+        string? endData = null;
+        var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Id = "panel",
+            Children =
+            [
+                new Div
+                {
+                    Id = "a",
+                    Draggable = true,
+                    OnClick = _ => clicks++,
+                    OnDragStart = e =>
+                    {
+                        log.Add("start:" + e.Target!.Id);
+                        e.Data.Text = "from-dragstart";
+                        e.AllowedEffects = DragDropEffects.Copy | DragDropEffects.Move;
+                    },
+                    OnDragEnd = e =>
+                    {
+                        log.Add("end:" + e.Target!.Id + ":" + e.Effect);
+                        endEffect = e.Effect;
+                        endData = e.Data.Text;
+                    },
+                },
+                new Div
+                {
+                    Id = "b",
+                    OnDragOver = e => { log.Add("over:b"); e.Effect = DragDropEffects.Move; },
+                    OnDrop = e => { log.Add("drop:b:" + e.Data.Text); e.Effect = DragDropEffects.Move; },
+                },
+            ],
+        }, Css);
+        using (host)
+        {
+            var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+            window.SendPointer(Down(new Point(50, 50), TimeSpan.FromMilliseconds(100)));
+            // 未超过阈值不触发 dragstart
+            window.SendPointer(Move(new Point(53, 50)));
+            Assert.Empty(log);
+
+            // 超过阈值后触发 dragstart 并复用 StartDragAsync
+            window.SendPointer(Move(new Point(60, 50)));
+            Assert.Equal(new[] { "start:a" }, log.ToArray());
+
+            window.SendPointer(Move(new Point(200, 50)));
+            window.SendPointer(Up(new Point(200, 50)));
+
+            Assert.Equal(new[] { "start:a", "over:b", "drop:b:from-dragstart", "end:a:Move" }, log.ToArray());
+            Assert.Equal(DragDropEffects.Move, endEffect);
+            Assert.Equal("from-dragstart", endData);
+            Assert.Equal(0, clicks);
+        }
+    }
+
+    [Fact]
+    public void Draggable_click_within_threshold_triggers_click_without_drag()
+    {
+        int clicks = 0, starts = 0, ends = 0;
+        var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Id = "a",
+            Draggable = true,
+            OnClick = _ => clicks++,
+            OnDragStart = _ => starts++,
+            OnDragEnd = _ => ends++,
+        }, Css);
+        using (host)
+        {
+            var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+            window.SendPointer(Down(new Point(50, 50), TimeSpan.FromMilliseconds(100)));
+            window.SendPointer(Move(new Point(52, 51)));
+            window.SendPointer(Up(new Point(52, 51)));
+
+            Assert.Equal(1, clicks);
+            Assert.Equal(0, starts);
+            Assert.Equal(0, ends);
+        }
+    }
+
+    [Fact]
+    public void Dragstart_prevent_default_cancels_drag_and_does_not_fire_dragend()
+    {
+        int starts = 0, ends = 0, enters = 0;
+        var source = new PlatformIntegrationSupport.FakeDragSource { Result = DragDropEffects.Copy };
+        var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Children =
+            [
+                new Div
+                {
+                    Id = "a",
+                    Draggable = true,
+                    OnDragStart = e => { starts++; e.PreventDefault(); },
+                    OnDragEnd = _ => ends++,
+                },
+                new Div { Id = "b", OnDragEnter = _ => enters++ },
+            ],
+        }, Css, dragSource: source);
+        using (host)
+        {
+            var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+            window.SendPointer(Down(new Point(50, 50), TimeSpan.FromMilliseconds(100)));
+            window.SendPointer(Move(new Point(60, 50)));
+            window.SendPointer(Move(new Point(200, 50)));
+            window.SendPointer(Up(new Point(200, 50)));
+
+            Assert.Equal(1, starts);
+            Assert.Equal(0, ends);
+            Assert.Equal(0, enters);
+            Assert.Equal(0, source.Starts);
+        }
+    }
+
+    [Fact]
+    public void Cancelling_declarative_drag_with_escape_fires_dragend_with_none()
+    {
+        var log = new List<string>();
+        var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Children =
+            [
+                new Div
+                {
+                    Id = "a",
+                    Draggable = true,
+                    OnDragStart = e => { log.Add("start"); e.Data.Text = "item"; },
+                    OnDragEnd = e => log.Add("end:" + e.Effect),
+                },
+                new Div
+                {
+                    Id = "b",
+                    OnDragEnter = _ => log.Add("enter:b"),
+                    OnDragLeave = _ => log.Add("leave:b"),
+                    OnDrop = _ => log.Add("drop:b"),
+                },
+            ],
+        }, Css);
+        using (host)
+        {
+            var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+            window.SendPointer(Down(new Point(50, 50), TimeSpan.FromMilliseconds(100)));
+            window.SendPointer(Move(new Point(200, 50)));
+            window.SendKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Escape, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(200)));
+            window.SendPointer(Up(new Point(200, 50)));
+
+            Assert.Equal(new[] { "start", "enter:b", "leave:b", "end:None" }, log.ToArray());
+        }
+    }
+
+    [Fact]
+    public void Draggable_is_off_by_default_and_false_blocks_ancestor_draggable()
+    {
+        int starts = 0, childClicks = 0;
+        var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Id = "panel",
+            Children =
+            [
+                new Div
+                {
+                    Id = "a",
+                    OnDragStart = _ => starts++,
+                },
+                new Div
+                {
+                    Id = "b",
+                    Draggable = true,
+                    OnDragStart = _ => starts++,
+                    Children =
+                    [
+                        new Div
+                        {
+                            Id = "no-drag",
+                            Draggable = false,
+                            Style = "position: absolute; left: 0; top: 0; width: 100px; height: 100px;",
+                            OnClick = _ => childClicks++,
+                        },
+                    ],
+                },
+            ],
+        }, Css);
+        using (host)
+        {
+            var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+            var a = host.Root.RootElement.FindAll(e => e.Id == "a").Single();
+            var b = host.Root.RootElement.FindAll(e => e.Id == "b").Single();
+            var noDrag = host.Root.RootElement.FindAll(e => e.Id == "no-drag").Single();
+            Assert.False(a.Draggable);
+            Assert.True(b.Draggable);
+            Assert.False(noDrag.Draggable);
+
+            // 默认关闭：拖动 #a 不触发 dragstart
+            window.SendPointer(Down(new Point(50, 50), TimeSpan.FromMilliseconds(100)));
+            window.SendPointer(Move(new Point(80, 50)));
+            window.SendPointer(Up(new Point(80, 50)));
+            Assert.Equal(0, starts);
+
+            // draggable="false" 阻断祖先的 draggable="true"，且不影响点击
+            window.SendPointer(Down(new Point(180, 50), TimeSpan.FromMilliseconds(200)));
+            window.SendPointer(Move(new Point(220, 50)));
+            window.SendPointer(Up(new Point(220, 50)));
+            Assert.Equal(0, starts);
+            Assert.Equal(1, childClicks);
+        }
+    }
+
+    [Fact]
+    public void Declarative_drag_reuses_platform_drag_source_and_fires_dragend_when_async_completes()
+    {
+        var tcs = new TaskCompletionSource<DragDropEffects>();
+        var source = new AsyncDragSource(tcs);
+        var visual = new DragVisual { Image = new Bitmap(new PixelSize(16, 16)), Anchor = new Point(4, 4) };
+        DragDropEffects? endEffect = null;
+        var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Id = "a",
+            Draggable = true,
+            OnDragStart = e =>
+            {
+                e.Data.Text = "cross-app";
+                e.AllowedEffects = DragDropEffects.Copy;
+                e.Visual = visual;
+            },
+            OnDragEnd = e => endEffect = e.Effect,
+        }, Css, dragSource: source);
+        using (host)
+        {
+            var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+            window.SendPointer(Down(new Point(50, 50), TimeSpan.FromMilliseconds(100)));
+            window.SendPointer(Move(new Point(70, 50)));
+
+            Assert.Equal(1, source.Starts);
+            Assert.Equal("cross-app", source.Data!.Text);
+            Assert.Equal(DragDropEffects.Copy, source.Allowed);
+            Assert.Same(visual, source.Visual);
+            Assert.Null(endEffect);
+
+            tcs.SetResult(DragDropEffects.Copy);
+            Assert.Equal(DragDropEffects.Copy, endEffect);
+        }
+    }
+
+    [Fact]
+    public void Dragging_inside_input_within_draggable_ancestor_keeps_text_selection_and_does_not_drag()
+    {
+        int starts = 0;
+        var host = PlatformIntegrationSupport.CreateHost(new Div
+        {
+            Id = "a",
+            Draggable = true,
+            OnDragStart = _ => starts++,
+            Children =
+            [
+                new Input
+                {
+                    Id = "field",
+                    Value = "hello world",
+                    Style = "position: absolute; left: 0; top: 0; width: 100px; height: 40px;",
+                },
+            ],
+        }, Css);
+        using (host)
+        {
+            var window = (PlatformIntegrationSupport.TestWindow)host.Window;
+            window.SendPointer(Down(new Point(10, 20), TimeSpan.FromMilliseconds(100)));
+            window.SendPointer(Move(new Point(80, 20)));
+            window.SendPointer(Up(new Point(80, 20)));
+
+            Assert.Equal(0, starts);
+            var input = Assert.IsType<InputElement>(host.Root.RootElement.FindAll(e => e.Id == "field").Single());
+            Assert.True(input.IsFocused);
+        }
+    }
+
+    [Fact]
+    public void ElementNode_draggable_property_and_merge_attributes_share_attribute_storage()
+    {
+        var node = new Div();
+        Assert.Null(node.Draggable);
+        node.Draggable = true;
+        Assert.True(node.Draggable);
+        Assert.Equal("true", node.Attributes["draggable"]);
+        node.Draggable = false;
+        Assert.False(node.Draggable);
+        Assert.Equal("false", node.Attributes["draggable"]);
+
+        int starts = 0, ends = 0;
+        var splatted = new Div();
+        splatted.MergeAttributes(new AttributeDictionary
+        {
+            ["draggable"] = true,
+            ["ondragstart"] = new Action(() => starts++),
+            ["ondragend"] = new Action(() => ends++),
+        });
+        Assert.True(splatted.Draggable);
+        Assert.NotNull(splatted.OnDragStart);
+        Assert.NotNull(splatted.OnDragEnd);
+
+        // 显式 draggable="false" 优先于展开值
+        var explicitFalse = new Div { Draggable = false };
+        explicitFalse.MergeAttributes(new AttributeDictionary { ["draggable"] = true });
+        Assert.False(explicitFalse.Draggable);
+    }
+
+    sealed class AsyncDragSource(TaskCompletionSource<DragDropEffects> completion) : DragSource
+    {
+        public int Starts { get; private set; }
+        public DataTransfer? Data { get; private set; }
+        public DragDropEffects Allowed { get; private set; }
+        public DragVisual? Visual { get; private set; }
+
+        public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects) =>
+            StartDragAsync(data, allowedEffects, null);
+
+        public override Task<DragDropEffects> StartDragAsync(DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
+        {
+            Starts++;
+            Data = data;
+            Allowed = allowedEffects;
+            Visual = visual;
+            return completion.Task;
         }
     }
 

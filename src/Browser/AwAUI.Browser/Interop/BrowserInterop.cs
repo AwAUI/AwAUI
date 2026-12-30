@@ -164,6 +164,9 @@ internal static partial class BrowserInterop
     [JSImport("storageFileSize", ModuleName)]
     public static partial Task<double> StorageFileSize(int handle);
 
+    [JSImport("storageFolderChildren", ModuleName)]
+    public static partial Task<string> StorageFolderChildren(int handle);
+
     /// <summary>把文件内容读入 WASM 堆中 <paramref name="address"/> 处的缓冲；文件更大或读取失败时返回 false。</summary>
     [JSImport("storageReadFileInto", ModuleName)]
     public static partial Task<bool> StorageReadFileInto(int handle, int address, int length);

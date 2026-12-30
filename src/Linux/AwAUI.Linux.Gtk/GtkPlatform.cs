@@ -318,6 +318,7 @@ public sealed unsafe partial class GtkWindow : WindowImpl
         s_byWidget[_drawingArea] = this;
         WireSignals();
         WireInput();
+        WireDragDrop();
         SetInputRegion(options.InputRegion);
     }
 
@@ -639,6 +640,7 @@ public sealed unsafe partial class GtkWindow : WindowImpl
         }
         s_byWidget.TryRemove(_gtkWindow, out _);
         s_byWidget.TryRemove(_drawingArea, out _);
+        ReleaseDragDrop(destroyNative);
         ReleaseInput();
         _storageProvider?.Dispose();
         _nativeViewHost.DisposeAll();

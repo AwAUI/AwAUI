@@ -330,14 +330,42 @@ public class CodeGenTests
     public void Drag_and_drop_target_events_map_to_runtime_handlers()
     {
         var c = MarkupCompiler.Compile("""
-            <div @ondragenter="OnEnter" @ondragover="e => OnOver(e)" @ondragleave="OnLeave" @ondrop="OnDrop">x</div>
+            <div draggable="true" @ondragstart="OnStart" @ondragend="e => OnEnd(e)"
+                 @ondragenter="OnEnter" @ondragover="e => OnOver(e)" @ondragleave="OnLeave" @ondrop="OnDrop">x</div>
             """, "D.awaui", new CSharpEmitOptions { EmitLineDirectives = false });
         Assert.False(c.HasErrors, string.Join("\n", c.Diagnostics));
         Assert.DoesNotContain(c.Diagnostics, d => d.Code == DiagnosticCodes.NotSupportedByRuntime);
+        Assert.Contains(".Attributes[\"draggable\"] = \"true\";", c.GeneratedCode);
+        Assert.Matches(TestUtil.CachedHandler(".OnDragStart = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DragEvent>(", "OnStart);"), c.GeneratedCode);
+        Assert.Matches(TestUtil.CachedHandler(".OnDragEnd = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DragEvent>(", "e => OnEnd(e));"), c.GeneratedCode);
         Assert.Matches(TestUtil.CachedHandler(".OnDragEnter = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DragEvent>(", "OnEnter);"), c.GeneratedCode);
         Assert.Matches(TestUtil.CachedHandler(".OnDragOver = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DragEvent>(", "e => OnOver(e));"), c.GeneratedCode);
         Assert.Matches(TestUtil.CachedHandler(".OnDragLeave = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DragEvent>(", "OnLeave);"), c.GeneratedCode);
         Assert.Matches(TestUtil.CachedHandler(".OnDrop = global::AwAUI.UI.EventHandlers.Wrap<global::AwAUI.UI.DragEvent>(", "OnDrop);"), c.GeneratedCode);
+    }
+
+    [Fact]
+    public void Drag_source_markup_compiles_against_runtime_without_warnings()
+    {
+        var r = new GeneratorHarness()
+            .Awaui("DragSource.awaui", """
+                <div draggable="true" @ondragstart="OnStart" @ondragend="OnEnd">
+                    <span draggable="false">static</span>
+                </div>
+                @code {
+                    string? lastEffect;
+                    void OnStart(AwAUI.UI.DragEvent e) => e.Data.Text = "card";
+                    void OnEnd(AwAUI.UI.DragEvent e) => lastEffect = e.Effect.ToString();
+                }
+                """)
+            .Run();
+        r.AssertNoErrors();
+        Assert.DoesNotContain(r.GeneratorDiagnostics, d => d.Id == DiagnosticCodes.NotSupportedByRuntime);
+        string generated = r.Generated("DragSource.");
+        Assert.Contains(".Attributes[\"draggable\"] = \"true\";", generated);
+        Assert.Contains(".Attributes[\"draggable\"] = \"false\";", generated);
+        Assert.Contains(".OnDragStart =", generated);
+        Assert.Contains(".OnDragEnd =", generated);
     }
 
     [Fact]

@@ -14,6 +14,8 @@
     <!-- GDK 在 X11 和 Wayland 上都使用 XKB 键码与 keysym。只共享纯映射，不依赖 Xlib。 -->
     <Compile Include="../AwAUI.X11/Input/X11KeyCodes.cs" Link="Input/X11KeyCodes.cs" />
     <Compile Include="../AwAUI.X11/Input/X11Keysyms.cs" Link="Input/X11Keysyms.cs" />
+    <Compile Include="../AwAUI.X11/Input/XdndData.cs" Link="Input/XdndData.cs" />
+    <Compile Include="../Shared/LinuxLaunchRules.cs" Link="Shared/LinuxLaunchRules.cs" />
     <Compile Include="../Shared/LinuxDBusCore.cs" Link="Shared/LinuxDBusCore.cs" />
     <Compile Include="../Shared/LinuxDiagnosticsLog.cs" Link="Shared/LinuxDiagnosticsLog.cs" />
     <Compile Include="../Shared/LinuxFileChooserPortal.cs" Link="Shared/LinuxFileChooserPortal.cs" />

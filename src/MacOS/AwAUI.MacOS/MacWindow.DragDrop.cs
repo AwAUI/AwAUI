@@ -100,18 +100,22 @@ internal static class MacDragData
     const string LegacyFilenamesType = "NSFilenamesPboardType";
 
     const int MaxTypeLength = 256;
+    const int MaxPaths = 4096;
     const long MaxCustomBytes = 16L * 1024 * 1024;
     const long MaxCustomTotal = 64L * 1024 * 1024;
 
-    public static DataTransfer Read(IntPtr pasteboard)
+    public static DataTransfer Read(IntPtr pasteboard) => Read(pasteboard, preview: true, out _);
+
+    public static DataTransfer Read(IntPtr pasteboard, bool preview, out MacFilePromiseBatch? promiseBatch)
     {
+        promiseBatch = null;
         var data = new DataTransfer();
         if (pasteboard == IntPtr.Zero) return data;
 
         data.Text = ReadString(pasteboard, TextType);
         data.Html = ReadString(pasteboard, HtmlType);
 
-        var files = new List<StorageFile>();
+        var rawPaths = new List<string>();
         var uris = new List<Uri>();
 
         // 现代格式：NSURL 对象（文件与普通 URL）
@@ -127,8 +131,9 @@ internal static class MacDragData
                 if (item == IntPtr.Zero || SendByte(item, Sel("isKindOfClass:"), Class("NSURL")) == 0) continue;
                 if (SendByte(item, Sel("isFileURL")) != 0)
                 {
+                    if (rawPaths.Count >= MaxPaths) continue;
                     var path = MacStoragePaths.Normalize(GetString(Send(item, Sel("path")), MacStoragePaths.MaxPathLength));
-                    if (path is not null) files.Add(new MacStorageFile(path));
+                    if (path is not null) rawPaths.Add(path);
                 }
                 else
                 {
@@ -138,18 +143,48 @@ internal static class MacDragData
         }
 
         // 旧格式：NSFilenamesPboardType（NSString 路径数组）
-        if (files.Count == 0) ReadLegacyFiles(pasteboard, files);
+        if (rawPaths.Count == 0) ReadLegacyFiles(pasteboard, rawPaths);
+
+        if (rawPaths.Count > 0)
+        {
+            StorageTransferPaths.ClassifyLocalPaths(
+                rawPaths,
+                static p => new MacStorageFile(p),
+                static p => new MacStorageFolder(p),
+                out var files,
+                out var folders);
+            data.Files = files;
+            data.Folders = folders;
+        }
+
+        // 外部虚拟文件承诺（NSFilePromiseReceiver）：预览仅构造不读内容的占位 VirtualStorageFile；
+        // 放下阶段构造可异步兑现的 VirtualStorageFile 并把批次交给 PerformDrag 在接受后后台兑现。
+        var promisedFiles = MacFilePromises.ReadFromPasteboard(pasteboard, rawPaths.Count, preview, out promiseBatch);
+        if (promisedFiles.Count > 0)
+        {
+            if (data.Files.Count == 0)
+            {
+                data.Files = promisedFiles;
+            }
+            else
+            {
+                var merged = new List<StorageFile>(data.Files.Count + promisedFiles.Count);
+                merged.AddRange(data.Files);
+                merged.AddRange(promisedFiles);
+                data.Files = merged;
+            }
+        }
 
         // 只有文本形式的 URL（某些应用不提供 NSURL 对象）
-        if (uris.Count == 0 && files.Count == 0) TryAddUri(uris, ReadString(pasteboard, UrlType));
+        if (uris.Count == 0 && data.Files.Count == 0 && data.Folders.Count == 0)
+            TryAddUri(uris, ReadString(pasteboard, UrlType));
 
-        data.Files = files;
         data.Uris = uris;
         ReadCustom(pasteboard, data);
         return data;
     }
 
-    static void ReadLegacyFiles(IntPtr pasteboard, List<StorageFile> files)
+    static void ReadLegacyFiles(IntPtr pasteboard, List<string> paths)
     {
         var type = NewString(LegacyFilenamesType);
         var plist = Send(pasteboard, Sel("propertyListForType:"), type);
@@ -157,10 +192,10 @@ internal static class MacDragData
         if (plist == IntPtr.Zero || SendByte(plist, Sel("isKindOfClass:"), Class("NSArray")) == 0) return;
 
         int count = Count(plist);
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < count && paths.Count < MaxPaths; i++)
         {
             var path = MacStoragePaths.Normalize(GetString(Send(plist, Sel("objectAtIndex:"), (long)i), MacStoragePaths.MaxPathLength));
-            if (path is not null) files.Add(new MacStorageFile(path));
+            if (path is not null) paths.Add(path);
         }
     }
 
@@ -226,22 +261,20 @@ internal static unsafe class MacDragItems
         bool any = false;
         DragVisual? pendingVisual = visual;
 
+        var seenPaths = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in data.Files)
         {
             var path = MacStoragePaths.Normalize(file?.Path);
-            if (path is null) continue;
-            var item = NewPasteboardItem();
-            var nsPath = NewString(path);
-            var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsPath);
-            Release(nsPath);
-            if (url != IntPtr.Zero)
-            {
-                var absolute = GetString(Send(url, Sel("absoluteString")), MacStoragePaths.MaxPathLength);
-                if (absolute is not null) SetString(item, absolute, FileUrlType);
-            }
-            AddDraggingItem(list, item, view, currentEvent, pendingVisual);
-            pendingVisual = null;
-            Release(item);
+            if (path is null || !seenPaths.Add(path)) continue;
+            AddFileUrlItem(list, path, view, currentEvent, ref pendingVisual);
+            any = true;
+        }
+
+        foreach (var folder in data.Folders)
+        {
+            var path = MacStoragePaths.Normalize(folder?.Path);
+            if (path is null || !seenPaths.Add(path)) continue;
+            AddFileUrlItem(list, path, view, currentEvent, ref pendingVisual);
             any = true;
         }
 
@@ -276,6 +309,22 @@ internal static unsafe class MacDragItems
             return IntPtr.Zero;
         }
         return list;
+    }
+
+    static void AddFileUrlItem(IntPtr list, string path, IntPtr view, IntPtr currentEvent, ref DragVisual? pendingVisual)
+    {
+        var item = NewPasteboardItem();
+        var nsPath = NewString(path);
+        var url = Send(Class("NSURL"), Sel("fileURLWithPath:"), nsPath);
+        Release(nsPath);
+        if (url != IntPtr.Zero)
+        {
+            var absolute = GetString(Send(url, Sel("absoluteString")), MacStoragePaths.MaxPathLength);
+            if (absolute is not null) SetString(item, absolute, FileUrlType);
+        }
+        AddDraggingItem(list, item, view, currentEvent, pendingVisual);
+        pendingVisual = null;
+        Release(item);
     }
 
     static int Count(IntPtr array) =>
@@ -356,12 +405,14 @@ public sealed partial class MacWindow
     /// 而一次会话的 pasteboard 内容不变，因此在 <c>draggingEntered:</c> 读一次后复用；退出 / 放下时清空。
     /// </summary>
     DataTransfer? _dragData;
+    bool _dragHasFilePromises;
 
-    /// <summary>动态注册的 pasteboard 类型：文本、HTML、文件 URL 与普通 URL。</summary>
+    /// <summary>动态注册的 pasteboard 类型：文本、HTML、文件 URL、普通 URL 与 NSFilePromiseReceiver 可读类型。</summary>
     internal void RegisterDragTypes()
     {
         var types = Send(Class("NSMutableArray"), Sel("array"));
-        foreach (var name in MacDragLogic.PasteboardTypes)
+        var allTypes = MacDragLogic.CombineDraggedTypes(MacFilePromises.GetReadableDraggedTypes());
+        foreach (var name in allTypes)
         {
             var value = NewString(name);
             Send(types, Sel("addObject:"), value);
@@ -417,6 +468,7 @@ public sealed partial class MacWindow
         if (Events is not IWindowDragDropEvents events)
         {
             _dragData = null;
+            _dragHasFilePromises = false;
             return MacDragLogic.OperationNone;
         }
 
@@ -424,14 +476,18 @@ public sealed partial class MacWindow
         RawDragEvent raw;
         try
         {
-            // 进入时读一次 pasteboard；后续 draggingUpdated: 复用同一个 DataTransfer（最多 64 MB 的自定义数据）。
+            // 进入时读一次 pasteboard（预览模式绝不兑现 file promise）；后续 draggingUpdated: 复用同一 DataTransfer。
             if (entered || _dragData is null)
-                _dragData = MacDragData.Read(Send(sender, Sel("draggingPasteboard")));
+            {
+                _dragData = MacDragData.Read(Send(sender, Sel("draggingPasteboard")), preview: true, out _);
+                _dragHasFilePromises = ContainsVirtualFiles(_dragData);
+            }
             raw = CreateDragEvent(sender, _dragData);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             _dragData = null;
+            _dragHasFilePromises = false;
             return MacDragLogic.OperationNone;
         }
 
@@ -443,6 +499,7 @@ public sealed partial class MacWindow
     internal void HandleDragLeave()
     {
         _dragData = null;
+        _dragHasFilePromises = false;
         (Events as IWindowDragDropEvents)?.OnDragLeave();
     }
 
@@ -452,30 +509,61 @@ public sealed partial class MacWindow
         if (Events is not IWindowDragDropEvents events)
         {
             _dragData = null;
+            _dragHasFilePromises = false;
             return false;
         }
 
         RawDragEvent raw;
+        MacFilePromiseBatch? promiseBatch = null;
+        bool batchHandled = false;
         try
         {
-            // 放下时若进入阶段已经读到内容就复用（同一次会话）；缓存为空（例如部分来源在放下时才兑现）才重新完整读取。
-            var data = _dragData is { IsEmpty: false }
+            // 含有 file promise 时必须重新以放下模式读取（构造可异步兑现的 VirtualStorageFile）；
+            // 否则若进入阶段已有非空缓存就直接复用。
+            var data = !_dragHasFilePromises && _dragData is { IsEmpty: false }
                 ? _dragData
-                : MacDragData.Read(Send(sender, Sel("draggingPasteboard")));
+                : MacDragData.Read(Send(sender, Sel("draggingPasteboard")), preview: false, out promiseBatch);
             raw = CreateDragEvent(sender, data);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
+            if (promiseBatch is not null) MacFilePromises.AbortDropBatch(promiseBatch);
             _dragData = null;
+            _dragHasFilePromises = false;
             return false;
         }
         finally
         {
             _dragData = null; // 会话结束（无论接受与否）
+            _dragHasFilePromises = false;
         }
 
-        var result = events.OnDrop(raw) & raw.AllowedEffects;
-        return result != DragDropEffects.None;
+        try
+        {
+            var result = events.OnDrop(raw) & raw.AllowedEffects;
+            bool accepted = result != DragDropEffects.None;
+            if (promiseBatch is not null)
+            {
+                if (accepted)
+                    MacFilePromises.StartDropBatch(promiseBatch);
+                else
+                    MacFilePromises.AbortDropBatch(promiseBatch);
+                batchHandled = true;
+            }
+            return accepted;
+        }
+        finally
+        {
+            if (promiseBatch is not null && !batchHandled)
+                MacFilePromises.AbortDropBatch(promiseBatch);
+        }
+    }
+
+    static bool ContainsVirtualFiles(DataTransfer data)
+    {
+        foreach (var file in data.Files)
+            if (file is VirtualStorageFile) return true;
+        return false;
     }
 
     RawDragEvent CreateDragEvent(IntPtr sender, DataTransfer data)

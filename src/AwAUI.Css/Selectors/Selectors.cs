@@ -542,6 +542,7 @@ public enum PseudoClass : byte
     Defined,
     Playing,
     Paused,
+    DragOver,
 }
 
 /// <summary>关键字伪类，如 <c>:hover</c>、<c>:first-child</c>。</summary>
@@ -559,11 +560,12 @@ public sealed class PseudoClassSelector : SimpleSelector
     public bool IsStatePseudoClass => PseudoClass <= PseudoClass.PlaceholderShown || PseudoClass >= PseudoClass.Required;
 
     /// <summary>是否由 <see cref="StyleElement.MatchesStatePseudoClass"/> 判定（表单与文档状态）。</summary>
-    public bool IsHookedState => PseudoClass >= PseudoClass.Required;
+    public bool IsHookedState => PseudoClass is >= PseudoClass.Required and <= PseudoClass.Paused;
 
     internal static string NameOf(PseudoClass pc) => pc switch
     {
         PseudoClass.Hover => "hover",
+        PseudoClass.DragOver => "drag-over",
         PseudoClass.Active => "active",
         PseudoClass.Focus => "focus",
         PseudoClass.FocusVisible => "focus-visible",
@@ -622,6 +624,7 @@ public sealed class PseudoClassSelector : SimpleSelector
         switch (PseudoClass)
         {
             case PseudoClass.Hover: return (e.States & PseudoStates.Hover) != 0;
+            case PseudoClass.DragOver: return (e.States & PseudoStates.DragOver) != 0;
             case PseudoClass.Active: return (e.States & PseudoStates.Active) != 0;
             case PseudoClass.Focus: return (e.States & PseudoStates.Focus) != 0;
             case PseudoClass.FocusVisible: return (e.States & PseudoStates.FocusVisible) != 0;

@@ -19,4 +19,60 @@ Standard controls and reusable behavior primitives for AwAUI. The app builders a
 - `Decorator` is a styled single-child box. `Viewbox` scales its child uniformly into an allocated viewport by default, or leaves the natural content size with `Stretch="None"`. Give the Viewbox both axes through its style or parent layout; it does not report a transformed desired size.
 - `StackPanel`, `WrapPanel`, `Grid`, `UniformGrid`, `DockPanel`, and `Canvas` place children using AwAUI's CSS layout. `Grid` takes CSS tracks such as `1fr 2fr`. `DockPanel` reads `data-dock` on each child and fills the remaining area with the last child by default. Size `Canvas` through CSS or its parent, and place its children using `data-canvas-left`, `data-canvas-top`, `data-canvas-right`, or `data-canvas-bottom`.
 
-See [ControlCatalog](../../samples/ControlCatalog) for interactive examples. These are the first standard controls; see [the component library design](../../design/23-component-library.md) for the rest of the planned controls.
+## Selecting and dropping files
+
+```html
+<FileUpload Multiple="true" Accept="image/*,.pdf" MaxFiles="3" MaxFileSize="5242880"
+            OnFilesChanged="ReceiveFiles" OnFilesRejected="ReportRejected" />
+
+<DropZone Multiple="true" AllowFolders="true" OnFilesDropped="ReceiveFiles">
+    <text>Drop files or folders here</text>
+</DropZone>
+```
+
+`FileUpload` opens the system picker on click, Enter or Space. It also accepts drops and
+Ctrl+V or Cmd+V while focused. Set `AllowDrop` or `AllowPaste` to false to switch off
+either input. Pasting a clipboard bitmap yields a readable PNG when the clipboard
+provider supports images. `DropZone` accepts drops over its child content.
+
+Both callbacks receive an `IReadOnlyList<AwAUI.Platform.StorageFile>`. Read each file with
+`await file.OpenReadAsync()` and dispose the returned stream. Browser files, pasted
+images and `VirtualStorageFile` instances can have an empty `Path`. The application decides
+how to store or upload the contents. The last accepted batch replaces the displayed
+selection. To control the display, pass `Files` and update it in `OnFilesChanged`.
+
+- Virtual attachments may have no size until opened. For Windows OLE attachments,
+  the backend reads up to 64 MiB per drop while the source is available. On macOS,
+  file promises are fulfilled asynchronously after acceptance. Providers that withhold
+  names until delivery get a generated name based on the declared file type.
+- Both controls accept one file by default. With `Multiple="true"`, `MaxFiles` limits the
+  number accepted per batch. `MaxFileSize` is a per-file byte limit. Zero means unlimited.
+- `Accept` matches comma-separated extensions, MIME types and categories such as `image/*`.
+  Picker hints and validation share `FileSelectionRules`. Validate content separately
+  before trusting it. Valid files are delivered in order, followed by `OnFilesRejected`
+  with each rejected file and its reason. `OnError` receives acquisition failures.
+- Folder drops require `AllowFolders="true"` and a backend that exposes folders.
+  Enumeration skips symbolic links by default and stops at 10,000 files, 4,096 folders
+  or 32 levels. Exceeding a traversal limit reports an error. For relative paths or
+  custom limits, handle `@ondrop` and use `await e.Data.EnumerateAllFilesAsync(options)`.
+
+Try dragging the built-in sample into either target on the
+[Inputs & Progress page](../../samples/ControlCatalog/ControlCatalog/Pages/InputsPage.awaui).
+
+## Dragging and reordering
+
+Use `draggable="true"` on an element, set `e.Data` and `e.AllowedEffects` in
+`@ondragstart`, and read `e.Effect` in `@ondragend`. A drop target chooses an allowed
+effect in both `@ondragover` and `@ondrop`. The CSS selector `:drag-over` matches the
+element under the pointer and its ancestors. Accepted drags scroll near container edges
+unless the handler sets `e.AutoScroll = false`. `Element.StartLocalDragAsync` keeps data
+inside the current window.
+
+Set `OnReorder` on a `ListBox` or `TabControl` for original indices, or on a `TreeView`
+for node keys. Shadcn `DataTable<T>` provides `OnRowReorder` and `OnColumnReorder`
+with string keys. Apply the returned `ReorderRequest<T>` to your data source using
+`Source`, `Target` and `Position` (before, after, or inside a tree node). The insertion
+marker exposes `data-drop-position` until release or cancellation. Set
+`OnTabDetachRequested` to handle a release outside the tab strip in the host application.
+
+See [ControlCatalog](../../samples/ControlCatalog) for interactive examples and [the component library design](../../design/23-component-library.md) for planned controls.

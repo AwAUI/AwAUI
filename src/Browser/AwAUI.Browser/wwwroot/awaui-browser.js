@@ -36,7 +36,7 @@ const canvasRegistry = globalThis.__awauiCanvases ?? (globalThis.__awauiCanvases
 let canvasCounter = 0;
 let screensWatching = false;
 let resolutionQuery = null, resolutionListener = null;
-const storageFiles = new Map(); // 存储句柄 → { kind:'r'|'rw'|'d', file?, handle?, name, size, type, writable }
+const storageFiles = new Map(); // 存储句柄 → { kind:'r'|'rw'|'d'|'directory', file?, handle?, name, size, type, writable }
 let storageCounter = 0;
 const stagedImages = new Map(); // 图片 id → { width, height, data: Uint8ClampedArray }
 let stagedImageCounter = 0;
@@ -644,21 +644,72 @@ function attachPointer(w, flags, signal) {
 // 已知格式：进入 / 悬停阶段只暴露格式，放下阶段 getData 才能读到内容（Web 的安全模型）。
 const DRAG_KNOWN_FORMATS = new Set(['text/plain', 'text/html', 'text/uri-list', 'Files']);
 
-// 放下时把 File 对象登记到与文件选择器相同的注册表，C# 侧据此构造 StorageFile（BrowserStorageCodec 编码）。
-function registerDroppedFiles(list) {
+// 在 drop 或 paste 回调期间保留 File 对象，异步处理时 DataTransfer 已不可用。
+function registerTransferFile(file) {
+    const size = typeof file.size === 'number' ? file.size : -1;
+    const type = file.type || '';
+    const name = file.name || 'file';
+    const id = ++storageCounter;
+    storageFiles.set(id, { kind: 'r', file, name, size, type, writable: false });
+    return encodeStorageEntry(id, name, size, type, false);
+}
+
+function registerTransferFiles(list) {
     const lines = [];
     if (!list) return '';
     for (let i = 0; i < list.length; i++) {
         const file = list[i];
         if (!file) continue;
-        const size = typeof file.size === 'number' ? file.size : -1;
-        const type = file.type || '';
-        const name = file.name || 'file';
-        const id = ++storageCounter;
-        storageFiles.set(id, { kind: 'r', file, name, size, type, writable: false });
-        lines.push(encodeStorageEntry(id, name, size, type, false));
+        lines.push(registerTransferFile(file));
     }
     return lines.join(STORAGE_RECORD);
+}
+
+function registerDropEntry(entry) {
+    const id = ++storageCounter;
+    const name = entry.name;
+    if (entry.isDirectory) {
+        storageFiles.set(id, { kind: 'directory', handle: entry, name });
+        return [id, encodeURIComponent(name), -1, '', 'directory'].join(STORAGE_FIELD);
+    }
+    // Keep the FileSystemFileEntry lazy. Enumeration of a large directory only reads names.
+    const handle = { getFile: () => new Promise((resolve, reject) => entry.file(resolve, reject)) };
+    storageFiles.set(id, { kind: 'r', handle, name, size: -1, writable: false });
+    return encodeStorageEntry(id, name, -1, '', false);
+}
+
+function registerDropFiles(dt) {
+    const items = dt && dt.items && Array.from(dt.items).filter(item => item.kind === 'file');
+    if (!items || !items.length) return registerTransferFiles(dt && dt.files);
+    const lines = [];
+    for (const [i, item] of items.entries()) {
+        let entry, file;
+        try { entry = (item.getAsEntry || item.webkitGetAsEntry)?.call(item); } catch { /* use File */ }
+        if (entry?.isDirectory) {
+            lines.push(registerDropEntry(entry));
+            continue;
+        }
+        try { file = item.getAsFile?.(); } catch { /* use FileList */ }
+        file ??= dt.files?.[i];
+        if (file) lines.push(registerTransferFile(file));
+        else if (entry?.isFile) lines.push(registerDropEntry(entry));
+    }
+    return lines.join(STORAGE_RECORD);
+}
+
+export async function storageFolderChildren(id) {
+    const folder = storageFiles.get(id);
+    if (folder?.kind !== 'directory') return '';
+    const reader = folder.handle.createReader();
+    const records = [];
+    // Chromium returns at most 100 entries per call. Only the empty batch ends enumeration.
+    for (;;) {
+        const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+        if (!batch.length) break;
+        for (const child of batch)
+            if (child.isFile || child.isDirectory) records.push(registerDropEntry(child));
+    }
+    return records.join(STORAGE_RECORD);
 }
 
 function readDragData(dt) {
@@ -674,7 +725,7 @@ function readDragData(dt) {
     }
     return {
         text: get('text/plain'), html: get('text/html'), uris: get('text/uri-list'),
-        custom: records.join(STORAGE_RECORD), files: registerDroppedFiles(dt && dt.files),
+        custom: records.join(STORAGE_RECORD), files: registerDropFiles(dt),
     };
 }
 
@@ -803,9 +854,12 @@ function createProxyInput(w, signal) {
     input.addEventListener('blur', () => { if (!w.resetting) cb.OnFocus(h, false); }, { signal });
 
     input.addEventListener('paste', (e) => {
-        const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
         e.preventDefault();
-        if (text) cb.OnPaste(h, text);
+        const data = e.clipboardData;
+        if (!data) return;
+        const text = data.getData('text/plain') || '';
+        const files = registerTransferFiles(data.files);
+        if (text || files) cb.OnPaste(h, text, files);
     }, { signal });
     const copy = (cut) => (e) => {
         const text = cb.OnCopy(h, cut);
@@ -1496,16 +1550,7 @@ function encodeStorageEntry(id, name, size, type, writable) {
 
 export async function storageOpenFiles(accept, multiple) {
     try {
-        const files = await pickFiles(accept, multiple);
-        const lines = [];
-        for (const file of files) {
-            const size = typeof file.size === 'number' ? file.size : -1;
-            const type = file.type || '';
-            const id = ++storageCounter;
-            storageFiles.set(id, { kind: 'r', file, name: file.name || 'file', size, type, writable: false });
-            lines.push(encodeStorageEntry(id, file.name, size, type, false));
-        }
-        return lines.join(STORAGE_RECORD);
+        return registerTransferFiles(await pickFiles(accept, multiple));
     } catch { return ''; }
 }
 

@@ -56,7 +56,7 @@ public readonly struct HostFrameStatistics
 /// </list>
 /// 渲染后端与文本引擎由应用传入（UI 不引用 AwAUI.Render，design/01 规则 1）。所有方法只能在 UI 线程上调用。
 /// </summary>
-public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycleEvents, IWindowMemoryPressureEvents, IWindowDragDropEvents, IWindowUserResizeEvents, IWindowGestureEvents, IDisposable
+public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycleEvents, IWindowMemoryPressureEvents, IWindowDragDropEvents, IWindowClipboardEvents, IWindowUserResizeEvents, IWindowGestureEvents, IDisposable
 {
     readonly WindowImpl _window;
     readonly RenderTarget _target;
@@ -1640,6 +1640,9 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (_devTools is { } dt && dt.HandleKey(e)) return true;
         return Root.Input.DispatchKeyHandled(e);
     }
+
+    bool IWindowClipboardEvents.OnPaste(string? text, IReadOnlyList<StorageFile> files) =>
+        IsModalBlocked || _disposed || Root.Input.HandlePaste(text, files);
 
     void IWindowEvents.OnTextInput(string text)
     {

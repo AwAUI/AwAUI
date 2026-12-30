@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AwAUI.Controls.Primitives;
 using AwAUI.Controls.UnitTests.Integration;
 using AwAUI.UI;
 
@@ -64,6 +65,35 @@ public class DataTableTests
 
     static Element Head(UIHarness h, string key) =>
         h.FindAll(e => A(e, "data-slot") == "table-head" && A(e, "data-column-key") == key).Single();
+
+    [Fact]
+    public void Dragging_rows_and_headers_uses_separate_keys_and_does_not_sort()
+    {
+        var rows = new List<ReorderRequest<string>>();
+        var columns = new List<ReorderRequest<string>>();
+        var h = Harness(() => new DataTable<Person>
+        {
+            Rows = People, Columns = Columns(), RowKey = person => person.Name, Selectable = false,
+            OnRowReorder = rows.Add, OnColumnReorder = columns.Add,
+        });
+        var first = Head(h, "name").GetBoundingClientRect();
+        var last = Head(h, "age").GetBoundingClientRect();
+        var after = new Point(last.Right - 8, last.Center.Y);
+        h.PointerDown(first.Center);
+        h.PointerMove(after);
+        h.PointerUp(after);
+        Assert.Equal(new ReorderRequest<string>("name", "age", DropPosition.After), Assert.Single(columns));
+        Assert.Equal("none", A(Head(h, "name"), "aria-sort"));
+        Assert.Empty(rows);
+        var cells = h.FindAll(e => A(e, "data-slot") == "table-cell" && A(e, "data-column-key") == "name");
+        var target = cells[1].GetBoundingClientRect();
+        var before = new Point(target.Center.X, target.Y + 4);
+        h.PointerDown(cells[2].GetBoundingClientRect().Center);
+        h.PointerMove(before);
+        h.PointerUp(before);
+        Assert.Equal(new ReorderRequest<string>("Carol", "Bob", DropPosition.Before), Assert.Single(rows));
+        Assert.Single(columns);
+    }
 
     static Element SortButton(UIHarness h, string key) =>
         Descendant(Head(h, key), e => e.Tag == "button")

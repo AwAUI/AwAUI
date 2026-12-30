@@ -16,6 +16,7 @@ public enum PseudoStates
     Disabled = 1 << 5,
     Checked = 1 << 6,
     PlaceholderShown = 1 << 7,
+    DragOver = 1 << 8,
 }
 
 /// <summary>

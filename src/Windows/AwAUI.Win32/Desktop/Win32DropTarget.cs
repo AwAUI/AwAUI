@@ -327,7 +327,8 @@ internal sealed unsafe class Win32DropTarget : Win32ComObject, IDisposable
                 return Win32OleConstants.S_OK;
             }
         }
-        var data = dataObject != IntPtr.Zero ? Win32DataObjectReader.Read(dataObject) : _data ?? new DataTransfer();
+        var source = dataObject != IntPtr.Zero ? dataObject : _activeDataObject;
+        var data = source != IntPtr.Zero ? Win32DataObjectReader.Read(source, dropping: true) : _data ?? new DataTransfer();
         _data = null;
         var allowed = _allowed != DragDropEffects.None ? _allowed : Win32DragDropLogic.ToEffects(effect);
         _allowed = DragDropEffects.None;

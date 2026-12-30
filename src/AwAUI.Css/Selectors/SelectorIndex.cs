@@ -1028,7 +1028,7 @@ public sealed class SelectorIndex<T>
                     if (AsciiCase.EqualsIgnoreCase(attr.Name, "class")) return true;
                     break;
                 case PseudoClassSelector pcs:
-                    if (pcs.PseudoClass is not (PseudoClass.Hover or PseudoClass.Active or PseudoClass.Focus
+                    if (pcs.PseudoClass is not (PseudoClass.Hover or PseudoClass.DragOver or PseudoClass.Active or PseudoClass.Focus
                         or PseudoClass.FocusVisible or PseudoClass.FocusWithin or PseudoClass.Disabled
                         or PseudoClass.Checked or PseudoClass.PlaceholderShown or PseudoClass.Enabled
                         or PseudoClass.Root))
@@ -1066,6 +1066,7 @@ public sealed class SelectorIndex<T>
     static PseudoStates ToStateBit(PseudoClass pc) => pc switch
     {
         PseudoClass.Hover => PseudoStates.Hover,
+        PseudoClass.DragOver => PseudoStates.DragOver,
         PseudoClass.Active => PseudoStates.Active,
         PseudoClass.Focus => PseudoStates.Focus,
         PseudoClass.FocusVisible => PseudoStates.FocusVisible,

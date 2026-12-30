@@ -1856,7 +1856,43 @@ internal sealed unsafe class WaylandClipboard : Clipboard, IDisposable
         _selfHandle = GCHandle.Alloc(this);
     }
 
-    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html | ClipboardFormats.Custom;
+    public override ClipboardFormats SupportedFormats =>
+        ClipboardFormats.Text | ClipboardFormats.Html | ClipboardFormats.Custom | ClipboardFormats.Files;
+
+    // Prefer the original files to any bitmap preview offered by the file manager.
+    static readonly string[] FileFormats = [WaylandDragDropLogic.MimeUriList, "image/png", "image/jpeg"];
+
+    public override async Task<IReadOnlyList<StorageFile>> GetFilesAsync()
+    {
+        foreach (var format in FileFormats)
+        {
+            if (_currentSource != IntPtr.Zero ? !_owned.ContainsKey(format) :
+                _currentOffer is not { } offer || ExactMime(offer.Metadata.Mimes, format) is null) continue;
+            // Only initiate a read on the display thread, before the first asynchronous wait.
+            var bytes = await GetDataAsync(format).ConfigureAwait(false);
+            return DecodeFiles(format, bytes);
+        }
+        return Array.Empty<StorageFile>();
+    }
+
+    internal static IReadOnlyList<StorageFile> DecodeFiles(string format, byte[]? bytes)
+    {
+        if (bytes is not { Length: > 0 }) return Array.Empty<StorageFile>();
+        if (format == WaylandDragDropLogic.MimeUriList)
+            return WaylandDragDropLogic.DecodePayloadForMime(format, bytes)?.Files ?? Array.Empty<StorageFile>();
+        if (format is not ("image/png" or "image/jpeg")) return Array.Empty<StorageFile>();
+        var name = format == "image/png" ? "clipboard.png" : "clipboard.jpg";
+        return [new VirtualStorageFile(name, () => Task.FromResult<System.IO.Stream>(
+            new System.IO.MemoryStream(bytes, writable: false)), bytes.Length, format)];
+    }
+
+    public override Task<bool> SetFilesAsync(IReadOnlyList<StorageFile> files)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        string? list = WaylandDragDropLogic.BuildUriList(new DataTransfer { Files = files });
+        return list is null ? Task.FromResult(false)
+            : SetDataAsync(WaylandDragDropLogic.MimeUriList, Encoding.UTF8.GetBytes(list));
+    }
 
     public void OnSelection(IntPtr proxy, WaylandDragDropManager.TrackedOffer? offer)
     {

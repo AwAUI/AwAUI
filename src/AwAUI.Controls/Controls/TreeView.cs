@@ -35,6 +35,19 @@ public sealed record TreeViewItem(object Key, string Header, IReadOnlyList<TreeV
 /// </remarks>
 public sealed partial class TreeView : Control
 {
+    ReorderBehavior<object>? _reorder;
+
+    /// <summary>Enables moving nodes by key. Dropping in the middle of a row requests a new child.</summary>
+    public Action<ReorderRequest<object>>? OnReorder { get; set; }
+
+    bool CanDropOn(object source, object target)
+    {
+        if (!_entries.ContainsKey(source) || !_entries.TryGetValue(target, out var node)) return false;
+        for (; node is not null; node = node.Parent)
+            if (Equals(node.Item.Key, source)) return false;
+        return true;
+    }
+
     const float IndentPerLevel = 18;
     static readonly RovingFocusOptions s_navigation = new() { Orientation = Orientation.Vertical };
     readonly ControllableState<object?> _selection = new();
@@ -305,6 +318,8 @@ public sealed partial class TreeView : Control
         label.Attributes["part"] = "label";
         var row = new Div { Children = [indicator, label], OnClick = e => Click(entry, e, onItem: false) };
         SetPart(row, "row", state, selected, enabled, focused);
+        if (enabled && OnReorder is { } reorder)
+            row.MergeAttributes((_reorder ??= new()).Handlers(entry.Item.Key, reorder, allowInside: true, canDrop: CanDropOn));
 
         var item = new Div
         {

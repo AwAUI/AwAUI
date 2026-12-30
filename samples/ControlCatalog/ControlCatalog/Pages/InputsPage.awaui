@@ -1,5 +1,35 @@
 <div class="cat-page">
     <div class="cat-card">
+        <div class="cat-row">
+            <text class="cat-card-title">FileUpload &amp; DropZone</text>
+            <div id="drag-sample" draggable="true" @ondragstart="DragSample"
+                 style="margin-left:auto; padding:4px 10px; border:1px solid var(--aw-border); border-radius:4px; cursor:grab; user-select:none;">
+                <text class="cat-muted">Drag sample.svg to either box</text>
+            </div>
+        </div>
+        <div class="cat-grid-2">
+            <div class="cat-col">
+                <FileUpload Id="file-upload" Multiple="true" Accept="image/*,.pdf"
+                            MaxFiles="3" MaxFileSize="5242880"
+                            Placeholder="Choose, drop or paste files"
+                            OnFilesChanged="files => ShowSelection(files.Count)"
+                            OnFilesRejected="files => ShowRejection(files[0])"
+                            OnError="error => _fileStatus.Value = error.Message" />
+                <text id="file-upload-status" class="cat-muted" aria-live="polite">@_fileStatus.Value</text>
+            </div>
+            <div class="cat-col">
+                <DropZone Id="file-drop" Multiple="true" AllowFolders="true" MaxFiles="100"
+                          OnFilesDropped="files => ShowDrop(files.Count, files[0].Name)"
+                          OnFilesRejected="files => ShowExcess(files.Count)"
+                          OnError="error => _dropStatus.Value = error.Message">
+                    <text id="folder-drop-prompt">Drop files or folders here</text>
+                </DropZone>
+                <text id="file-drop-status" class="cat-muted" aria-live="polite">@_dropStatus.Value</text>
+            </div>
+        </div>
+    </div>
+
+    <div class="cat-card">
         <text class="cat-card-title">TextBox &amp; NumericUpDown</text>
         <div class="cat-grid-2">
             <div class="cat-col">
@@ -41,6 +71,16 @@
 </div>
 
 @code {
+    static void DragSample(AwAUI.UI.DragEvent e)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'><circle cx='32' cy='32' r='28' fill='steelblue'/></svg>");
+        e.AllowedEffects = AwAUI.Platform.DragDropEffects.Copy;
+        e.Data.Files = [new AwAUI.Platform.VirtualStorageFile("sample.svg",
+            () => System.Threading.Tasks.Task.FromResult<System.IO.Stream>(new System.IO.MemoryStream(bytes, writable: false)),
+            bytes.Length, "image/svg+xml")];
+    }
+
     static readonly string[] Frameworks =
     [
         "AwAUI.UI", "AwAUI.Controls", "AwAUI.Shadcn", "AwAUI.Tailwind",
@@ -48,6 +88,22 @@
         "AwAUI.Rhi.WebGL", "AwAUI.Win32", "AwAUI.MacOS", "AwAUI.X11", "AwAUI.Browser",
     ];
 
+    readonly State<string> _fileStatus = new("Images or PDFs · up to 3 files · 5 MiB each");
+    readonly State<string> _dropStatus = new("Up to 100 files, including subfolders");
+    void ShowSelection(int count) => _fileStatus.Value = $"{count} selected";
+    void ShowRejection(FileRejection error)
+    {
+        string reason = error.Reason switch
+        {
+            FileRejectionReason.InvalidType => "Choose an image or PDF",
+            FileRejectionReason.TooLarge => "File exceeds 5 MiB",
+            FileRejectionReason.TooManyFiles => "Select up to 3 files",
+            _ => "Could not read file",
+        };
+        _fileStatus.Value = $"{reason} · {error.File.Name}";
+    }
+    void ShowDrop(int count, string first) => _dropStatus.Value = $"{count} received · {first}";
+    void ShowExcess(int count) => _dropStatus.Value = $"{count} over the limit";
     readonly State<string> _name = new("Ada Lovelace");
     readonly State<string> _secret = new("awaui-demo-token");
     readonly State<string> _notes = new("Declarative .awaui controls\nStyled with Fluent 2 CSS tokens.");

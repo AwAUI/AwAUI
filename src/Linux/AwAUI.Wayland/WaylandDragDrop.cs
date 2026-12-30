@@ -266,7 +266,12 @@ internal static class WaylandDragDropLogic
     }
 
     /// <summary>Decodes received bytes for a negotiated MIME type into a <see cref="DataTransfer"/>.</summary>
-    public static DataTransfer? DecodePayloadForMime(string? mime, byte[]? bytes, Func<string, StorageFile>? fileFactory = null)
+    public static DataTransfer? DecodePayloadForMime(
+        string? mime,
+        byte[]? bytes,
+        Func<string, StorageFile>? fileFactory = null,
+        Func<string, StorageFolder>? folderFactory = null,
+        Func<string, bool>? isDirectory = null)
     {
         if (string.IsNullOrEmpty(mime) || bytes is null) return null;
         string actualMime = mime!;
@@ -275,11 +280,16 @@ internal static class WaylandDragDropLogic
         {
             var parsed = ParseUriList(DecodeUtf8Text(bytes));
             if (parsed.IsEmpty) return null;
-            var factory = fileFactory ?? (static p => new WaylandStorageFile(p));
-            var files = new List<StorageFile>(parsed.Files.Count);
-            for (int i = 0; i < parsed.Files.Count; i++)
-                files.Add(factory(parsed.Files[i]));
-            return new DataTransfer { Files = files, Uris = parsed.Uris };
+            var makeFile = fileFactory ?? (static p => new WaylandStorageFile(p));
+            var makeFolder = folderFactory ?? (static p => new LinuxStorageFolder(p));
+            StorageTransferPaths.ClassifyLocalPaths(
+                parsed.Files,
+                makeFile,
+                makeFolder,
+                out var files,
+                out var folders,
+                isDirectory);
+            return new DataTransfer { Files = files, Folders = folders, Uris = parsed.Uris };
         }
 
         if (string.Equals(actualMime, MimeHtml, StringComparison.OrdinalIgnoreCase))
@@ -362,6 +372,22 @@ internal static class WaylandDragDropLogic
             {
                 if (count >= MaxUriItems || sb.Length >= MaxPayloadBytes) break;
                 string? path = files[i]?.Path;
+                if (!IsSafeLocalPath(path)) continue;
+                // 与宿主系统无关的 POSIX 编码（new Uri(path) 在 Windows 上不接受 "/tmp/x"）
+                if (LinuxStoragePath.ToFileUri(path) is not { } line) continue;
+                if (line.Length > MaxItemLength + 16 || !seen.Add(line)) continue;
+                if (sb.Length + line.Length + 2 > MaxPayloadBytes) break;
+                sb.Append(line).Append("\r\n");
+                count++;
+            }
+        }
+
+        if (data.Folders is { } folders)
+        {
+            for (int i = 0; i < folders.Count; i++)
+            {
+                if (count >= MaxUriItems || sb.Length >= MaxPayloadBytes) break;
+                string? path = folders[i]?.Path;
                 if (!IsSafeLocalPath(path)) continue;
                 // 与宿主系统无关的 POSIX 编码（new Uri(path) 在 Windows 上不接受 "/tmp/x"）
                 if (LinuxStoragePath.ToFileUri(path) is not { } line) continue;

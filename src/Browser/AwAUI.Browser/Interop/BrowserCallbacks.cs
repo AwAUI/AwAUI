@@ -79,7 +79,7 @@ internal static partial class BrowserCallbacks
     internal static void OnScreensChanged() => BrowserPlatform.Current?.RefreshScreens();
 
     [JSExport]
-    internal static void OnPaste(int handle, string text) => Find(handle)?.HandlePaste(text);
+    internal static void OnPaste(int handle, string text, string files) => Find(handle)?.HandlePaste(text, files);
 
     /// <summary>copy / cut 事件：返回要写入剪贴板的文本；null 表示不处理（不阻止浏览器默认行为）。</summary>
     [JSExport]

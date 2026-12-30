@@ -24,6 +24,7 @@ public enum PseudoStates
     Disabled = 1 << 5,
     Checked = 1 << 6,
     PlaceholderShown = 1 << 7,
+    DragOver = 1 << 8,
 }
 
 /// <summary>元素的脏标记：帧管线的样式、布局、绘制、语义（无障碍）阶段只处理带标记的元素。</summary>
@@ -773,6 +774,20 @@ public class Element
     /// <summary>该元素能否被禁用（决定 <c>:enabled</c> 是否可能匹配）。</summary>
     public virtual bool CanBeDisabled => false;
 
+    /// <summary>是否允许从本元素发起声明式拖动（HTML <c>draggable="true"</c>，默认 false）。</summary>
+    public bool Draggable => DraggableState == true;
+
+    internal bool? DraggableState => ParseDraggable(GetAttribute("draggable"));
+
+    internal static bool? ParseDraggable(string? value)
+    {
+        if (value is null) return null;
+        var trimmed = value.AsSpan().Trim();
+        if (trimmed.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+        if (trimmed.Equals("false", StringComparison.OrdinalIgnoreCase)) return false;
+        return null;
+    }
+
     /// <summary>
     /// 从本元素开始一次拖动（design/04「拖放」）。应在指针按下 / 移动的处理器中调用（例如
     /// <c>e.CurrentTarget.StartDragAsync(data, DragDropEffects.Copy)</c>），指针必须仍按着。
@@ -799,6 +814,14 @@ public class Element
     }
 
     static readonly Task<DragDropEffects> CompletedNone = Task.FromResult(DragDropEffects.None);
+
+    /// <summary>只在当前窗口派发拖放，不向系统导出数据。适合列表重排等局部操作。</summary>
+    public Task<DragDropEffects> StartLocalDragAsync(DataTransfer data, DragDropEffects allowedEffects = DragDropEffects.Move,
+        DragVisual? visual = null, Action<Point>? onUnhandledDrop = null)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        return _root is null ? CompletedNone : _root.Input.StartInProcessDrag(this, data, allowedEffects, visual, onUnhandledDrop);
+    }
 
     // ------------------------------------------------------------ 无障碍与焦点
 

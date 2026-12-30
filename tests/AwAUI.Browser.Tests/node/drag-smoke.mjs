@@ -26,6 +26,7 @@ const { canvas } = shim;
 const calls = [];
 let nextEffect = 'copy';
 const callbacks = {
+    OnPaste(handle, text, files) { calls.push({ handle, text, files }); },
     OnDrag(handle, kind, x, y, effectAllowed, modifiers, formats, text, html, uris, custom, files) {
         calls.push({ handle, kind, x, y, effectAllowed, modifiers, formats, text, html, uris, custom, files });
         return kind === 2 ? 'none' : nextEffect;
@@ -119,12 +120,52 @@ check('dropped file is encoded', call.files.length > 0 && fileHandle > 0 &&
 check('dropped file registered in the browser file table', await glue.storageFileSize(fileHandle) === 3,
     String(await glue.storageFileSize(fileHandle)));
 
+// Directory handles survive the event. Enumerate every batch only on explicit access.
+calls.length = 0;
+let batches = 0, reads = 0;
+const folder = { name: 'Images', isDirectory: true, createReader() {
+    const groups = [
+        [{ name: 'first.png', isFile: true, file(ok) { reads++; ok({ size: 42 }); } }],
+        [{ name: 'more', isDirectory: true }], [],
+    ];
+    return { readEntries(ok) { ok(groups[batches++]); } };
+} };
+dt = makeDataTransfer({
+    items: [{ kind: 'string' }, { kind: 'file', getAsFile: () => ({ name: 'doc.pdf', size: 20 }) },
+        { kind: 'file', webkitGetAsEntry: () => folder }],
+});
+canvas.fire('drop', eventInit(dt));
+const entries = calls[0].files.split('\n').map(s => s.split('\u001f'));
+check('drop retains the file and directory separately', entries.length === 2 && entries[0][1] === 'doc.pdf' &&
+    entries[1][1] === 'Images' && entries[1][4] === 'directory' && batches === 0);
+const children = (await glue.storageFolderChildren(+entries[1][0])).split('\n').map(s => s.split('\u001f'));
+check('directories are read in batches without opening files', children.length === 2 && batches === 3 &&
+    children[1][4] === 'directory' && reads === 0);
+check('a nested file can be read after drop', await glue.storageFileSize(+children[0][0]) === 42 && reads === 1);
+
 // 放下被拒绝时也不 preventDefault
 calls.length = 0;
 nextEffect = 'none';
 dt = makeDataTransfer();
 const rejectedDrop = canvas.fire('drop', eventInit(dt));
 check('rejected drop does not prevent default', !rejectedDrop.defaultPrevented && calls.length === 1);
+
+// Paste is a separate DOM event. No navigator.clipboard permission is needed.
+const input = shim.document.querySelector('textarea');
+calls.length = 0;
+const paste = input.fire('paste', { clipboardData: makeDataTransfer({
+    getData: () => '',
+    files: [{ name: '截图.png', type: 'image/png', size: 127 }, { name: 'b.txt', size: 8 }],
+}) });
+const pasted = calls[0].files.split('\n').map(line => line.split('\u001f'));
+check('image-only paste reaches the window without a text payload',
+    paste.defaultPrevented && calls.length === 1 && calls[0].text === '' && pasted.length === 2 &&
+    decodeURIComponent(pasted[0][1]) === '截图.png' && await glue.storageFileSize(+pasted[0][0]) === 127 &&
+    await glue.storageFileSize(+pasted[1][0]) === 8);
+input.fire('paste', { clipboardData: makeDataTransfer({ files: [] }) });
+check('text paste delivered once', calls.length === 2 && calls[1].text === 'hello' && !calls[1].files);
+input.fire('paste', { clipboardData: null });
+check('missing clipboard payload ignored', calls.length === 2);
 
 // detach 后监听器随 AbortSignal 移除：再派发不会回调
 glue.detach(1, false);

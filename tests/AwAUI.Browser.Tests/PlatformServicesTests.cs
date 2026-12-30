@@ -62,6 +62,16 @@ public class BrowserStorageCodecTests
     }
 
     [Fact]
+    public void Dropped_directory_metadata_is_distinct_from_an_empty_file()
+    {
+        var items = BrowserStorageCodec.Parse("1\u001fempty\u001f0\u001f\u001f0\n2\u001fphotos\u001f-1\u001f\u001fdirectory");
+        Assert.Equal(2, items.Count);
+        Assert.False(items[0].IsFolder);
+        Assert.True(items[1].IsFolder);
+        Assert.False(items[1].Writable);
+    }
+
+    [Fact]
     public void SkipsMalformedLinesAndInvalidHandles()
     {
         string payload =
@@ -92,13 +102,16 @@ public class BrowserStorageCodecTests
         var images = new FilePickerFileType("Images");
         images.MimeTypes.Add("image/png");
         images.Patterns.Add("*.png");
+        images.Patterns.Add(".PNG");
+        images.Patterns.Add("*.tar.gz");
+        images.Patterns.Add("*.*");
         var text = new FilePickerFileType("Text");
         text.MimeTypes.Add("text/plain");
         text.MimeTypes.Add("image/png"); // 重复
         options.FileTypes.Add(images);
         options.FileTypes.Add(text);
 
-        Assert.Equal("image/png,*.png,text/plain", BrowserStorageCodec.BuildAccept(options));
+        Assert.Equal("image/png,.png,.tar.gz,text/plain", BrowserStorageCodec.BuildAccept(options));
     }
 
     [Fact]

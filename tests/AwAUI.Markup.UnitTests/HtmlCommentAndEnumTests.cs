@@ -155,6 +155,7 @@ public class HtmlCommentAndEnumTests
     {
         var (code, diags) = Compile($"<div draggable=\"{value}\" />");
         Assert.DoesNotContain(diags, d => d.IsError);
+        Assert.DoesNotContain(diags, d => d.Code == DiagnosticCodes.NotSupportedByRuntime);
         Assert.Contains($".Attributes[\"draggable\"] = \"{value}\";", code);
     }
 
@@ -170,6 +171,7 @@ public class HtmlCommentAndEnumTests
     {
         var (code, diags) = Compile("<div draggable=\"@canDrag\" />");
         Assert.DoesNotContain(diags, d => d.IsError);
+        Assert.DoesNotContain(diags, d => d.Code == DiagnosticCodes.NotSupportedByRuntime);
         Assert.Contains(".Attributes[\"draggable\"] = global::System.Convert.ToString((object)(canDrag), global::System.Globalization.CultureInfo.InvariantCulture).ToLowerInvariant();", code);
         // 与 C# 中的 bool 一致
         Assert.Equal("false", Convert.ToString((object)false, System.Globalization.CultureInfo.InvariantCulture)!.ToLowerInvariant());

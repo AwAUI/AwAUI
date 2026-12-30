@@ -49,6 +49,8 @@ public sealed partial class InputManager
 
     // 没有平台 DragSource 时的应用内拖动会话（design/04「拖放」）
     InProcessDrag? _dragSession;
+    PendingDrag? _pendingDrag;
+    int _dragSequence;
 
     // 平台原生触控板手势锁定目标与连续轻扫累计状态（design/21、B9）
     Element? _pinchGestureTarget;
@@ -208,14 +210,19 @@ public sealed partial class InputManager
             _lastPointerModifiers = raw.Modifiers;
             _lastPointerDevice = raw.Device;
             _lastPointerButtons = raw.Buttons;
-            // 应用内拖动（没有平台 DragSource 时）：该指针的后续事件全部用于拖动，不再走常规派发与点击合成
-            if (_dragSession is { } dragSession && dragSession.PointerId == raw.PointerId && raw.Type != RawPointerEventType.Down)
-            {
-                ContinueInProcessDrag(dragSession, raw);
-                return;
-            }
-            // 覆盖层的触摸点叠加：被动记录，早于任何路由 / 接管逻辑，不影响既有行为
+            // Track releases even when a local drag consumes the normal pointer-up route.
             TrackActivePointer(raw);
+            // 应用内拖动（没有平台 DragSource 时）：该指针的后续事件全部用于拖动，不再走常规派发与点击合成
+            if (_dragSession is { } dragSession && dragSession.PointerId == raw.PointerId)
+            {
+                if (raw.Type != RawPointerEventType.Down)
+                {
+                    ContinueInProcessDrag(dragSession, raw);
+                    return;
+                }
+                // A platform can lose the release outside the window.
+                CancelInProcessDrag();
+            }
             if (hit is not null && !ReferenceEquals(hit.Root, _root)) hit = null;
             if (hit is not null && hit.IsTextNode) hit = hit.Parent;
             // 模态层屏蔽其下的内容（Radix 的 disableOutsidePointerEvents）：命中改为根元素（相当于 body 设了 pointer-events: none）
@@ -232,6 +239,7 @@ public sealed partial class InputManager
             {
                 if (blockedScrolling.CancelPointer(raw.PointerId))
                 {
+                    CancelPendingDrag(raw.PointerId);
                     _root.Selection.CancelDrag(raw.PointerId);
                     if (_gestures.IsTracking(raw.PointerId))
                         _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
@@ -245,6 +253,7 @@ public sealed partial class InputManager
             if (!blocked && Scrolling is { } scrolling && raw.Type != RawPointerEventType.Wheel && scrolling.PreviewPointer(raw, hit))
             {
                 // 指针被滚动系统接管：取消该指针上的手势竞技场与文本拖选/长按等待
+                CancelPendingDrag(raw.PointerId);
                 _root.Selection.CancelDrag(raw.PointerId);
                 if (_gestures.IsTracking(raw.PointerId))
                     _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
@@ -259,19 +268,37 @@ public sealed partial class InputManager
                     break;
 
                 case RawPointerEventType.Move:
+                {
                     if (raw.Device != PointerType.Touch || raw.Buttons != PointerButtons.None) UpdateHover(target, raw);
+                    int dragSeq = _dragSequence;
+                    bool hadCapture = _captures.ContainsKey(raw.PointerId);
                     if (target is not null) DispatchPointerEvent(target, "pointermove", EventKind.PointerMove, EventKind.PointerMoveCapture, raw);
+                    if (_dragSequence != dragSeq || _dragSession is not null || (!hadCapture && _captures.ContainsKey(raw.PointerId)))
+                    {
+                        CancelPendingDrag(raw.PointerId);
+                        if (_dragSession is not null) break;
+                    }
                     TextPointerMove(raw);
                     // 手势竞技场先于只读文本拖选观察移动：若 Swipe / Pan / LongPress 已触发，立即撤销未决拖选，避免同时触发
                     if (_gestures.IsTracking(raw.PointerId)) _gestures.PointerMove(CreatePointerEvent("pointermove", raw, bubbles: true));
-                    if (_gestures.ClaimsTextSelection(raw.PointerId)) _root.Selection.CancelDrag(raw.PointerId);
-                    else _root.Selection.PointerMove(raw);
+                    if (_gestures.ClaimsTextSelection(raw.PointerId))
+                    {
+                        CancelPendingDrag(raw.PointerId);
+                        _root.Selection.CancelDrag(raw.PointerId);
+                    }
+                    else
+                    {
+                        if (TryAdvancePendingDrag(raw)) break;
+                        _root.Selection.PointerMove(raw);
+                    }
                     break;
+                }
 
                 case RawPointerEventType.Down:
                 {
                     _root.FocusManager.LastInteractionWasKeyboard = false;
                     if (raw.Device == PointerType.Touch) UpdateHover(target, raw);
+                    if (raw.Device == PointerType.Touch && _activePointers.Count > 1) _pendingDrag = null;
                     if (target is null)
                     {
                         if (PreviewPointerDown is not null) RaisePreview(PreviewPointerDown, CreatePointerEvent("pointerdown", raw, bubbles: true), null);
@@ -280,6 +307,7 @@ public sealed partial class InputManager
                         break;
                     }
                     int cancelSeq = _cancelSequence;
+                    int dragSeq = _dragSequence;
                     var downEvent = CreatePointerEvent("pointerdown", raw, bubbles: true);
                     RaisePreview(PreviewPointerDown, downEvent, target);
                     bool proceed = downEvent.IsPropagationStopped
@@ -297,6 +325,16 @@ public sealed partial class InputManager
                         SetActive(target);
                     }
                     _pressTargets[raw.PointerId] = target;
+                    Element? draggableSource = null;
+                    if (proceed && _dragSequence == dragSeq && _dragSession is null
+                        && !_captures.ContainsKey(raw.PointerId)
+                        && !(raw.Device == PointerType.Touch && _activePointers.Count > 1)
+                        && IsPrimaryDragDown(raw))
+                    {
+                        draggableSource = FindDraggable(target);
+                        if (draggableSource is not null)
+                            _pendingDrag = new PendingDrag(raw.PointerId, draggableSource, raw.Position, raw.Device);
+                    }
                     if (proceed)
                     {
                         var focusable = FindFocusable(target);
@@ -318,9 +356,9 @@ public sealed partial class InputManager
                             _root.Selection.Clear();
                             TextPointerDown(input, raw);
                         }
-                        else if (target.IsFocusable)
+                        else if (target.IsFocusable || draggableSource is not null)
                         {
-                            // 控件本身（按钮、滑块等）：不开始文本选择，也不保留旧选区
+                            // 控件本身（按钮、滑块等）或可拖动元素：不开始文本选择，也不保留旧选区
                             _root.Selection.Clear();
                         }
                         else _root.Selection.PointerDown(raw, target);
@@ -332,6 +370,7 @@ public sealed partial class InputManager
 
                 case RawPointerEventType.Up:
                 {
+                    CancelPendingDrag(raw.PointerId);
                     var upEvent = CreatePointerEvent("pointerup", raw, bubbles: true);
                     RaisePreview(PreviewPointerUp, upEvent, target);
                     if (target is not null && !upEvent.IsPropagationStopped) Dispatch(target, upEvent, EventKind.PointerUp, EventKind.PointerUpCapture);
@@ -384,6 +423,7 @@ public sealed partial class InputManager
                 case RawPointerEventType.Cancel:
                     _cancelSequence++;
                     _lastCancelledPointerId = raw.PointerId;
+                    CancelPendingDrag(raw.PointerId);
                     if (target is not null) DispatchPointerEvent(target, "pointercancel", EventKind.PointerCancel, null, raw);
                     if (raw.PointerId == _activePointer) ClearActive();
                     _pressTargets.Remove(raw.PointerId);
@@ -396,6 +436,7 @@ public sealed partial class InputManager
                     break;
 
                 case RawPointerEventType.Leave:
+                    if (raw.Buttons == PointerButtons.None) CancelPendingDrag(raw.PointerId);
                     if (captured is null) UpdateHover(null, raw);
                     break;
 
@@ -434,6 +475,12 @@ public sealed partial class InputManager
         if (data is null) throw new ArgumentNullException(nameof(data));
         if (source is null || !source.IsAttached || !ReferenceEquals(source.Root, _root))
             return Task.FromResult(DragDropEffects.None);
+        _dragSequence++;
+        // Native path-based drag sources cannot export a stream-backed file. Preserve the
+        // complete batch for local targets instead of silently dropping the pathless items.
+        foreach (var file in data.Files)
+            if (file is VirtualStorageFile)
+                return StartInProcessDrag(source, data, allowedEffects, visual);
         var dragSource = _root.Host?.Window.GetFeature<DragSource>();
         if (dragSource is not null)
         {
@@ -493,12 +540,19 @@ public sealed partial class InputManager
     }
 
     /// <summary>建立应用内拖动会话；指针已经抬起或没有活动指针时返回 None。</summary>
-    Task<DragDropEffects> StartInProcessDrag(Element source, DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
+    internal Task<DragDropEffects> StartInProcessDrag(Element source, DataTransfer data, DragDropEffects allowedEffects,
+        DragVisual? visual, Action<Point>? onUnhandledDrop = null)
     {
         CancelInProcessDrag();
+        _dragSequence++;
         if (_lastPointerId == long.MinValue || _lastPointerButtons == PointerButtons.None)
             return Task.FromResult(DragDropEffects.None);
-        var session = new InProcessDrag(_lastPointerId, _lastPointerDevice, source, data, allowedEffects, visual);
+        Scrolling?.CancelPointer(_lastPointerId);
+        _root.Selection.CancelDrag(_lastPointerId);
+        var session = new InProcessDrag(_lastPointerId, _lastPointerDevice, source, data, allowedEffects, visual)
+        {
+            OnUnhandledDrop = onUnhandledDrop,
+        };
         AttachDragVisualOverlay(session, _lastPointerPosition);
         _dragSession = session;
         _root.DragDrop.Enter(data, _lastPointerPosition, allowedEffects, _lastPointerModifiers);
@@ -548,16 +602,17 @@ public sealed partial class InputManager
     /// <summary>取消进行中的应用内拖动（Escape、窗口失焦、指针取消）：结束并派发 <c>dragleave</c>。</summary>
     internal void CancelInProcessDrag()
     {
+        _pendingDrag = null;
         var session = _dragSession;
         if (session is null) return;
         _dragSession = null;
         DetachDragVisualOverlay(session);
         _root.DragDrop.Cancel();
-        session.Completion.TrySetResult(DragDropEffects.None);
         _pressTargets.Remove(session.PointerId);
         _captures.Remove(session.PointerId);
         if (session.PointerId == _activePointer) ClearActive();
         _gestures.PointerCancel(CreatePointerEvent("pointercancel", CancelEvent(session), bubbles: true));
+        session.Completion.TrySetResult(DragDropEffects.None);
     }
 
     RawPointerEvent CancelEvent(InProcessDrag session) =>
@@ -576,6 +631,11 @@ public sealed partial class InputManager
             case RawPointerEventType.Up:
                 FinishInProcessDrag(session, raw);
                 break;
+            case RawPointerEventType.Leave when session.OnUnhandledDrop is not null:
+                // Captured tab drags may still receive an up outside the client area. Leave
+                // clears the marker, while Escape, cancellation and focus loss still abort.
+                _root.DragDrop.Leave();
+                break;
             case RawPointerEventType.Cancel:
             case RawPointerEventType.Leave:
                 CancelInProcessDrag();
@@ -590,7 +650,6 @@ public sealed partial class InputManager
         _dragSession = null;
         DetachDragVisualOverlay(session);
         var effect = _root.DragDrop.Drop(session.Data, raw.Position, session.Allowed, raw.Modifiers);
-        session.Completion.TrySetResult(effect);
         if (raw.PointerId == _activePointer) ClearActive();
         _pressTargets.Remove(raw.PointerId);
         _captures.Remove(raw.PointerId);
@@ -598,10 +657,149 @@ public sealed partial class InputManager
         _root.Selection.PointerUp(raw.PointerId);
         // 按下时入场的手势不再有机会完成，显式取消（不合成 click）
         _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
+        session.Completion.TrySetResult(effect);
+        if (effect == DragDropEffects.None) session.OnUnhandledDrop?.Invoke(raw.Position);
+    }
+
+    const DragDropEffects DefaultDragAllowedEffects = DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link;
+
+    static bool IsPrimaryDragDown(in RawPointerEvent raw) => raw.Device switch
+    {
+        PointerType.Mouse => raw.ChangedButton == PointerButtons.Left,
+        _ => raw.ChangedButton is PointerButtons.Left or PointerButtons.None,
+    };
+
+    static Element? FindDraggable(Element target)
+    {
+        for (var e = target; e is not null; e = e.Parent)
+        {
+            if (e.IsDisabled && e.CanBeDisabled) return null;
+            var state = e.DraggableState;
+            if (state.HasValue) return state.Value ? e : null;
+            // 输入框默认由文本编辑处理拖动选择，不向上冒泡触发祖先的 draggable="true"
+            if (e is InputElement) return null;
+        }
+        return null;
+    }
+
+    void CancelPendingDrag(long pointerId)
+    {
+        if (_pendingDrag is { } p && p.PointerId == pointerId) _pendingDrag = null;
+    }
+
+    bool TryAdvancePendingDrag(in RawPointerEvent raw)
+    {
+        if (_pendingDrag is not { } pending || pending.PointerId != raw.PointerId) return false;
+        if (raw.Device == PointerType.Mouse && (raw.Buttons & PointerButtons.Left) == 0)
+        {
+            _pendingDrag = null;
+            return false;
+        }
+        var source = pending.Source;
+        if (!source.IsAttached || !ReferenceEquals(source.Root, _root) || !source.Draggable || IsInsideDisabled(source))
+        {
+            _pendingDrag = null;
+            return false;
+        }
+        float threshold = pending.Device == PointerType.Mouse
+            ? (float)(_root.PlatformSettings?.DoubleClickDistance ?? 4.0)
+            : GestureSettings.Default.SlopFor(pending.Device);
+        float dx = raw.Position.X - pending.StartPosition.X;
+        float dy = raw.Position.Y - pending.StartPosition.Y;
+        if (dx * dx + dy * dy <= threshold * threshold) return false;
+        _pendingDrag = null;
+        return TryStartDeclarativeDrag(source, raw);
+    }
+
+    bool TryStartDeclarativeDrag(Element source, in RawPointerEvent raw)
+    {
+        var data = new DataTransfer();
+        var startEvent = new DragEvent("dragstart", data, raw.Position, DefaultDragAllowedEffects, raw.Modifiers);
+        int dragSeq = _dragSequence;
+        bool proceed = Dispatch(source, startEvent, EventKind.DragStart, null);
+        if (_dragSequence != dragSeq || _dragSession is not null) return true;
+        if (!proceed || !source.IsAttached || !ReferenceEquals(source.Root, _root)) return false;
+
+        if (raw.PointerId == _activePointer) ClearActive();
+        _pressTargets.Remove(raw.PointerId);
+        _captures.Remove(raw.PointerId);
+        TextPointerUp(raw.PointerId);
+        _root.Selection.CancelDrag(raw.PointerId);
+        if (_gestures.IsTracking(raw.PointerId))
+            _gestures.PointerCancel(CreatePointerEvent("pointercancel", raw, bubbles: true));
+
+        var allowed = startEvent.AllowedEffects;
+        var task = source.StartDragAsync(data, allowed, startEvent.Visual);
+        ObserveDragEnd(source, data, allowed, task);
+        return true;
+    }
+
+    void ObserveDragEnd(Element source, DataTransfer data, DragDropEffects allowed, Task<DragDropEffects> task)
+    {
+        if (task.IsCompleted)
+        {
+            DispatchDragEnd(source, data, allowed, CompletedEffect(task));
+            return;
+        }
+        task.ContinueWith(t =>
+        {
+            var effect = CompletedEffect(t);
+            var dispatcher = _root.Dispatcher;
+            if (dispatcher is not null && !dispatcher.CheckAccess())
+                dispatcher.Post(() => DispatchDragEnd(source, data, allowed, effect));
+            else
+                DispatchDragEnd(source, data, allowed, effect);
+        }, TaskContinuationOptions.ExecuteSynchronously);
+    }
+
+    static DragDropEffects CompletedEffect(Task<DragDropEffects> task)
+    {
+        if (task.IsFaulted)
+        {
+            _ = task.Exception;
+            return DragDropEffects.None;
+        }
+        return task.IsCanceled ? DragDropEffects.None : task.Result;
+    }
+
+    void DispatchDragEnd(Element source, DataTransfer data, DragDropEffects allowed, DragDropEffects effect)
+    {
+        if (!source.IsAttached || !ReferenceEquals(source.Root, _root)) return;
+        if (!HasHandlerOnPath(source, EventKind.DragEnd)) return;
+        _root.BeginDispatch();
+        try
+        {
+            var e = new DragEvent("dragend", data, _lastPointerPosition, allowed, _lastPointerModifiers)
+            {
+                Effect = DragDropManager.Clamp(effect, allowed),
+            };
+            Dispatch(source, e, EventKind.DragEnd, null);
+        }
+        finally
+        {
+            _root.EndDispatch();
+        }
+    }
+
+    sealed class PendingDrag
+    {
+        internal PendingDrag(long pointerId, Element source, Point startPosition, PointerType device)
+        {
+            PointerId = pointerId;
+            Source = source;
+            StartPosition = startPosition;
+            Device = device;
+        }
+
+        internal long PointerId { get; }
+        internal Element Source { get; }
+        internal Point StartPosition { get; }
+        internal PointerType Device { get; }
     }
 
     sealed class InProcessDrag
     {
+        internal Action<Point>? OnUnhandledDrop { get; init; }
         internal InProcessDrag(long pointerId, PointerType device, Element source, DataTransfer data, DragDropEffects allowedEffects, DragVisual? visual)
         {
             PointerId = pointerId;
@@ -848,6 +1046,10 @@ public sealed partial class InputManager
         if (down)
         {
             if (target is InputElement input && EditingKeyAction(input, raw, logicalKey)) return;
+            if (target is not InputElement && _textInput?.HandlesClipboardShortcuts != true
+                && target.CustomTextInputClient?.Composition is null
+                && Shortcuts.IsPrimaryShortcut(raw.Modifiers) && Shortcuts.ShortcutKey(raw.Key, logicalKey) == PhysicalKey.KeyV
+                && DispatchPaste(target)) return;
             if (target is not InputElement && _root.Selection.HandleKey(raw, logicalKey)) return;
             switch (raw.Key)
             {
@@ -1274,6 +1476,7 @@ public sealed partial class InputManager
         if (_rotateGestureTarget is not null && removed.IsInclusiveAncestorOf(_rotateGestureTarget)) _rotateGestureTarget = null;
         if (_swipeGestureTarget is not null && removed.IsInclusiveAncestorOf(_swipeGestureTarget)) ResetPlatformSwipe();
         if (_dragSession is { } dragSession && removed.IsInclusiveAncestorOf(dragSession.Source)) CancelInProcessDrag();
+        if (_pendingDrag is { } pendingDrag && removed.IsInclusiveAncestorOf(pendingDrag.Source)) _pendingDrag = null;
         _root.DragDrop.OnSubtreeRemoved(removed);
         RemoveWithin(_captures, removed);
         RemoveWithin(_pressTargets, removed);

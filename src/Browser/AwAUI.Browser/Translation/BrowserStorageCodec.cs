@@ -14,13 +14,14 @@ namespace AwAUI.Browser;
 /// </summary>
 internal readonly struct BrowserStorageEntry
 {
-    public BrowserStorageEntry(int handle, string name, long size, string type, bool writable)
+    public BrowserStorageEntry(int handle, string name, long size, string type, bool writable, bool isFolder = false)
     {
         Handle = handle;
         Name = name ?? string.Empty;
         Size = size;
         Type = type ?? string.Empty;
         Writable = writable;
+        IsFolder = isFolder;
     }
 
     /// <summary>JS 文件注册表句柄（&gt; 0）。</summary>
@@ -37,6 +38,8 @@ internal readonly struct BrowserStorageEntry
 
     /// <summary>是否可写（保存对话框选中的句柄为 true，打开的文件为 false）。</summary>
     public bool Writable { get; }
+
+    public bool IsFolder { get; }
 }
 
 /// <summary>
@@ -72,7 +75,7 @@ internal static class BrowserStorageCodec
             {
                 continue; // 非法百分号转义（Uri.UnescapeDataString 抛出 UriFormatException）
             }
-            entries.Add(new BrowserStorageEntry(handle, name, size, type, fields[4] == "1"));
+            entries.Add(new BrowserStorageEntry(handle, name, size, type, fields[4] == "1", fields[4] == "directory"));
         }
         return entries;
     }
@@ -84,13 +87,20 @@ internal static class BrowserStorageCodec
     public static string? BuildAccept(FilePickerOptions? options)
     {
         if (options is null || options.FileTypes.Count == 0) return null;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var builder = new StringBuilder();
         foreach (var type in options.FileTypes)
         {
             if (type is null) continue;
             foreach (var mime in type.MimeTypes) Add(mime);
-            foreach (var pattern in type.Patterns) Add(pattern);
+            // HTML accept uses .png rather than the desktop picker glob *.png.
+            foreach (var pattern in type.Patterns)
+            {
+                if (string.IsNullOrWhiteSpace(pattern)) continue;
+                string extension = pattern.StartsWith("*.", StringComparison.Ordinal) ? pattern.Substring(1) : pattern;
+                if (extension.Length > 1 && extension[0] == '.' && !extension.Contains('*') && !extension.Contains('?'))
+                    Add(extension);
+            }
         }
         return builder.Length > 0 ? builder.ToString() : null;
 
