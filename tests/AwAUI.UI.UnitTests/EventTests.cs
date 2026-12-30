@@ -420,4 +420,179 @@ public class EventTests
         Assert.Equal(0, clicks);
         Assert.False(btn.States.HasFlag(PseudoStates.Active));
     }
+
+    [Theory]
+    [InlineData("initialDisabled")]
+    [InlineData("disableFocused")]
+    [InlineData("removeFocused")]
+    public void Dynamically_disabled_button_loses_focus_and_stops_receiving_key_events(string kind)
+    {
+        var root = new UIRoot();
+        int keyDown = 0, keyUp = 0, clicks = 0, blur = 0, focusOut = 0, ms = 0;
+        var focusChanged = new List<FocusChangedEventArgs>();
+        root.FocusManager.FocusChanged += focusChanged.Add;
+
+        Node Build(bool disabled) => new Div
+        {
+            Id = "wrap",
+            OnFocusOut = _ => ++focusOut,
+            Children =
+            [
+                new Button
+                {
+                    Id = "b",
+                    Disabled = disabled,
+                    OnKeyDown = _ => ++keyDown,
+                    OnKeyUp = _ => ++keyUp,
+                    OnClick = _ => ++clicks,
+                    OnBlur = _ => ++blur,
+                },
+            ],
+        };
+
+        root.Mount(Build(kind == "initialDisabled"));
+        var wrap = root.RootElement.ById("wrap");
+        var b = root.RootElement.ById("b");
+        bool before = b.Focus();
+
+        if (kind == "disableFocused") root.Mount(Build(true));
+        if (kind == "removeFocused") root.Mount(new Div { Id = "wrap" });
+        root.RunFrame();
+        root.RunFrame();
+
+        Assert.Equal(kind != "initialDisabled", before);
+        if (kind == "disableFocused")
+        {
+            Assert.Same(b, root.RootElement.ById("b"));
+            Assert.True(b.IsAttached);
+            Assert.True(b.IsDisabled);
+            Assert.Equal(1, blur);
+            Assert.Equal(1, focusOut);
+            Assert.Contains(focusChanged, args => ReferenceEquals(args.OldFocus, b) && args.NewFocus is null && !args.ElementRemoved);
+        }
+
+        Assert.False(b.IsFocused);
+        Assert.False(b.IsFocusable);
+        Assert.False(b.IsTabStop);
+        Assert.False(b.Focus());
+        Assert.Null(root.FocusManager.FocusedElement);
+        Assert.False(b.States.HasFlag(PseudoStates.Focus));
+        Assert.False(b.States.HasFlag(PseudoStates.FocusVisible));
+        Assert.False(wrap.States.HasFlag(PseudoStates.FocusWithin));
+
+        foreach (var key in new[] { PhysicalKey.Enter, PhysicalKey.Space })
+        {
+            foreach (var direction in new[] { RawKeyEventType.Down, RawKeyEventType.Up })
+                root.Input.DispatchKey(new RawKeyEvent(direction, key, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(ms += 16), null));
+            root.RunFrame();
+        }
+
+        Assert.Equal(0, keyDown);
+        Assert.Equal(0, keyUp);
+        Assert.Equal(0, clicks);
+        root.Unmount();
+    }
+
+    [Fact]
+    public void Disabling_focused_button_while_space_is_held_cancels_active_and_keyup_activation()
+    {
+        var disabled = new State<bool>(false);
+        int keyUp = 0, clicks = 0;
+        var root = new UIRoot();
+        root.Mount(new Lambda
+        {
+            Render = () => new Button
+            {
+                Id = "b",
+                Disabled = disabled.Value,
+                OnKeyUp = _ => ++keyUp,
+                OnClick = _ => ++clicks,
+            },
+        });
+
+        var b = root.RootElement.ById("b");
+        Assert.True(b.Focus());
+        root.Input.DispatchKey(TestUtil.KeyDown(PhysicalKey.Space));
+        Assert.True(b.States.HasFlag(PseudoStates.Active));
+
+        disabled.Value = true;
+        root.RunFrame();
+
+        Assert.False(b.IsFocused);
+        Assert.False(b.States.HasFlag(PseudoStates.Active));
+
+        root.Input.DispatchKey(TestUtil.KeyUp(PhysicalKey.Space));
+        Assert.Equal(0, keyUp);
+        Assert.Equal(0, clicks);
+    }
+
+    [Fact]
+    public void Dynamically_disabled_focused_input_clears_focus_detaches_ime_and_ignores_keys()
+    {
+        var disabled = new State<bool>(false);
+        int keyDown = 0, blur = 0;
+        var root = new UIRoot();
+        var textInput = new RecordingTextInputMethod();
+        root.Input.TextInputMethod = textInput;
+        root.Mount(new Lambda
+        {
+            Render = () => new Input
+            {
+                Id = "in",
+                Disabled = disabled.Value,
+                OnKeyDown = _ => ++keyDown,
+                OnBlur = _ => ++blur,
+            },
+        });
+
+        var input = Assert.IsType<InputElement>(root.RootElement.ById("in"));
+        Assert.True(input.Focus());
+        Assert.NotNull(textInput.Client);
+
+        disabled.Value = true;
+        root.RunFrame();
+
+        Assert.False(input.IsFocused);
+        Assert.Null(root.FocusManager.FocusedElement);
+        Assert.Null(textInput.Client);
+        Assert.Equal(1, blur);
+
+        root.Input.DispatchKey(TestUtil.KeyDown(PhysicalKey.KeyA), "a");
+        root.Input.DispatchTextInput("a");
+        Assert.Equal(0, keyDown);
+        Assert.Equal("", input.Value);
+    }
+
+    [Fact]
+    public void Inert_ancestor_on_focused_element_prevents_key_routing_and_clears_focus()
+    {
+        var inert = new State<bool>(false);
+        int keyDown = 0;
+        var root = new UIRoot();
+        root.Mount(new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "panel",
+                Attributes = inert.Value ? new AttributeMap { ["inert"] = "" } : new AttributeMap(),
+                Children = [new Button { Id = "b", OnKeyDown = _ => ++keyDown }],
+            },
+        });
+
+        var b = root.RootElement.ById("b");
+        Assert.True(b.Focus());
+
+        inert.Value = true;
+        root.RunFrame();
+
+        root.Input.DispatchKey(TestUtil.KeyDown(PhysicalKey.Enter));
+        Assert.Equal(0, keyDown);
+        Assert.False(b.IsFocused);
+        Assert.Null(root.FocusManager.FocusedElement);
+    }
+
+    sealed class RecordingTextInputMethod : TextInputMethod
+    {
+        protected override void OnClientChanged(ITextInputClient? oldClient, ITextInputClient? newClient) { }
+    }
 }

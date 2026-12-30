@@ -1011,7 +1011,17 @@ public sealed partial class InputManager
                 return true;
             }
             if (!PhysicalKeys.IsModifier(raw.Key)) _root.FocusManager.LastInteractionWasKeyboard = true;
-            var target = nativeTarget ?? _root.FocusManager.FocusedElement ?? _root.RootElement;
+            Element? focused = null;
+            if (nativeTarget is null)
+            {
+                focused = _root.FocusManager.FocusedElement;
+                if (focused is not null && !focused.IsFocusable)
+                {
+                    _root.FocusManager.ClearFocus();
+                    focused = _root.FocusManager.FocusedElement;
+                }
+            }
+            var target = nativeTarget ?? focused ?? _root.RootElement;
             var e = new KeyEvent(down ? "keydown" : "keyup")
             {
                 Key = KeyNames.Get(raw, text),
