@@ -742,6 +742,156 @@ public class WindowBackdropAndChromeTests
     }
 
     [Fact]
+    public void Win32_display_affinity_nudge_action_respects_visibility_minimization_and_reentrancy()
+    {
+        // 正常可见且非重入：立即同步轻推（#315）
+        Assert.Equal(
+            Win32DisplayAffinityNudgeAction.NudgeNow,
+            Win32WindowChromeLogic.ResolveDisplayAffinityNudgeAction(
+                isClosed: false, hasHandle: true, isVisible: true, isWindowVisible: true,
+                isMinimized: false, hasNonEmptyClientArea: true, isInPaint: false,
+                isInSizeMessage: false, isInInteractiveResize: false));
+
+        // 已关闭或句柄为空：不执行
+        Assert.Equal(
+            Win32DisplayAffinityNudgeAction.None,
+            Win32WindowChromeLogic.ResolveDisplayAffinityNudgeAction(
+                isClosed: true, hasHandle: true, isVisible: true, isWindowVisible: true,
+                isMinimized: false, hasNonEmptyClientArea: true, isInPaint: false,
+                isInSizeMessage: false, isInInteractiveResize: false));
+        Assert.Equal(
+            Win32DisplayAffinityNudgeAction.None,
+            Win32WindowChromeLogic.ResolveDisplayAffinityNudgeAction(
+                isClosed: false, hasHandle: false, isVisible: true, isWindowVisible: true,
+                isMinimized: false, hasNonEmptyClientArea: true, isInPaint: false,
+                isInSizeMessage: false, isInInteractiveResize: false));
+
+        // 隐藏、最小化、空客户区或交互式移动/缩放模态循环：推迟到重新可见/还原/退出拖拽
+        Assert.Equal(
+            Win32DisplayAffinityNudgeAction.DeferUntilVisible,
+            Win32WindowChromeLogic.ResolveDisplayAffinityNudgeAction(
+                isClosed: false, hasHandle: true, isVisible: false, isWindowVisible: true,
+                isMinimized: false, hasNonEmptyClientArea: true, isInPaint: false,
+                isInSizeMessage: false, isInInteractiveResize: false));
+        Assert.Equal(
+            Win32DisplayAffinityNudgeAction.DeferUntilVisible,
+            Win32WindowChromeLogic.ResolveDisplayAffinityNudgeAction(
+                isClosed: false, hasHandle: true, isVisible: true, isWindowVisible: false,
+                isMinimized: false, hasNonEmptyClientArea: true, isInPaint: false,
+                isInSizeMessage: false, isInInteractiveResize: false));
+        Assert.Equal(
+            Win32DisplayAffinityNudgeAction.DeferUntilVisible,
+            Win32WindowChromeLogic.ResolveDisplayAffinityNudgeAction(
+                isClosed: false, hasHandle: true, isVisible: true, isWindowVisible: true,
+                isMinimized: true, hasNonEmptyClientArea: true, isInPaint: false,
+                isInSizeMessage: false, isInInteractiveResize: false));
+        Assert.Equal(
+            Win32DisplayAffinityNudgeAction.DeferUntilVisible,
+            Win32WindowChromeLogic.ResolveDisplayAffinityNudgeAction(
+                isClosed: false, hasHandle: true, isVisible: true, isWindowVisible: true,
+                isMinimized: false, hasNonEmptyClientArea: false, isInPaint: false,
+                isInSizeMessage: false, isInInteractiveResize: false));
+        Assert.Equal(
+            Win32DisplayAffinityNudgeAction.DeferUntilVisible,
+            Win32WindowChromeLogic.ResolveDisplayAffinityNudgeAction(
+                isClosed: false, hasHandle: true, isVisible: true, isWindowVisible: true,
+                isMinimized: false, hasNonEmptyClientArea: true, isInPaint: false,
+                isInSizeMessage: false, isInInteractiveResize: true));
+
+        // 正在 WM_PAINT 或 WM_SIZE 重入：立刻投递到当前消息之后
+        Assert.Equal(
+            Win32DisplayAffinityNudgeAction.PostNow,
+            Win32WindowChromeLogic.ResolveDisplayAffinityNudgeAction(
+                isClosed: false, hasHandle: true, isVisible: true, isWindowVisible: true,
+                isMinimized: false, hasNonEmptyClientArea: true, isInPaint: true,
+                isInSizeMessage: false, isInInteractiveResize: false));
+        Assert.Equal(
+            Win32DisplayAffinityNudgeAction.PostNow,
+            Win32WindowChromeLogic.ResolveDisplayAffinityNudgeAction(
+                isClosed: false, hasHandle: true, isVisible: true, isWindowVisible: true,
+                isMinimized: false, hasNonEmptyClientArea: true, isInPaint: false,
+                isInSizeMessage: true, isInInteractiveResize: false));
+    }
+
+    [Fact]
+    public void Win32_display_affinity_nudge_candidates_shrink_normal_by_1px_and_maximized_past_frame_inset()
+    {
+        // 普通窗口（600x400 客户区 + 8px 边框 / 31px 标题栏）：主候选高度 -1px，备用 +1px（#315）
+        var normal = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
+            windowWidth: 616, windowHeight: 439, clientWidth: 600, clientHeight: 400,
+            rightFrameInset: 8, bottomFrameInset: 8, isMaximized: false);
+        Assert.True(normal.HasPrimary);
+        Assert.Equal((616, 438), (normal.PrimaryWidth, normal.PrimaryHeight));
+        Assert.True(normal.HasFallback);
+        Assert.Equal((616, 440), (normal.FallbackWidth, normal.FallbackHeight));
+
+        // 1px 高的普通窗口不能缩成 0px 客户区，主候选改为 +1px 高度
+        var tiny = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
+            windowWidth: 616, windowHeight: 40, clientWidth: 600, clientHeight: 1,
+            rightFrameInset: 8, bottomFrameInset: 8, isMaximized: false);
+        Assert.True(tiny.HasPrimary);
+        Assert.Equal((616, 41), (tiny.PrimaryWidth, tiny.PrimaryHeight));
+        Assert.True(tiny.HasFallback);
+        Assert.Equal((617, 40), (tiny.FallbackWidth, tiny.FallbackHeight));
+
+        // 最大化窗口（100% DPI，8px 外框位于工作区外）：单缩 1px 无法改变客户区，须越过底部外框（8 + 1 = 9px）
+        var max100 = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
+            windowWidth: 1936, windowHeight: 1056, clientWidth: 1920, clientHeight: 1017,
+            rightFrameInset: 8, bottomFrameInset: 8, isMaximized: true);
+        Assert.True(max100.HasPrimary);
+        Assert.Equal((1936, 1047), (max100.PrimaryWidth, max100.PrimaryHeight));
+        Assert.True(max100.HasFallback);
+        Assert.Equal((1927, 1056), (max100.FallbackWidth, max100.FallbackHeight));
+
+        // 最大化扩展客户区（200% DPI，16px 外框 + 自动隐藏任务栏底部 2px 触发带 -> bottomFrameInset = 18）：
+        // 验证与 ComputeMaximizedExtendedClientRect 联动时，主候选确实改变了客户区高度，而 1px 缩减不会。
+        const int workLeft = 0, workTop = 0, workRight = 3840, workBottom = 2160;
+        const int origLeft = -16, origTop = -16, origRight = 3856, origBottom = 2176;
+        var origClient = Win32WindowChromeLogic.ComputeMaximizedExtendedClientRect(
+            origLeft, origTop, origRight, origBottom, workLeft, workTop, workRight, workBottom, autoHideTaskbarEdge: 4);
+        Assert.Equal(2158, origClient.Bottom - origClient.Top);
+
+        // 只缩 1px：仍被钳回工作区 - 2px，客户区高度纹丝不动
+        var onePxClient = Win32WindowChromeLogic.ComputeMaximizedExtendedClientRect(
+            origLeft, origTop, origRight, origBottom - 1, workLeft, workTop, workRight, workBottom, autoHideTaskbarEdge: 4);
+        Assert.Equal(origClient.Bottom - origClient.Top, onePxClient.Bottom - onePxClient.Top);
+
+        // 使用候选高度：底部越过 18px 差值，客户区高度实际缩减 1px
+        int rightInset = origRight - origClient.Right;
+        int bottomInset = origBottom - origClient.Bottom;
+        var max200 = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
+            origRight - origLeft, origBottom - origTop,
+            origClient.Right - origClient.Left, origClient.Bottom - origClient.Top,
+            rightInset, bottomInset, isMaximized: true);
+        Assert.True(max200.HasPrimary);
+        int nudgedBottom = origTop + max200.PrimaryHeight;
+        var nudgedClient = Win32WindowChromeLogic.ComputeMaximizedExtendedClientRect(
+            origLeft, origTop, origRight, nudgedBottom, workLeft, workTop, workRight, workBottom, autoHideTaskbarEdge: 4);
+        Assert.Equal(origClient.Bottom - origClient.Top - 1, nudgedClient.Bottom - nudgedClient.Top);
+
+        // 无边框最大化（外框厚度 0）：主候选高度 -1px，备用宽度 -1px
+        var maxBorderless = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
+            windowWidth: 1920, windowHeight: 1040, clientWidth: 1920, clientHeight: 1040,
+            rightFrameInset: 0, bottomFrameInset: 0, isMaximized: true);
+        Assert.True(maxBorderless.HasPrimary);
+        Assert.Equal((1920, 1039), (maxBorderless.PrimaryWidth, maxBorderless.PrimaryHeight));
+        Assert.Equal((1919, 1040), (maxBorderless.FallbackWidth, maxBorderless.FallbackHeight));
+
+        // 极矮最大化窗口（bottomFrameInset + 1 >= clientHeight）：改推宽度，不把客户区压成 <= 0
+        var narrowMax = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
+            windowWidth: 200, windowHeight: 20, clientWidth: 184, clientHeight: 5,
+            rightFrameInset: 8, bottomFrameInset: 8, isMaximized: true);
+        Assert.True(narrowMax.HasPrimary);
+        Assert.Equal((191, 20), (narrowMax.PrimaryWidth, narrowMax.PrimaryHeight));
+
+        // 空/非法尺寸返回 HasPrimary = false
+        var empty = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
+            windowWidth: 0, windowHeight: 0, clientWidth: 0, clientHeight: 0,
+            rightFrameInset: 8, bottomFrameInset: 8, isMaximized: false);
+        Assert.False(empty.HasPrimary);
+    }
+
+    [Fact]
     public void Mac_sharing_type_maps_exclude_from_capture_flag()
     {
         Assert.Equal(0UL, MacWindowChromeLogic.SharingNone);
