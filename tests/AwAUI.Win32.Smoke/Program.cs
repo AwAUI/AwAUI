@@ -129,7 +129,7 @@ internal static unsafe class Program
         win.Events = events;
         if (!win.Capabilities.HasFlag(WindowCapabilities.ExcludeFromCapture))
         {
-            Console.WriteLine("    [SKIP] 10.1 ExcludeFromCapture unsupported on this Windows build");
+            Console.WriteLine("    [SKIP] 11.1 ExcludeFromCapture unsupported on this Windows build");
             return;
         }
 
@@ -144,23 +144,23 @@ internal static unsafe class Program
         int resizesBefore = events.Resizes;
         long genBefore = surface.PresentationResetGeneration;
 
-        Check(win.SetExcludeFromCapture(true), "10.1 SetExcludeFromCapture(true) succeeds on visible window");
-        Check(win.SetExcludeFromCapture(false), "10.2 SetExcludeFromCapture(false) succeeds on visible window");
+        Check(win.SetExcludeFromCapture(true), "11.1 SetExcludeFromCapture(true) succeeds on visible window");
+        Check(win.SetExcludeFromCapture(false), "11.2 SetExcludeFromCapture(false) succeeds on visible window");
         Pump(50);
 
         RECT rectAfter;
         NativeSmoke.GetWindowRect(win.Handle, &rectAfter);
         Check(rectAfter.Width == rectBefore.Width && rectAfter.Height == rectBefore.Height,
-            "10.3 normal window outer size preserved after display-affinity nudge",
+            "11.3 normal window outer size preserved after display-affinity nudge",
             $"before={rectBefore.Width}x{rectBefore.Height} after={rectAfter.Width}x{rectAfter.Height}");
         Check(win.ClientPixelSize == clientBefore,
-            "10.4 normal window client size preserved after display-affinity nudge",
+            "11.4 normal window client size preserved after display-affinity nudge",
             $"before={clientBefore} after={win.ClientPixelSize}");
         Check(events.Resizes == resizesBefore,
-            "10.5 transient display-affinity nudge emits no spurious OnResized callbacks",
+            "11.5 transient display-affinity nudge emits no spurious OnResized callbacks",
             $"before={resizesBefore} after={events.Resizes}");
         Check(surface.PresentationResetGeneration >= genBefore + 2,
-            "10.6 PresentationResetGeneration incremented for both transitions",
+            "11.6 PresentationResetGeneration incremented for both transitions",
             $"before={genBefore} after={surface.PresentationResetGeneration}");
 
         // 2. 最大化窗口：切换后仍保持最大化与原尺寸，不派发伪造 OnResized
@@ -170,17 +170,17 @@ internal static unsafe class Program
         clientBefore = win.ClientPixelSize;
         resizesBefore = events.Resizes;
 
-        Check(win.SetExcludeFromCapture(true), "10.7 SetExcludeFromCapture(true) succeeds on maximized window");
-        Check(win.SetExcludeFromCapture(false), "10.8 SetExcludeFromCapture(false) succeeds on maximized window");
+        Check(win.SetExcludeFromCapture(true), "11.7 SetExcludeFromCapture(true) succeeds on maximized window");
+        Check(win.SetExcludeFromCapture(false), "11.8 SetExcludeFromCapture(false) succeeds on maximized window");
         Pump(50);
 
         NativeSmoke.GetWindowRect(win.Handle, &rectAfter);
-        Check(win.WindowState == WindowState.Maximized, "10.9 maximized window remains maximized after nudge", win.WindowState.ToString());
+        Check(win.WindowState == WindowState.Maximized, "11.9 maximized window remains maximized after nudge", win.WindowState.ToString());
         Check(rectAfter.Width == rectBefore.Width && rectAfter.Height == rectBefore.Height && win.ClientPixelSize == clientBefore,
-            "10.10 maximized window geometry preserved after nudge",
+            "11.10 maximized window geometry preserved after nudge",
             $"win={rectAfter.Width}x{rectAfter.Height} client={win.ClientPixelSize}");
         Check(events.Resizes == resizesBefore,
-            "10.11 maximized display-affinity nudge emits no spurious OnResized callbacks",
+            "11.11 maximized display-affinity nudge emits no spurious OnResized callbacks",
             $"before={resizesBefore} after={events.Resizes}");
 
         // 3. 隐藏期间切换：延迟到再次 Show() 后补做轻推并递增 PresentationResetGeneration
@@ -188,14 +188,14 @@ internal static unsafe class Program
         Pump(60);
         win.Hide();
         Pump(40);
-        Check(win.SetExcludeFromCapture(true), "10.12 SetExcludeFromCapture(true) succeeds while hidden");
+        Check(win.SetExcludeFromCapture(true), "11.12 SetExcludeFromCapture(true) succeeds while hidden");
         long genWhileHidden = surface.PresentationResetGeneration;
         win.Show();
         Pump(80);
         Check(surface.PresentationResetGeneration > genWhileHidden,
-            "10.13 deferred display-affinity nudge runs and resets presentation after Show()",
+            "11.13 deferred display-affinity nudge runs and resets presentation after Show()",
             $"hidden={genWhileHidden} shown={surface.PresentationResetGeneration}");
-        Check(win.SetExcludeFromCapture(false), "10.14 SetExcludeFromCapture(false) restores default affinity");
+        Check(win.SetExcludeFromCapture(false), "11.14 SetExcludeFromCapture(false) restores default affinity");
         win.Close();
         Pump(50);
     }

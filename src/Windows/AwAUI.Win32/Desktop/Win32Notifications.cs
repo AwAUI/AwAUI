@@ -406,7 +406,8 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
 
             string clsidText = Win32NotificationLogic.FormatClsid(activatorClsid);
             string? existingActivator = TryReadRegistryString(key, "CustomActivator");
-            if (!string.Equals(existingActivator, clsidText, StringComparison.OrdinalIgnoreCase))
+            // Preserve a custom activator registered by the application installer.
+            if (string.IsNullOrWhiteSpace(existingActivator))
                 _ = TryWriteRegistryString(key, "CustomActivator", clsidText);
 
             if (!string.IsNullOrWhiteSpace(iconUri))
@@ -520,8 +521,7 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
         try
         {
             // UI 线程运行 Win32 消息循环，初始化 STA 后 COM 会通过该线程消息泵派发跨进程激活请求
-            if (!_platform.EnsureOleInitialized())
-                _ = WinRt.RoInitialize(0);
+            _ = _platform.EnsureOleInitialized();
 
             factory = Win32NotificationComObjects.CreateActivatorClassFactory(_activatorSink.Invoke);
             Guid targetClsid = clsid;
@@ -604,6 +604,9 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
         }
     }
 
+    [DllImport("combase.dll", ExactSpelling = true)]
+    static extern void RoUninitialize();
+
     bool TryShowWinRtToast(string notificationId, NotificationRequest request, string? iconFileUri)
     {
         if (!EnsureAumidAndActivatorReady(out string aumid, out bool isPackaged))
@@ -618,9 +621,10 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
         IntPtr notifier = IntPtr.Zero;
         ActiveToastHandle? handle = null;
         long generation = 0;
+        bool initialized = false;
         try
         {
-            _ = WinRt.RoInitialize(0); // RO_INIT_SINGLETHREADED (RPC_E_CHANGED_MODE 也可继续)
+            initialized = WinRt.RoInitialize(0) >= 0; // RO_INIT_SINGLETHREADED (RPC_E_CHANGED_MODE 也可继续)
 
             if (!WinRt.TryActivate("Windows.Data.Xml.Dom.XmlDocument", out xmlDoc)) return false;
             if (!WinRt.TryQueryInterface(xmlDoc, Win32NotificationLogic.IID_IXmlDocumentIO, out xmlDocIo)) return false;
@@ -650,8 +654,7 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
                 {
                     var putTag = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)toast2)[Win32NotificationLogic.SlotToastPutTag];
                     var putGroup = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)toast2)[Win32NotificationLogic.SlotToastPutGroup];
-                    _ = putTag(toast2, hTag);
-                    _ = putGroup(toast2, hGroup);
+                    if (putTag(toast2, hTag) < 0 || putGroup(toast2, hGroup) < 0) return false;
                 }
                 finally
                 {
@@ -682,8 +685,10 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
             // 在 Show 之前登记状态并挂接 WinRT Activated / Dismissed / Failed 事件，避免竞态丢事件
             generation = _toastTracker.Register(notificationId, request.Payload);
             handle = AttachToastEvents(notificationId, generation, toast);
-            IntPtr toastToShow = toast;
-            toast = IntPtr.Zero; // 所有权已转移给 handle
+            // Keep the factory reference until Show returns. Concurrent Close/replace
+            // can release the handle as soon as it is published.
+            var addRef = (delegate* unmanaged[Stdcall]<IntPtr, uint>)(*(IntPtr**)toast)[1];
+            _ = addRef(toast);
 
             ActiveToastHandle? replaced = null;
             lock (_gate)
@@ -695,7 +700,7 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
             replaced?.DetachAndRelease();
 
             var show = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)(*(IntPtr**)notifier)[Win32NotificationLogic.SlotToastNotifierShow];
-            if (show(notifier, toastToShow) >= 0)
+            if (show(notifier, toast) >= 0)
                 return true;
 
             // Show 失败：回滚句柄与状态记录
@@ -725,6 +730,7 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
             WinRt.Release(toastFactory);
             WinRt.Release(xmlDocIo);
             WinRt.Release(xmlDoc);
+            if (initialized) RoUninitialize();
         }
     }
 
@@ -775,9 +781,10 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
     {
         IntPtr statics2 = IntPtr.Zero;
         IntPtr history = IntPtr.Zero;
+        bool initialized = false;
         try
         {
-            _ = WinRt.RoInitialize(0);
+            initialized = WinRt.RoInitialize(0) >= 0;
             if (!WinRt.TryGetActivationFactory("Windows.UI.Notifications.ToastNotificationManager", Win32NotificationLogic.IID_IToastNotificationManagerStatics2, out statics2))
                 return false;
             var getHistory = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)statics2)[Win32NotificationLogic.SlotManagerGetHistory];
@@ -813,6 +820,7 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
         {
             WinRt.Release(history);
             WinRt.Release(statics2);
+            if (initialized) RoUninitialize();
         }
     }
 
@@ -820,9 +828,10 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
     {
         IntPtr statics2 = IntPtr.Zero;
         IntPtr history = IntPtr.Zero;
+        bool initialized = false;
         try
         {
-            _ = WinRt.RoInitialize(0);
+            initialized = WinRt.RoInitialize(0) >= 0;
             if (!WinRt.TryGetActivationFactory("Windows.UI.Notifications.ToastNotificationManager", Win32NotificationLogic.IID_IToastNotificationManagerStatics2, out statics2))
                 return false;
             var getHistory = (delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)(*(IntPtr**)statics2)[Win32NotificationLogic.SlotManagerGetHistory];
@@ -848,6 +857,7 @@ internal sealed unsafe class Win32NotificationService : NotificationService, IDi
         {
             WinRt.Release(history);
             WinRt.Release(statics2);
+            if (initialized) RoUninitialize();
         }
     }
 
