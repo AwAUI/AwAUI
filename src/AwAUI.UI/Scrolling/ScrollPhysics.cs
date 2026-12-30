@@ -100,9 +100,20 @@ public abstract class ScrollPhysics
     /// 返回无相位精确滚轮（高分辨率滚轮、远程桌面等）的帧间插值动画参数。
     /// <paramref name="elapsedMs"/> 为距上一次精确滚轮事件的时间间隔（毫秒）；没有前序事件（首事件）时为
     /// <see cref="double.PositiveInfinity"/>。默认在间隔处于 (0, 80] ms 时按间隔钳制到 [8, 50] ms 线性插值，
-    /// 否则取 16 ms 线性插值。返回的 <see cref="ScrollAnimation.Duration"/> ≤ 0 表示立即跳到目标。
+    /// 否则取 16 ms 线性插值。浏览器的首个和高频像素事件直接跟随。返回的 <see cref="ScrollAnimation.Duration"/> ≤ 0 表示立即跳到目标。
     /// </summary>
-    public virtual ScrollAnimation GetPreciseWheelAnimation(double elapsedMs) => DefaultPreciseWheelAnimation(elapsedMs);
+    public virtual ScrollAnimation GetPreciseWheelAnimation(double elapsedMs) =>
+        OperatingSystem.IsBrowser() ? BrowserPreciseWheelAnimation(elapsedMs, 0) : DefaultPreciseWheelAnimation(elapsedMs);
+
+    internal static ScrollAnimation BrowserPreciseWheelAnimation(double elapsedMs, double previousMs)
+    {
+        // DOM 已包含系统惯性。首包和高频输入直接跟随，只有较慢的输入才需要在两帧间补点。
+        // 用相邻两次间隔的均值抵消主线程忙时出现的一长一短。25 ms 位于 60 Hz 和 30 Hz 的周期中间。
+        if (!(elapsedMs > 0 && elapsedMs <= DesktopPhysics.PreciseWheelNewGestureMs)) return ScrollAnimation.Instant;
+        if (previousMs > 0 && previousMs <= DesktopPhysics.PreciseWheelNewGestureMs)
+            elapsedMs = (previousMs + elapsedMs) * 0.5;
+        return elapsedMs <= 25 ? ScrollAnimation.Instant : DefaultPreciseWheelAnimation(elapsedMs);
+    }
 
     internal static ScrollAnimation DefaultPreciseWheelAnimation(double elapsedMs)
     {

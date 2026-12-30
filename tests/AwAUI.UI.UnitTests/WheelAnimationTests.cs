@@ -9,6 +9,109 @@ public class WheelAnimationTests
 {
     static readonly Point Inside = new(100, 100);
 
+    [Theory]
+    [InlineData(8)]
+    [InlineData(16)]
+    [InlineData(33)]
+    public void Notches_arriving_just_before_each_frame_keep_moving_on_both_axes(double intervalMs)
+    {
+        var (host, window, clock) = Create(new ListApp(), css: ScrollSupport.Css + ".row { width: 600px; }");
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+        var connection = new RecordingConnection();
+        c.NestedConnection = connection;
+        // 浏览器通常在 rAF 之前派发 wheel。如果每次都从上一帧重新起步，连续输入期间将完全不动。
+        window.WheelNotches(Inside, 0.25f, right: 0.125f);
+        for (int i = 1; i < 12; i++)
+        {
+            var before = c.Offset;
+            clock.Advance(TimeSpan.FromMilliseconds(intervalMs));
+            window.WheelNotches(Inside, 0.25f, right: 0.125f);
+            host.RunFrame();
+            Assert.True(c.Offset.X > before.X && c.Offset.Y > before.Y);
+        }
+        Settle(host, clock);
+        Assert.Equal(new Point(150, 300), c.Offset);
+        Assert.Equal(12, connection.PostScrollCalls.Count);
+        Assert.All(connection.PostScrollCalls, call => Assert.Equal(new System.Numerics.Vector2(12.5f, 25), call.Consumed));
+        Assert.Equal(FullRaster(host), Pixels(window));
+    }
+
+    [Fact]
+    public void Wheel_reversal_discards_only_the_pending_distance_on_the_reversed_axis()
+    {
+        var (host, window, clock) = Create(new ListApp(), css: ScrollSupport.Css + ".row { width: 600px; }");
+        var c = host.Root.RootElement.ById("scroller").ScrollController;
+        window.WheelNotches(Inside, 1, right: 1);
+        Step(host, clock, 32);
+        float before = c.Offset.Y;
+        Assert.InRange(before, 26, 74);
+        clock.Advance(TimeSpan.FromMilliseconds(16));
+        window.WheelNotches(Inside, -0.25f);
+        Step(host, clock);
+        Assert.True(c.Offset.Y < before);
+        Settle(host, clock);
+        Assert.Equal(before - 25, c.Offset.Y, 3);
+        Assert.Equal(100, c.Offset.X, 3);
+    }
+
+    [Theory]
+    [InlineData(double.PositiveInfinity, 0)]
+    [InlineData(0, 0)]
+    [InlineData(8.33, 0)]
+    [InlineData(16.67, 0)]
+    [InlineData(33, 33)]
+    [InlineData(75, 50)]
+    [InlineData(100, 0)]
+    public void Browser_precise_wheel_only_interpolates_slow_samples(double intervalMs, double durationMs)
+    {
+        var animation = ScrollPhysics.BrowserPreciseWheelAnimation(intervalMs, double.PositiveInfinity);
+        Assert.Equal(TimeSpan.FromMilliseconds(durationMs), animation.Duration);
+    }
+
+    [Theory]
+    [InlineData(16, 28, 0)]
+    [InlineData(28, 5, 0)]
+    [InlineData(47, 19, 33)]
+    [InlineData(33, 95, 0)]
+    public void Browser_precise_wheel_tolerates_dispatch_jitter_and_resets_after_a_pause(double previous, double interval, double ms)
+    {
+        Assert.Equal(TimeSpan.FromMilliseconds(ms), ScrollPhysics.BrowserPreciseWheelAnimation(interval, previous).Duration);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Precise_input_keeps_a_misclassified_first_wheel_sample_and_the_untouched_axis(bool instant)
+    {
+        var ctl = new ScrollController { PreciseWheelAnimation = instant ? ScrollAnimation.Instant : null };
+        var (host, window, clock) = Create(new ListApp { Controller = ctl }, css: ScrollSupport.Css + ".row { width: 600px; }");
+        var connection = new RecordingConnection();
+        ctl.NestedConnection = connection;
+        window.WheelNotches(Inside, 0.4f, right: 0.5f);
+        Step(host, clock);
+        window.TrackpadScroll(Inside, 31, 0, ScrollPhase.None);
+        window.TrackpadScroll(Inside, 25, 0, ScrollPhase.None);
+        Settle(host, clock);
+        Assert.Equal(96, ctl.OffsetY, 3);
+        Assert.Equal(50, ctl.OffsetX, 3);
+        Assert.Equal(31, connection.PostScrollCalls[1].Consumed.Y, 3);
+        Assert.Equal(25, connection.PostScrollCalls[2].Consumed.Y, 3);
+    }
+
+    [Fact]
+    public void Precise_input_cancels_a_programmatic_target_instead_of_adding_to_it()
+    {
+        var ctl = new ScrollController { PreciseWheelAnimation = ScrollAnimation.Instant };
+        var (host, window, clock) = Create(new ListApp { Controller = ctl });
+        var animation = ctl.ScrollTo(0, 500, new ScrollAnimation(TimeSpan.FromMilliseconds(200), ScrollEasing.Linear));
+        Step(host, clock, 20);
+        Assert.Equal(50, ctl.OffsetY, 3);
+        window.TrackpadScroll(Inside, 12, 0, ScrollPhase.None);
+        Settle(host, clock);
+        Assert.True(animation.IsCompleted);
+        Assert.Equal(62, ctl.OffsetY, 3);
+    }
+
     sealed class CustomDesktopPhysics : DesktopPhysics
     {
         public ScrollAnimation Wheel { get; init; } = ScrollAnimation.DefaultWheel;

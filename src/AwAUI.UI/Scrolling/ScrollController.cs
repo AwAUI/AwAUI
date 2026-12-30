@@ -94,6 +94,7 @@ public sealed class ScrollController
     internal Vector2 _edgeVelocity;
     internal double _edgeSampleAt = double.NegativeInfinity;
     internal double _lastPreciseWheelAt = double.NegativeInfinity;
+    internal double _previousWheelIntervalMs;
 
     // 吸附（scroll-snap-*）：用户输入引起的一段运动（惯性、滚轮动画、拖动、触控板手势）结束后尝试一次吸附；
     // 吸附自己的平滑动画结束时它已经为 false，不会反复吸附。
@@ -211,7 +212,7 @@ public sealed class ScrollController
     /// <summary>
     /// 无相位精确滚轮（高分辨率滚轮、远程桌面等）的平滑动画参数；为 null 时依次回退到
     /// <see cref="RenderPipeline.PreciseWheelAnimation"/> 与当前 <see cref="ScrollPhysics.GetPreciseWheelAnimation"/>
-    /// （默认按事件间隔在 8–50 ms 间线性插值，首事件 16 ms）。
+    /// （默认按事件间隔在 8–50 ms 间线性插值，首事件 16 ms。浏览器首事件及高频输入直接跟随）。
     /// 当 <see cref="RenderPipeline.SmoothScrolling"/> 为 false 时不生效；不影响带相位的触控板滚动。
     /// </summary>
     public ScrollAnimation? PreciseWheelAnimation { get; set; }

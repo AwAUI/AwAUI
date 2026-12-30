@@ -360,11 +360,18 @@ internal sealed class ScrollManager
         ?? (c.Physics ?? _p.DefaultScrollPhysics)?.GetWheelAnimation()
         ?? ScrollAnimation.DefaultWheel;
 
-    ScrollAnimation ResolvePreciseWheelAnimation(ScrollController c, double elapsedMs) =>
-        c.PreciseWheelAnimation
-        ?? _p.PreciseWheelAnimation
-        ?? (c.Physics ?? _p.DefaultScrollPhysics)?.GetPreciseWheelAnimation(elapsedMs)
-        ?? ScrollPhysics.DefaultPreciseWheelAnimation(elapsedMs);
+    ScrollAnimation ResolvePreciseWheelAnimation(ScrollController c, double elapsedMs)
+    {
+        if ((c.PreciseWheelAnimation ?? _p.PreciseWheelAnimation) is { } custom) return custom;
+        var physics = c.Physics ?? _p.DefaultScrollPhysics ?? ScrollPhysics.None;
+        if (OperatingSystem.IsBrowser() && ReferenceEquals(physics, ScrollPhysics.None))
+        {
+            double previous = c._previousWheelIntervalMs;
+            c._previousWheelIntervalMs = elapsedMs;
+            return ScrollPhysics.BrowserPreciseWheelAnimation(elapsedMs, previous);
+        }
+        return physics.GetPreciseWheelAnimation(elapsedMs) ?? ScrollPhysics.None.GetPreciseWheelAnimation(elapsedMs);
+    }
 
     /// <summary>
     /// 按增量滚动：平滑时叠加到进行中的平滑动画的目标上（滚轮、键盘）。<paramref name="source"/> 不是
@@ -412,24 +419,9 @@ internal sealed class ScrollManager
         else
         {
             double now = Now;
-            if (dx != 0)
-            {
-                double from = c._x;
-                double baseTarget = c._simX is SmoothScrollSimulation s ? s.Target : c._x;
-                double target = c.Clamp(baseTarget + dx, 0);
-                c._simX = target != from ? new SmoothScrollSimulation(from, target, duration, easing) : null;
-                c._simStartX = now;
-                consumedX = target - from;
-            }
-            if (dy != 0)
-            {
-                double from = c._y;
-                double baseTarget = c._simY is SmoothScrollSimulation s ? s.Target : c._y;
-                double target = c.Clamp(baseTarget + dy, 1);
-                c._simY = target != from ? new SmoothScrollSimulation(from, target, duration, easing) : null;
-                c._simStartY = now;
-                consumedY = target - from;
-            }
+            bool wheel = source == ScrollSource.Wheel;
+            if (dx != 0) consumedX = Retarget(c, 0, dx, now, duration, easing, wheel);
+            if (dy != 0) consumedY = Retarget(c, 1, dy, now, duration, easing, wheel);
             c._lastActivity = now;
             Activate(c);
         }
@@ -445,6 +437,25 @@ internal sealed class ScrollManager
         {
             c._snapEligible = true;
         }
+    }
+
+    static double Retarget(ScrollController c, int axis, double delta, double now, TimeSpan duration, ScrollEasing easing, bool wheel)
+    {
+        double current = axis == 0 ? c._x : c._y;
+        double from = current, origin = PendingTarget(c, axis);
+        if (wheel && origin != current)
+        {
+            // wheel 常在下一帧绘制前到达。保留两次输入之间已走过的距离，否则连续输入会反复把动画重置到上一帧。
+            // 反向滚动从屏幕上的位置接管，丢弃旧方向尚未显示的余量。
+            if ((origin - current) * delta < 0) origin = current;
+            else from = c.Clamp(SimulatedOffset(c, axis, now), axis);
+        }
+        double target = c.Clamp(origin + delta, axis);
+        var next = target != current ? new SmoothScrollSimulation(from, target, duration, easing) { FromWheel = wheel } : null;
+        if (axis == 0) { c._simX = next; c._simStartX = now; }
+        else { c._simY = next; c._simStartY = now; }
+        // 嵌套容器只应收到本次实际接收的增量。
+        return target - origin;
     }
 
     /// <summary>
@@ -493,8 +504,14 @@ internal sealed class ScrollManager
         double fromY = SimulatedOffset(c, 1, now);
         // 触控板可能把对角线拆成先横后纵的事件。没有新增量的轴不能被另一轴的事件打断，
         // 否则已经排队的几十像素会在半路被冻结。
-        double baseX = c._preciseWheelX ? c._wheelSegmentX.Target : fromX;
-        double baseY = c._preciseWheelY ? c._wheelSegmentY.Target : fromY;
+        // 首包可能恰好被识别成按格滚轮。后续样本明确是精确设备时，接续这一串输入的目标，
+        // 不继承程序滚动、键盘或吸附的目标，也不打断另一轴未完成的滚轮动画。
+        bool wheelX = !hasPhase && c._simX is SmoothScrollSimulation { FromWheel: true };
+        bool wheelY = !hasPhase && c._simY is SmoothScrollSimulation { FromWheel: true };
+        double baseX = c._preciseWheelX || wheelX ? PendingTarget(c, 0) : fromX;
+        double baseY = c._preciseWheelY || wheelY ? PendingTarget(c, 1) : fromY;
+        if (wheelX && (baseX - c._x) * dx < 0) fromX = c._x;
+        if (wheelY && (baseY - c._y) * dy < 0) fromY = c._y;
         c.CompleteAnimation();
         double last = c._lastPreciseWheelAt;
         c._lastPreciseWheelAt = now;
@@ -517,9 +534,9 @@ internal sealed class ScrollManager
         bool hitX = overpan && bounceX && (_momentumHitX || StartOverpan(c, 0, now, fromX, inputBaseX + dx, impactDuration));
         bool hitY = overpan && bounceY && (_momentumHitY || StartOverpan(c, 1, now, fromY, inputBaseY + dy, impactDuration));
         if (hitX) { _momentumHitX = true; c._preciseWheelX = false; dx = 0; }
-        else c._simX = null;
+        else if (dx != 0 || !wheelX) c._simX = null;
         if (hitY) { _momentumHitY = true; c._preciseWheelY = false; dy = 0; }
-        else c._simY = null;
+        else if (dy != 0 || !wheelY) c._simY = null;
         c._animationIsFling = hitX || hitY;
         double targetX = dx != 0
             ? bounceX && edgePhysics is not null
@@ -560,8 +577,8 @@ internal sealed class ScrollManager
                 c._simStartY = now;
             }
         }
-        double consumedX = dx != 0 ? targetX - fromX : 0;
-        double consumedY = dy != 0 ? targetY - fromY : 0;
+        double consumedX = dx != 0 ? targetX - inputBaseX : 0;
+        double consumedY = dy != 0 ? targetY - inputBaseY : 0;
         c._lastActivity = now;
         Activate(c);
         if (hooks)
