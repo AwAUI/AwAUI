@@ -787,6 +787,8 @@ public sealed partial class DataGrid : Control
 
         var cell = new Div
         {
+            // A component header belongs to its column, even when the column moves.
+            Key = column,
             Class = "aw-datagrid-column-header",
             Style = "position:absolute;top:0;left:" + Pixels(_columnOffsets[index]) + ";width:" + Pixels(_columnWidths[index])
                 + ";height:" + Pixels(headerHeight) + ";box-sizing:border-box;overflow:clip;",

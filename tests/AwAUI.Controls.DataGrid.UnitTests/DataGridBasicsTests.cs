@@ -34,6 +34,34 @@ public class DataGridBasicsTests
         return grid;
     }
 
+    [Theory]
+    [InlineData("AB", "BA")]
+    [InlineData("A", "BA")]
+    [InlineData("AB", "B", "AB")]
+    public void Component_headers_follow_their_columns(params string[] steps)
+    {
+        static DataGridColumn Column(string title) => new DataGridTextColumn
+        {
+            Binding = nameof(Person.Name),
+            Header = new ToolTip { Content = title + " help", Children = [new AwAUI.UI.Text(title)] },
+        };
+
+        var a = Column("A");
+        var b = Column("B");
+        var grid = new DataGrid { Style = "height:200px;width:400px;", ItemsSource = People() };
+        var h = new UIHarness(() => grid);
+        var errors = new List<Exception>();
+        h.Root.UnhandledError += e => errors.Add(e.Exception);
+
+        foreach (string step in steps)
+        {
+            grid.Columns = step.Select(c => c == 'A' ? a : b).ToList();
+            h.Frame();
+            Assert.Empty(errors);
+            Assert.Equal(step.Select(c => c.ToString()), GridTest.HeaderTexts(h));
+        }
+    }
+
     [Fact]
     public void Headers_rows_and_cells_have_their_roles_and_aria_indices()
     {
