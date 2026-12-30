@@ -11,7 +11,8 @@ public class NewLayoutParityTests
 {
     static Harness Open(bool on)
     {
-        var h = new Harness();
+        // 两个独立的调试代理使用相同的目标文字，避免进程序号从 w99 到 w100 时挤动工具栏按钮。
+        var h = new Harness(targetId: "w100");
         h.Open();
         LayoutModeParity.Apply(h.App.Pipeline, on);
         LayoutModeParity.Apply(h.P.Host!.Pipeline, on);
@@ -24,16 +25,9 @@ public class NewLayoutParityTests
 
     static void AssertSame(Harness off, Harness on, string what)
     {
-        // 工具栏右侧的连接状态显示目标窗口的序号（「w1」「w12」，UIDevTools 的进程内计数）：两个装配的文字必然不同、宽度可能不同，
-        // 这一段（状态与把它推到右侧的弹性空白）不比较几何，像素比较排除它在两边的范围
-        static bool Connection(Element e) => e.ClassName is "dt-conn" or "dt-spacer";
-        float scale = (float)off.PanelWindow.RenderScale;
-        var ignore = new[] { off, on }
-            .SelectMany(h => Harness.Descendants(h.PanelRoot).Where(Connection))
-            .Select(e => e.GetBoundingClientRect())
-            .Select(r => new Rect(r.X * scale, r.Y * scale, r.Width * scale, r.Height * scale))
-            .ToList();
-        var panel = LayoutModeParity.Compare(off.PanelRoot, on.PanelRoot, off.PanelWindow.Framebuffer, on.PanelWindow.Framebuffer, ignore: ignore, skip: Connection);
+        Assert.Equal("w100", off.Model.TargetId);
+        Assert.Equal(off.Model.TargetId, on.Model.TargetId);
+        var panel = LayoutModeParity.Compare(off.PanelRoot, on.PanelRoot, off.PanelWindow.Framebuffer, on.PanelWindow.Framebuffer);
         Assert.True(panel.Rects == 0 && panel.Pixels == 0, $"DevTools panel ({what}) changed with the new layout:\n{panel}");
         var app = LayoutModeParity.Compare(off.App.Root.RootElement, on.App.Root.RootElement, off.AppWindow.Framebuffer, on.AppWindow.Framebuffer);
         Assert.True(app.Rects == 0 && app.Pixels == 0, $"application with the inspector overlay ({what}) changed with the new layout:\n{app}");

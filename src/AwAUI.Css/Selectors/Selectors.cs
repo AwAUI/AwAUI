@@ -29,8 +29,9 @@ public sealed class SelectorList
         var max = Specificity.Zero;
         int depth = 0;
         bool memo = false;
-        foreach (var s in selectors)
+        for (int i = 0; i < selectors.Count; i++)
         {
+            var s = selectors[i];
             max = Specificity.Max(max, s.Specificity);
             depth = Math.Max(depth, s.MatchDepth);
             if (s.Compounds.Count > 1) memo = true;
@@ -111,16 +112,21 @@ public sealed class ComplexSelector
         Range = range;
         var spec = Specificity.Zero;
         int inner = 0;
-        foreach (var c in compounds)
+        for (int i = 0; i < compounds.Count; i++)
         {
+            var c = compounds[i];
             spec += c.Specificity;
-            foreach (var s in c.Selectors) inner = Math.Max(inner, s.InnerMatchDepth);
-            foreach (var s in c.PseudoElementStates) inner = Math.Max(inner, s.InnerMatchDepth);
+            for (int j = 0; j < c.Selectors.Count; j++)
+                inner = Math.Max(inner, c.Selectors[j].InnerMatchDepth);
+            for (int j = 0; j < c.PseudoElementStates.Count; j++)
+                inner = Math.Max(inner, c.PseudoElementStates[j].InnerMatchDepth);
         }
+        // :has() 和所有能包含它的子选择器都会增加嵌套深度。平坦选择器无需在建索引时再扫描。
+        _containsHas = inner == 0 ? 0 : -1;
         Specificity = spec;
         MatchDepth = compounds.Count + inner;
         HasLocalFollowingTest = implicitNesting && combinators.Count == 1
-            && combinators[0] == Combinator.SubsequentSibling && SiblingWalk.StaticTest(Subject);
+            && combinators[0] == Combinator.SubsequentSibling && SiblingWalk.IsBatchLocal(Subject);
     }
 
     internal bool HasLocalFollowingTest { get; }
@@ -128,7 +134,7 @@ public sealed class ComplexSelector
     /// <summary>匹配递归深度的上界，见 <see cref="SelectorList.MatchDepth"/>。</summary>
     internal int MatchDepth { get; }
 
-    int _containsHas = -1;
+    int _containsHas;
     AncestorFilterHashes _ancestorHashes;
     bool _ancestorHashesComputed;
 
@@ -238,9 +244,9 @@ public sealed class CompoundSelector
         PseudoElementStates = pseudoElementStates;
         IsImplicit = isImplicit;
         var spec = Specificity.Zero;
-        foreach (var s in selectors) spec += s.Specificity;
+        for (int i = 0; i < selectors.Count; i++) spec += selectors[i].Specificity;
         if (pseudoElement is not null) spec += pseudoElement.Specificity;
-        foreach (var s in pseudoElementStates) spec += s.Specificity;
+        for (int i = 0; i < pseudoElementStates.Count; i++) spec += pseudoElementStates[i].Specificity;
         Specificity = spec;
     }
 
@@ -634,7 +640,7 @@ public sealed class PseudoClassSelector : SimpleSelector
             case PseudoClass.Empty: return e.IsEmpty;
             case PseudoClass.Root: return e.IsRoot;
             // @scope 中 :scope 是作用域根；其余样式表上下文中即根元素
-            case PseudoClass.Scope: return context.ScopeRoot is { } scopeRoot ? ReferenceEquals(e, scopeRoot) : e.IsRoot;
+            case PseudoClass.Scope: return context.MatchesScope(e);
             case PseudoClass.Host: return false;
             default: return e.MatchesStatePseudoClass(PseudoClass);
         }
@@ -744,30 +750,40 @@ public sealed class NthSelector : SimpleSelector
         var prior = walks.Resume(this, e, tag);
         if (ReferenceEquals(prior.Anchor, e)) return prior.Rank;
         int rank = 1;
-        var start = fromEnd ? null : e.PreviousSibling;
+        StyleElement? previous = null;
         if (ranks is null && prior.Anchor is not null)
         {
-            if (ReferenceEquals(start, prior.Anchor))
+            previous = e.PreviousSibling;
+            // 正序访问时，直接前驱已经通过同一个过滤条件，两个计数方向都能直接换算。
+            if (ReferenceEquals(previous, prior.Anchor))
             {
-                rank = prior.Rank + 1;
+                rank = prior.Rank + (fromEnd ? -1 : 1);
                 walks.Store(new(this, tag, e, rank, null));
                 return rank;
             }
-            // 与计数方向相反时限距找近邻。正序求 nth-child 只需上方的单次读取。
+            // 对序号查询，Witness 记录上一次读取的直接前驱。逆序连续访问时不必反向试探。
+            if (ReferenceEquals(e, prior.Witness))
+            {
+                rank = prior.Rank + (fromEnd ? 1 : -1);
+                walks.Store(new(this, tag, e, rank, previous));
+                return rank;
+            }
+            // 跳过兄弟时仍然限距查找，并逐个判断过滤条件。
             int distance = 1;
-            var near = fromEnd ? e.PreviousSibling : e.NextSibling;
+            var near = fromEnd ? previous : e.NextSibling;
             for (int i = 0; i < 16 && near is not null; i++, near = fromEnd ? near.PreviousSibling : near.NextSibling)
             {
                 if (ReferenceEquals(near, prior.Anchor))
                 {
                     rank = prior.Rank - distance;
-                    walks.Store(new(this, tag, e, rank, null));
+                    walks.Store(new(this, tag, e, rank, previous));
                     return rank;
                 }
                 if (ofType ? AsciiCase.EqualsIgnoreCase(near.Tag, tag) : SelectorMatcher.MatchesAny(Of!, near, ref context)) distance++;
             }
         }
-        if (fromEnd) start = e.NextSibling;
+        else if (!fromEnd) previous = e.PreviousSibling;
+        var start = fromEnd ? e.NextSibling : previous;
         int visited = 0;
         for (var x = start; x is not null; x = fromEnd ? x.NextSibling : x.PreviousSibling)
         {
@@ -779,7 +795,7 @@ public sealed class NthSelector : SimpleSelector
         // 顺序访问即使跳过很远，只要碰到上次锚点，仍然无需为整组建表。
         if (ranks is null && visited > 32 && prior.Anchor is not null && ReferenceEquals(e.Parent, prior.Anchor.Parent))
             walks.TryIndex(this, e, tag, rank, fromEnd, ref context);
-        walks.Store(new(this, tag, e, rank, null));
+        walks.Store(new(this, tag, e, rank, previous));
         return rank;
     }
 
@@ -968,23 +984,17 @@ public sealed class HasSelector : SimpleSelector
     internal HasSelector(SelectorList arguments)
     {
         Arguments = arguments;
-        var max = Specificity.Zero;
         _allLocalFollowing = arguments.Count != 0;
-        foreach (var s in arguments.Selectors)
-        {
-            max = Specificity.Max(max, s.Specificity);
-            _allLocalFollowing &= s.HasLocalFollowingTest;
-        }
-        _specificity = max;
+        for (int i = 0; i < arguments.Count && _allLocalFollowing; i++)
+            _allLocalFollowing = arguments[i].HasLocalFollowingTest;
     }
 
     readonly bool _allLocalFollowing;
-    readonly Specificity _specificity;
 
     /// <summary>相对选择器列表；每项的第一个复合选择器是隐式的锚点（<see cref="ComplexSelector.HasImplicitNesting"/> 为真）。</summary>
     public SelectorList Arguments { get; }
 
-    public override Specificity Specificity => _specificity;
+    public override Specificity Specificity => Arguments.MaxSpecificity;
 
     internal override int InnerMatchDepth => Arguments.MatchDepth + 1;
 
@@ -1002,7 +1012,7 @@ public sealed class HasSelector : SimpleSelector
         var cache = context.HasCache ??= new HasMatchCache();
         if (cache.TryGet(this, element, out bool cached)) return cached;
         bool result = Evaluate(element, ref context);
-        cache.Set(this, element, result);
+        if (!context.EvaluatedScope) cache.Set(this, element, result);
         return result;
     }
 
@@ -1039,73 +1049,70 @@ public sealed class HasSelector : SimpleSelector
     }
 
     // :has(~ .x) 的候选已经是同一父节点下的后续兄弟，无需再沿前序链找回锚点。
-    // witness 是命中位置的保守下界。下一锚点还在它之前时可复用，越过它必须重新搜索。
+    // 只向后搜索，不能用一次未必成功的反向试探挤占候选访问预算。
     bool MatchSimpleFollowing(ComplexSelector rel, StyleElement anchor, HasMatchCache batch, ref MatchContext context)
     {
-        // 全是局部 ~ 时合并为一次搜索。混有 + 或后代时，整个 :has 的结果不能代表其中的 ~ 分支。
+        if (anchor.NextSibling is not { } first) return false;
+        // 全是局部 ~ 时可共用后缀的结果。混有 + 或后代时，整个 :has 的结果不能代表其中的 ~ 分支。
         object key = _allLocalFollowing ? this : rel;
         var walks = batch.Siblings;
-        var prior = walks.Resume(key, anchor);
+        var prior = walks.ResumeFollowing(key, anchor);
+        // Anchor 是已经证明可以复用的第一个兄弟，Rank 是连续可复用的位置数。
+        if (ReferenceEquals(anchor, prior.Anchor))
+        {
+            if (prior.Rank > 1)
+            {
+                if (!Visit(ref context)) return false;
+                walks.Store(prior with { Anchor = first, Rank = prior.Rank - 1 });
+            }
+            return prior.Witness is not null;
+        }
         bool canReuseSuffix = _allLocalFollowing && batch.Count != 0;
         int branches = _allLocalFollowing ? Arguments.Count : 1;
         var tests = rel.Subject.Selectors;
-        // 交错访问的兄弟组多于暂存位置时，仍可用紧邻前项的完整结果。
-        // 前项的后缀 = 本项命中任意局部分支，或本项的后缀命中。本项命中时必须继续找。
-        // 由布尔值推导的结果没有已知命中位置，只写入外层 :has 缓存。
-        if (prior.Anchor is null && canReuseSuffix && anchor.PreviousSibling is { } neighbor)
+        // 按序走到上次命中位置属于正常连续访问，新区间也不需要稀疏取样。
+        bool sample = canReuseSuffix && prior.Anchor is not null && !ReferenceEquals(anchor, prior.Witness) && walks.CanSampleSuffix;
+        bool sampled = false;
+        // 两个局部分支可以共用一次遍历，命中时省去了返回锚点的回溯。
+        // 更多分支按顺序查找，避免未命中的备选分支抢先耗尽预算。
+        for (int i = 0; ; i++)
         {
-            if (!Visit(ref context)) return false;
-            if (batch.TryGet(this, neighbor, out bool earlier))
+            int distance = 0;
+            StyleElement? witness = first;
+            for (; witness is not null; witness = witness.NextSibling)
             {
-                if (!earlier) return false;
-                if (!MatchesLocalCandidate(tests, branches, anchor, ref context)) return !context.HasBudgetExceeded;
-            }
-        }
-        StyleElement? witness = anchor;
-        // 同时向前找上次锚点、向后找候选。先碰到任一边即可停止，稀疏访问也无需猜测间距。
-        var previous = prior.Anchor is not null && !ReferenceEquals(anchor, prior.Witness) ? anchor.PreviousSibling : null;
-        while (true)
-        {
-            if (previous is not null)
-            {
+                distance++;
                 if (!Visit(ref context)) return false;
-                if (ReferenceEquals(previous, prior.Anchor))
+                if (SelectorMatcher.MatchSimple(tests, witness, ref context)) break;
+                if (branches == 2)
+                {
+                    if (!Visit(ref context)) return false;
+                    if (SelectorMatcher.MatchSimple(Arguments[1].Subject.Selectors, witness, ref context)) break;
+                }
+                if (context.HasBudgetExceeded) return false;
+                // 必须先检查节点本身。它作锚点时的结果只覆盖它之后的兄弟。
+                if (ReferenceEquals(witness, prior.Anchor))
                 {
                     witness = prior.Witness;
                     break;
                 }
-                previous = ReferenceEquals(previous, prior.Witness) ? null : previous.PreviousSibling;
+                if (canReuseSuffix && batch.TryGet(this, witness, out bool cached))
+                {
+                    if (!cached) witness = null;
+                    break;
+                }
+                if (sample && i == 0) sampled |= walks.SampleSuffix(witness, distance);
             }
-            witness = witness.NextSibling;
-            if (witness is null) break;
-            if (MatchesLocalCandidate(tests, branches, witness, ref context)) break;
-            if (context.HasBudgetExceeded) return false;
-            // 必须先检查节点本身。它作锚点时的结果只覆盖它之后的兄弟。
-            if (ReferenceEquals(witness, prior.Anchor))
+            // 否定的缓存不能排除较早的候选命中其他分支。
+            if (witness is not null || branches == 2 || i + 1 == branches)
             {
-                witness = prior.Witness;
-                break;
+                int reusable = witness is null ? distance : distance - 1;
+                if (reusable > 0) walks.Store(new(key, null, first, reusable, witness));
+                if (sampled) walks.SaveSuffix(batch, this, reusable, witness is not null);
+                return witness is not null;
             }
-            if (canReuseSuffix && batch.TryGet(this, witness, out bool cached))
-            {
-                if (!cached) witness = null;
-                break;
-            }
+            tests = Arguments[i + 1].Subject.Selectors;
         }
-        walks.Store(new(key, null, anchor, 0, witness));
-        return witness is not null;
-    }
-
-    bool MatchesLocalCandidate(IReadOnlyList<SimpleSelector> first, int branches, StyleElement candidate, ref MatchContext context)
-    {
-        if (!Visit(ref context)) return false;
-        if (SelectorMatcher.MatchSimple(first, candidate, ref context)) return true;
-        for (int i = 1; i < branches; i++)
-        {
-            if (!Visit(ref context)) return false;
-            if (SelectorMatcher.MatchSimple(Arguments[i].Subject.Selectors, candidate, ref context)) return true;
-        }
-        return false;
     }
 
     static bool MatchRelative(ComplexSelector rel, StyleElement anchor, ref MatchContext context)
@@ -1194,7 +1201,7 @@ public sealed class ScopeRootSelector : SimpleSelector
     public override void WriteCss(StringBuilder sb) => sb.Append(":where(:scope)");
 
     internal override bool Matches(StyleElement element, ref MatchContext context)
-        => context.ScopeRoot is { } root ? ReferenceEquals(element, root) : element.IsRoot;
+        => context.MatchesScope(element);
 }
 
 /// <summary><c>:has()</c> 相对选择器中隐式的锚点：只匹配当前正在求值的 <c>:has()</c> 的锚点元素。</summary>

@@ -29,13 +29,17 @@ internal sealed class Harness : IDisposable
     public readonly DevToolsPanel? Panel;
 
     public Harness(Node? root = null, StyleSheet[]? sheets = null, double scale = 1, bool attach = true, DevToolsPanelOptions? options = null,
-        Size? appSize = null)
+        Size? appSize = null, string? targetId = null)
     {
         Platform = new HeadlessPlatform { DefaultScale = scale };
         App = AwApp.CreateHost(Platform, new WindowOptions { Title = "Counter", Size = appSize ?? new Size(720, 460) }, Backend, TextEngine,
             root ?? new CounterSample.App(), sheets ?? CounterSheets());
         AppWindow = (HeadlessWindow)App.Window;
-        if (attach) Panel = DevToolsPanel.Attach(App, Platform, Backend, TextEngine, options);
+        if (attach)
+        {
+            if (targetId is not null) App.EnableDevTools(new UIDevToolsOptions { TargetId = targetId });
+            Panel = DevToolsPanel.Attach(App, Platform, Backend, TextEngine, options);
+        }
         Frames(2);
     }
 

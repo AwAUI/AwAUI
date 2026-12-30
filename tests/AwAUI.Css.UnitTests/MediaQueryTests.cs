@@ -165,6 +165,48 @@ public class MediaQueryTests
         Assert.IsType<MediaGeneralEnclosed>(list.Queries[0].Condition);
     }
 
+    [Theory]
+    [InlineData("(width >/**/= 600px)")]
+    [InlineData("(600px </**/= width)")]
+    [InlineData("( 3 / 2 >= aspect-ratio >= 4 / 3 )")]
+    [InlineData("(aspect-ratio : 6 / 4)")]
+    public void Feature_comparisons_preserve_adjacent_tokens_and_spaced_ratios(string query)
+    {
+        var diagnostics = new List<CssDiagnostic>();
+        Assert.True(Eval(query, Env(600, 400), diagnostics));
+        Assert.Empty(diagnostics);
+    }
+
+    [Theory]
+    [InlineData("(width > /**/= 600px)")]
+    [InlineData("(600px < = width)")]
+    [InlineData("(min-width = 600px)")]
+    [InlineData("(max-width)")]
+    [InlineData("(aspect-ratio: 3 /)")]
+    [InlineData("(1 / 2 < aspect-ratio <= 3 / 2 extra)")]
+    public void Malformed_feature_stays_unknown_in_a_negated_condition(string feature)
+    {
+        var diagnostics = new List<CssDiagnostic>();
+        Assert.False(Eval("not " + feature, Env(600, 400), diagnostics));
+        Assert.Contains(diagnostics, d => d.Code == CssDiagnosticCodes.InvalidMediaQuery && d.Severity == CssDiagnosticSeverity.Warning);
+    }
+
+    [Fact]
+    public void Container_and_media_queries_keep_the_same_normalized_range()
+    {
+        const string query = "(900px >= width > 40em)";
+        var sheet = StyleSheet.Parse("@container box " + query + " { .row { color: red } }");
+        Assert.Empty(sheet.Diagnostics);
+        var container = Assert.IsType<CssContainerRule>(Assert.Single(sheet.Rules));
+        var feature = Assert.IsType<MediaFeature>(container.Condition);
+        var media = Assert.IsType<MediaFeature>(MediaQueryList.Parse(query).Queries[0].Condition);
+        Assert.Equal(2, feature.Constraints.Count);
+        Assert.Equal(MediaComparison.LessOrEqual, feature.Constraints[0].Comparison);
+        Assert.Equal(MediaComparison.Greater, feature.Constraints[1].Comparison);
+        Assert.Equal("em", feature.Constraints[1].Value.Unit);
+        Assert.Equal(media.Constraints, feature.Constraints);
+    }
+
     [Fact]
     public void Unknown_media_type_warns()
     {

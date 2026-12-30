@@ -1,3 +1,7 @@
+using AwAUI.Headless;
+using AwAUI.Platform;
+using AwAUI.Render;
+using AwAUI.Text.Testing;
 using AwAUI.Css;
 
 namespace AwAUI.UI.UnitTests;
@@ -88,5 +92,87 @@ public sealed class NestedInkTests
         h.Pipeline.AddStyleSheet(change);
         h.Frame();
         CheckFrame(h, new PipelineHarness(Rows(128, 1), Base + change), "r3");
+    }
+
+    const string ScrollCss = """
+        #list {display:flex; flex-direction:column; width:180px; height:140px; overflow:auto; scrollbar-width:none}
+        .row {display:flex; flex-direction:row; height:20px; flex-shrink:0; border-bottom:2px solid #335}
+        .cell {width:6px; height:10px; background:#aba; order:1}
+        """;
+
+    static UIHost CreateScrollHost(int columns, bool incremental, float scale)
+    {
+        var rows = new NodeList(128);
+        for (int i = 0; i < 128; i++)
+        {
+            var row = new Div { Class = "row", Id = "r" + i };
+            // 非零 order 排除子项单调轴，让 15/16 两侧只相差直接子项数量。
+            for (int j = 0; j < (i == 126 ? columns : 1); j++)
+                row.Children.Add(new Div { Class = "cell", Children = [new Div()] });
+            rows.Add(row);
+        }
+        var rule = incremental ? ".row:has([aria-invalid=true]) {border-bottom-color:#c31}" : "";
+        var host = AwApp.CreateHost(new HeadlessPlatform { DefaultScale = scale },
+            new WindowOptions { Size = new Size(200, 160) }, new SoftwareRenderBackend(), new TestTextEngine(),
+            new Div { Id = "list", Children = rows }, h =>
+            {
+                h.Pipeline.IncludeAppStyleSheets = false;
+                h.Pipeline.IncrementalPaint = h.PartialRaster = h.Pipeline.MonotonicCullingEnabled = incremental;
+                h.Root.Clock = new ManualUIClock();
+            }, [StyleSheet.Parse(ScrollCss + rule)]);
+        host.RunFrame();
+        return host;
+    }
+
+    [Theory]
+    [InlineData(15, 1f)]
+    [InlineData(16, 1f)]
+    [InlineData(15, 1.5f)]
+    [InlineData(16, 1.5f)]
+    public void Offscreen_border_repaints_on_reentry_and_when_visible(int columns, float scale)
+    {
+        using var h = CreateScrollHost(columns, true, scale);
+        using var full = CreateScrollHost(columns, false, scale);
+        var row = h.Root.RootElement.ById("r126");
+        var reference = full.Root.RootElement.ById("r126");
+        var marker = row.Children[0].Children[0];
+        var window = (HeadlessWindow)h.Window;
+        void Check()
+        {
+            h.RunFrame();
+            full.RunFrame();
+            var actual = window.Framebuffer!.ToRgbaUnpremultiplied();
+            var expected = ((HeadlessWindow)full.Window).Framebuffer!.ToRgbaUnpremultiplied();
+            Assert.True(actual.AsSpan().SequenceEqual(expected));
+        }
+        void Scroll(bool bottom)
+        {
+            int y = bottom ? 100_000 : 0;
+            h.Root.RootElement.ById("list").ScrollController.JumpTo(0, y);
+            full.Root.RootElement.ById("list").ScrollController.JumpTo(0, y);
+            Check();
+            Assert.Equal(bottom, row.BoundingRect.Bottom <= 140);
+        }
+        void Change(bool red)
+        {
+            int before = h.Pipeline.SparseInkReuses;
+            marker.SetAttributeOverride("aria-invalid", red ? "true" : null);
+            reference.SetStyleOverride("border-bottom-color", red ? "#c31" : "#335");
+            Check();
+            Assert.Equal(columns == 15, h.Pipeline.SparseInkReuses > before);
+            var style = row.ComputedStyle!;
+            Assert.Equal(Color.Parse(red ? "#c31" : "#335"), style.ResolveColor(style.BorderBottomColor));
+        }
+
+        Scroll(true); // 先录制可见行，移出后再改变边框。
+        Scroll(false);
+        Change(true);
+        Scroll(true);
+        var point = new Point(row.BoundingRect.Center.X, row.BoundingRect.Bottom - 1);
+        Color Border() => window.Framebuffer!.GetPixel((int)(point.X * scale), (int)(point.Y * scale));
+        ColorAssert.Near(Color.Parse("#c31"), Border());
+        Change(false);
+        Assert.True(h.Pipeline.LastDamage is { } damage && damage.Contains(point));
+        ColorAssert.Near(Color.Parse("#335"), Border());
     }
 }

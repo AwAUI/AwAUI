@@ -48,9 +48,10 @@ public sealed class MediaQueryList
     public bool Matches(MediaEnvironment environment)
     {
         if (environment is null) throw new ArgumentNullException(nameof(environment));
-        if (Queries.Count == 0) return true;
-        foreach (var q in Queries)
-            if (q.Matches(environment)) return true;
+        int count = Queries.Count;
+        if (count == 0) return true;
+        for (int i = 0; i < count; i++)
+            if (Queries[i].Matches(environment)) return true;
         return false;
     }
 
@@ -190,11 +191,12 @@ public sealed class MediaCombinedCondition : MediaCondition
     internal override MediaTri Evaluate(MediaEnvironment environment)
     {
         bool unknown = false;
-        foreach (var op in Operands)
+        var decisive = IsAnd ? MediaTri.False : MediaTri.True;
+        int count = Operands.Count;
+        for (int i = 0; i < count; i++)
         {
-            var v = op.Evaluate(environment);
-            if (IsAnd && v == MediaTri.False) return MediaTri.False;
-            if (!IsAnd && v == MediaTri.True) return MediaTri.True;
+            var v = Operands[i].Evaluate(environment);
+            if (v == decisive) return v;
             if (v == MediaTri.Unknown) unknown = true;
         }
         if (unknown) return MediaTri.Unknown;
@@ -566,18 +568,16 @@ public sealed class MediaFeature : MediaCondition
             case "prefers-reduced-data": return Discrete("no-preference", false);
             case "color-gamut":
                 // 范围语义：设备色域覆盖查询的色域即成立
-                if (Constraints.Count == 0) return MediaTri.True;
-                foreach (var c in Constraints)
+                for (int i = 0; i < Constraints.Count; i++)
                 {
-                    int want = c.Value.Ident switch { "p3" => 1, "rec2020" => 2, _ => 0 };
+                    int want = Constraints[i].Value.Ident switch { "p3" => 1, "rec2020" => 2, _ => 0 };
                     if (want > (int)env.ColorGamut) return MediaTri.False;
                 }
                 return MediaTri.True;
             case "dynamic-range":
             case "video-dynamic-range":
-                if (Constraints.Count == 0) return MediaTri.True;
-                foreach (var c in Constraints)
-                    if (c.Value.Ident == "high" && !env.HighDynamicRange) return MediaTri.False;
+                for (int i = 0; i < Constraints.Count; i++)
+                    if (Constraints[i].Value.Ident == "high" && !env.HighDynamicRange) return MediaTri.False;
                 return MediaTri.True;
             case "update": return Discrete("fast", true);
             case "display-mode": return Discrete(env.DisplayMode, true);
@@ -586,29 +586,23 @@ public sealed class MediaFeature : MediaCondition
 
         MediaTri Range(double actual, Func<MediaValue, MediaEnvironment, double> convert)
         {
-            if (Constraints.Count == 0) return actual != 0 ? MediaTri.True : MediaTri.False;
-            foreach (var c in Constraints)
+            int count = Constraints.Count;
+            if (count == 0) return actual != 0 ? MediaTri.True : MediaTri.False;
+            for (int i = 0; i < count; i++)
             {
+                var c = Constraints[i];
                 double v = convert(c.Value, env);
-                if (double.IsNaN(v)) return MediaTri.False;
-                bool ok = c.Comparison switch
-                {
-                    MediaComparison.Equal => actual == v,
-                    MediaComparison.Less => actual < v,
-                    MediaComparison.LessOrEqual => actual <= v,
-                    MediaComparison.Greater => actual > v,
-                    _ => actual >= v,
-                };
-                if (!ok) return MediaTri.False;
+                if (double.IsNaN(v) || !Compare(actual, c.Comparison, v)) return MediaTri.False;
             }
             return MediaTri.True;
         }
 
         MediaTri Discrete(string actual, bool booleanTrue)
         {
-            if (Constraints.Count == 0) return booleanTrue ? MediaTri.True : MediaTri.False;
-            foreach (var c in Constraints)
-                if (c.Value.Ident != actual) return MediaTri.False;
+            int count = Constraints.Count;
+            if (count == 0) return booleanTrue ? MediaTri.True : MediaTri.False;
+            for (int i = 0; i < count; i++)
+                if (Constraints[i].Value.Ident != actual) return MediaTri.False;
             return MediaTri.True;
         }
     }
@@ -706,6 +700,7 @@ public sealed class MediaFeature : MediaCondition
     {
         if (v.Kind == MediaValueKind.Number) return v.Number == 0 ? 0 : double.NaN;
         if (v.Kind != MediaValueKind.Dimension) return double.NaN;
+        if (v.Unit == "px") return v.Number;
         double f = LengthFactor(v.Unit, env);
         return double.IsNaN(f) ? f : v.Number * f;
     }

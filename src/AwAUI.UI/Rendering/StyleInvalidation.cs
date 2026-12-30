@@ -178,12 +178,12 @@ internal sealed class StyleInvalidation
         EmptyScope = StateScope = RestyleScope.Self;
         OnlyAdjacentSibling = true;
         UsesStatePseudoClasses = UsesGeneratedContent = UsesPlaceholder = UsesSelection = UsesMarkerContent = UsesFirstLine = UsesFirstLetter = false;
-        HasAmbiguousAnchor = false;
         _outerHasRules?.Clear();
         _structureRules.Clear();
         _structureRuleSet.Clear();
         _unconstrainedStructureShallow = _unconstrainedStructureDeep = false;
         Has = engine.HasInvalidation;
+        HasAmbiguousAnchor = Has.HasExternalDependency;
         ClearStateKeys();
         foreach (var cs in engine.StyleSheets)
         {
@@ -647,6 +647,12 @@ internal sealed class StyleInvalidation
         var set = Has;
         if (!set.UsesHas) return;
         bool siblings = set.HasSiblingRelative;
+        if (set.HasFilteredSiblingRanks)
+        {
+            // 过滤器的成员变化还会移动后续序号，锚点可能恰好就是变化元素或它之后的兄弟。
+            for (var s = inclusive ? changed.NextElementSibling : changed; s is not null; s = s.NextElementSibling)
+                MarkHasAnchor(s, set);
+        }
         if (inclusive && siblings)
         {
             var ch = changed.Children;
@@ -670,7 +676,7 @@ internal sealed class StyleInvalidation
     // 当 :has 位于主体左侧，依赖位在实际匹配主体上，不能用锚点本身是否带位来排除。
     // 保留锚点的必要键和离开它的第一个组合器。嵌套、作用域、过滤序号按保守路径处理。
     internal bool HasAmbiguousAnchor { get; private set; }
-    enum AnchorEffect : byte { Subtree, NextSubtree, Siblings }
+    enum AnchorEffect : byte { Subtree, NextSubtree, Siblings, Self }
     readonly record struct AnchorRule(CompoundFilter Key, AnchorEffect Effect);
     List<AnchorRule>? _outerHasRules;
 
@@ -718,7 +724,8 @@ internal sealed class StyleInvalidation
         foreach (var rule in rules)
         {
             if (!rule.Key.Matches(e)) continue;
-            if (rule.Effect == AnchorEffect.Subtree) RestyleAnchorSubtree(e);
+            if (rule.Effect == AnchorEffect.Self) e.MarkDirty(ElementDirtyFlags.Style);
+            else if (rule.Effect == AnchorEffect.Subtree) RestyleAnchorSubtree(e);
             else if (rule.Effect == AnchorEffect.NextSubtree)
             {
                 if (e.NextElementSibling is { } next) RestyleAnchorSubtree(next);
@@ -739,10 +746,18 @@ internal sealed class StyleInvalidation
         if (!set.UsesHas) return false;
         if (old is not null)
             for (int i = 0; i < old.Count; i++)
-                if (set.IsRelevantClass(old[i])) return true;
+                if ((i >= now.Count || old[i] != now[i]) && set.IsRelevantClass(old[i]) && !Contains(now, old[i])) return true;
         for (int i = 0; i < now.Count; i++)
-            if (set.IsRelevantClass(now[i])) return true;
+            if ((old is null || i >= old.Count || old[i] != now[i]) && set.IsRelevantClass(now[i])
+                && (old is null || !Contains(old, now[i]))) return true;
         return false;
+
+        static bool Contains(IReadOnlyList<string> classes, string name)
+        {
+            for (int i = 0; i < classes.Count; i++)
+                if (classes[i] == name) return true;
+            return false;
+        }
     }
 
     void CollectList(SelectorList list, RestyleScope outer, int depth)
@@ -754,6 +769,9 @@ internal sealed class StyleInvalidation
 
     void Collect(ComplexSelector complex, RestyleScope outer, int depth)
     {
+        // 伪元素在独立的规则桶中求值，宿主自身的样式不一定记录了 DependsOnHas。
+        if (complex.PseudoElement is not null && complex.ContainsHas)
+            (_outerHasRules ??= new()).Add(new(AncestorKey(complex.Subject), AnchorEffect.Self));
         var compounds = complex.Compounds;
         for (int i = 0; i < compounds.Count; i++)
         {
@@ -1040,6 +1058,17 @@ internal sealed class StyleInvalidation
     /// <summary>父元素子节点增删改序时，只对受兄弟组合器或结构伪类影响的同级元素（及必要时的子树）标脏。</summary>
     public void InvalidateStructure(Element parent)
     {
+        // 过滤序号的同组锚点已在 InvalidateHas 中覆盖。新增第一个子元素还可能改变
+        // 父元素在 :empty 过滤器中的成员资格，进而影响父元素之后的兄弟。
+        if (Has.HasSiblingEmptyFilter)
+        {
+            for (var s = parent.NextElementSibling; s is not null; s = s.NextElementSibling) MarkHasAnchor(s, Has);
+        }
+        else if (Has.HasPositionalSibling && !Has.HasFilteredSiblingRanks)
+        {
+            var children = parent.Children;
+            for (int i = 0; i < children.Count; i++) MarkHasAnchor(children[i], Has);
+        }
         if (!HasSiblingCombinator && !HasStructuralPseudo) return;
         if (_unconstrainedStructureDeep)
         {

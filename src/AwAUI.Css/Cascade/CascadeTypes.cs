@@ -379,6 +379,18 @@ public sealed class HasInvalidationSet
     // 全部以兄弟开头的参数都只有一个 + 和一个简单键时，变化只可能影响紧邻的前一个锚点。
     internal bool OnlySimpleAdjacent { get; private init; }
 
+    // 同组的结构位置可能因插入在任一端而改变。
+    internal bool HasPositionalSibling { get; private init; }
+
+    // :has(+ :nth-child(... of S)) 的 S 变化还会改变后面兄弟的序号。
+    internal bool HasFilteredSiblingRanks { get; private init; }
+
+    // 父节点从空变为非空也可能改变它在过滤序列中的位置。
+    internal bool HasSiblingEmptyFilter { get; private init; }
+
+    // :is() 等参数中的复合路径可能越出 :has() 的相对路径。
+    internal bool HasExternalDependency { get; private init; }
+
     /// <summary><c>:has()</c> 出现在非主体位置（或 <c>&amp;</c> 引用的父选择器中）：锚点的后代也依赖它的结果。</summary>
     public bool HasNonSubjectHas { get; }
 
@@ -401,6 +413,7 @@ public sealed class HasInvalidationSet
     internal sealed class Builder
     {
         bool _uses, _sibling, _nonSubject, _structural, _hooked;
+        bool _positionalSibling, _filteredSiblingRanks, _emptySibling, _external;
         bool _onlyAdjacent = true;
         PseudoStates _states;
         readonly HashSet<string> _classes = new(StringComparer.Ordinal), _ids = new(StringComparer.Ordinal), _attributes = new(StringComparer.Ordinal);
@@ -411,19 +424,28 @@ public sealed class HasInvalidationSet
                 if (s.ContainsHas) Walk(s, nonSubject: false, inHas: false, 0);
         }
 
-        void Walk(ComplexSelector s, bool nonSubject, bool inHas, int depth)
+        void Walk(ComplexSelector s, bool nonSubject, bool inHas, int depth, bool sibling = false)
         {
             if (depth > 64) { _nonSubject = _structural = true; return; }
+            if (inHas && s.Combinators.Count != 0)
+            {
+                if (!s.HasImplicitNesting) _external = _structural = true;
+                // 如 :has(> .a + .b)，首个组合器不是兄弟，但移动子节点仍会改变结果。
+                for (int j = 1; j < s.Combinators.Count; j++)
+                    if (s.Combinators[j] is Combinator.NextSibling or Combinator.SubsequentSibling) _structural = true;
+            }
             var compounds = s.Compounds;
             for (int i = 0; i < compounds.Count; i++)
             {
+                // 离开锚点所在的兄弟组后，内部序号的变化只影响所属子树。
+                if (i > 0 && s.Combinators[i - 1] is Combinator.Child or Combinator.Descendant) sibling = false;
                 bool ns = nonSubject || i < compounds.Count - 1;
-                foreach (var x in compounds[i].Selectors) Simple(x, ns, inHas, depth);
-                foreach (var x in compounds[i].PseudoElementStates) Simple(x, ns, inHas, depth);
+                foreach (var x in compounds[i].Selectors) Simple(x, ns, inHas, depth, sibling);
+                foreach (var x in compounds[i].PseudoElementStates) Simple(x, ns, inHas, depth, sibling);
             }
         }
 
-        void Simple(SimpleSelector x, bool nonSubject, bool inHas, int depth)
+        void Simple(SimpleSelector x, bool nonSubject, bool inHas, int depth, bool sibling)
         {
             switch (x)
             {
@@ -432,7 +454,8 @@ public sealed class HasInvalidationSet
                     if (nonSubject) _nonSubject = true;
                     foreach (var rel in h.Arguments.Selectors)
                     {
-                        if (rel.Combinators.Count > 0 && rel.Combinators[0] is Combinator.NextSibling or Combinator.SubsequentSibling)
+                        bool leadingSibling = rel.Combinators.Count > 0 && rel.Combinators[0] is Combinator.NextSibling or Combinator.SubsequentSibling;
+                        if (leadingSibling)
                         {
                             _sibling = true;
                             if (rel.Combinators.Count != 1 || rel.Combinators[0] != Combinator.NextSibling
@@ -440,17 +463,23 @@ public sealed class HasInvalidationSet
                                 || rel.Subject.Selectors[0] is not (ClassSelector or IdSelector or TypeSelector or AttributeSelector or UniversalSelector))
                                 _onlyAdjacent = false;
                         }
-                        Walk(rel, nonSubject, inHas: true, depth + 1);
+                        Walk(rel, nonSubject, inHas: true, depth + 1, leadingSibling);
                     }
                     break;
                 case LogicalSelector l:
-                    foreach (var c in l.Arguments.Selectors) Walk(c, nonSubject, inHas, depth + 1);
+                    foreach (var c in l.Arguments.Selectors) Walk(c, nonSubject, inHas, depth + 1, sibling);
                     break;
                 case NthSelector n:
                     if (inHas) _structural = true;
-                    if (n.Of is { } of) foreach (var c in of.Selectors) Walk(c, nonSubject, inHas, depth + 1);
+                    if (sibling)
+                    {
+                        _positionalSibling = true;
+                        if (n.Of is not null) _filteredSiblingRanks = true;
+                    }
+                    if (n.Of is { } of) foreach (var c in of.Selectors) Walk(c, nonSubject, inHas, depth + 1, sibling);
                     break;
                 case NestingSelector { Parent: { } p }:
+                    if (inHas) _external = _structural = true;
                     foreach (var c in p.Selectors) Walk(c, true, inHas, depth + 1);
                     break;
                 case LangSelector when inHas: _attributes.Add("lang"); break;
@@ -475,7 +504,15 @@ public sealed class HasInvalidationSet
                         case PseudoClass.Host: break;
                         default:
                             if (pc.IsHookedState) _hooked = true;
-                            else _structural = true;
+                            else
+                            {
+                                _structural = true;
+                                if (sibling)
+                                {
+                                    if (pc.PseudoClass == PseudoClass.Empty) _emptySibling = true;
+                                    else _positionalSibling = true;
+                                }
+                            }
                             break;
                     }
                     break;
@@ -484,7 +521,13 @@ public sealed class HasInvalidationSet
 
         public HasInvalidationSet Build()
             => !_uses ? Empty : new HasInvalidationSet(true, _sibling, _nonSubject, _structural, _classes, _ids, _attributes, _states, _hooked)
-                { OnlySimpleAdjacent = _onlyAdjacent };
+            {
+                OnlySimpleAdjacent = _onlyAdjacent,
+                HasPositionalSibling = _positionalSibling,
+                HasFilteredSiblingRanks = _filteredSiblingRanks,
+                HasSiblingEmptyFilter = _filteredSiblingRanks && _emptySibling,
+                HasExternalDependency = _external,
+            };
     }
 }
 

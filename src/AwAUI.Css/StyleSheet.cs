@@ -105,12 +105,18 @@ public sealed class StyleSheet
         return parser.ParseDeclarationList();
     }
 
+    // 规则树不可变。后台预解析和首次注册都可以发布完成标志，后续注册直接使用规则上的声明块。
+    // 有值层诊断的块只属于各自的注册句柄，不能标记为整表可复用。
+    internal volatile bool DeclarationBlocksReady;
+
     /// <summary>
     /// 预先将本样式表全部无诊断规则的声明值解析并缓存到规则自身的 <c>CachedBlock</c>（可在启动期后台线程执行，
     /// 使主线程 <c>StyleEngine.AddStyleSheet</c> 跳过数百条规则的值解析与词法扫描）。
     /// </summary>
     public void PreparseDeclarations()
     {
+        if (DeclarationBlocksReady) return;
+        bool complete = true;
         var diagnostics = new List<CssDiagnostic>();
         foreach (var rule in EnumerateRules())
         {
@@ -122,6 +128,7 @@ public sealed class StyleSheet
                 diagnostics.Clear();
                 var block = Values.PropertyDeclarationBlock.ParseCore(decls, diagnostics, releaseParsedTokens: true);
                 if (diagnostics.Count == 0) s.CachedBlock = block;
+                else complete = false;
             }
             else if (rule is CssNestedDeclarationsRule n)
             {
@@ -131,8 +138,10 @@ public sealed class StyleSheet
                 diagnostics.Clear();
                 var block = Values.PropertyDeclarationBlock.ParseCore(decls, diagnostics, releaseParsedTokens: true);
                 if (diagnostics.Count == 0) n.CachedBlock = block;
+                else complete = false;
             }
         }
+        if (complete) DeclarationBlocksReady = true;
     }
 
     /// <summary>先序遍历全部规则（含嵌套规则、分组规则内的规则与关键帧）。</summary>

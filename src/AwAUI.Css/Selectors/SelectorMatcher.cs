@@ -268,6 +268,16 @@ internal struct MatchContext
     /// <summary>本次顶层选择器匹配过程中是否实际求值了至少一次 <c>:has()</c>。</summary>
     public bool EvaluatedHas;
 
+    // 同一锚点可能由多个 @scope 根依次尝试。记录实际读取作用域根的路径，
+    // 避免把仅适用于某个根的结果写入按选择器和锚点共享的 :has 缓存。
+    public bool EvaluatedScope;
+
+    public bool MatchesScope(StyleElement element)
+    {
+        EvaluatedScope = true;
+        return ScopeRoot is { } root ? ReferenceEquals(element, root) : element.IsRoot;
+    }
+
     /// <summary>本次顶层选择器匹配因预算中止；这不是普通的不匹配，不能被 <c>:not()</c> 取反。</summary>
     public bool HasBudgetExceeded { get; private set; }
 
@@ -429,7 +439,7 @@ public sealed class HasMatchCache
         _batchBudget = _maxVisitsPerBatch;
     }
 
-    readonly struct Key : IEquatable<Key>
+    internal readonly struct Key : IEquatable<Key>
     {
         readonly HasSelector _selector;
         readonly StyleElement _element;

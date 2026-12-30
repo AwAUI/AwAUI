@@ -111,6 +111,9 @@ internal static class MediaQueryParser
         public bool AtEnd => _i >= _end;
         public CssComponentValue? Peek => _i < _end ? _v[_i] : null;
 
+        // <= 和 >= 中间不能有空白，这里只查看紧邻的原始组件值。
+        public CssComponentValue? Adjacent => _i + 1 < _end ? _v[_i + 1] : null;
+
         public CssComponentValue? PeekAt(int k)
         {
             int j = _i;
@@ -411,18 +414,8 @@ internal static class MediaQueryParser
     static MediaCondition ParseFeature(CssSimpleBlock block, List<CssDiagnostic> diagnostics, bool container)
     {
         string text = block.ToCss();
-        var items = new List<CssComponentValue>();
-        var wsBefore = new List<bool>();
-        bool ws = false;
-        foreach (var v in block.Values)
-        {
-            if (v is CssToken { Type: CssTokenType.Whitespace }) { ws = true; continue; }
-            items.Add(v);
-            wsBefore.Add(ws);
-            ws = false;
-        }
-
-        if (TryParseFeatureSyntax(items, wsBefore, out string? rawName, out var constraints))
+        var cursor = new Cursor(block.Values, 0, block.Values.Count);
+        if (TryParseFeatureSyntax(cursor, out string? rawName, out var constraints, out bool plain))
         {
             string name = CssSerializer.ToAsciiLower(rawName!);
             string? prefix = null;
@@ -438,8 +431,7 @@ internal static class MediaQueryParser
             else if (prefix is not null)
             {
                 // min-/max- 只用于范围型特性的普通形式
-                if (!def.IsRange || constraints.Count != 1 || constraints[0].Comparison != MediaComparison.Equal || items.Count < 2
-                    || items[1] is not CssToken { Type: CssTokenType.Colon })
+                if (!def.IsRange || !plain)
                 {
                     problem = $"'{rawName}' 只能以 '{rawName}: 值' 的形式使用";
                 }
@@ -491,61 +483,53 @@ internal static class MediaQueryParser
         }
     }
 
-    static bool TryParseFeatureSyntax(List<CssComponentValue> items, List<bool> wsBefore, out string? name, out List<MediaFeatureConstraint> constraints)
+    // 直接读取已有组件值。布尔、单边与双边范围分别有 0、1、2 条约束。
+    static bool TryParseFeatureSyntax(Cursor c, out string? name, out MediaFeatureConstraint[] constraints, out bool plain)
     {
         name = null;
-        constraints = new List<MediaFeatureConstraint>();
-        if (items.Count == 0) return false;
-
-        // <mf-boolean>
-        if (items.Count == 1)
+        constraints = [];
+        plain = false;
+        if (c.Peek is CssToken { Type: CssTokenType.Ident } ident)
         {
-            if (items[0] is CssToken { Type: CssTokenType.Ident } b) { name = b.Value; return true; }
-            return false;
-        }
-
-        // <mf-plain>
-        if (items[0] is CssToken { Type: CssTokenType.Ident } n0 && items[1] is CssToken { Type: CssTokenType.Colon })
-        {
-            int k = 2;
-            if (!TryValue(items, ref k, out var value) || k != items.Count) return false;
-            name = n0.Value;
-            constraints.Add(new MediaFeatureConstraint(MediaComparison.Equal, value));
-            return true;
-        }
-
-        // <mf-name> <mf-comparison> <mf-value>
-        if (items[0] is CssToken { Type: CssTokenType.Ident } n1)
-        {
-            int k = 1;
-            if (TryComparison(items, wsBefore, ref k, out var op) && TryValue(items, ref k, out var value) && k == items.Count)
+            // 以标识符开头时先按特性名尝试。值也可能是标识符，保留原位置供反向范围使用。
+            var afterName = c;
+            afterName.Next();
+            name = ident.Value;
+            if (afterName.AtEnd) return true;
+            if (afterName.Peek is CssToken { Type: CssTokenType.Colon })
             {
-                name = n1.Value;
-                constraints.Add(new MediaFeatureConstraint(op, value));
+                afterName.Next();
+                if (!TryValue(ref afterName, out var value) || !afterName.AtEnd) return false;
+                plain = true;
+                constraints = [new(MediaComparison.Equal, value)];
+                return true;
+            }
+            if (TryComparison(ref afterName, out var op) && TryValue(ref afterName, out var right) && afterName.AtEnd)
+            {
+                constraints = [new(op, right)];
                 return true;
             }
         }
 
         // <mf-value> <mf-comparison> <mf-name> [<mf-comparison> <mf-value>]?
+        if (!TryValue(ref c, out var left) || !TryComparison(ref c, out var op1)
+            || c.Peek is not CssToken { Type: CssTokenType.Ident } feature) return false;
+        c.Next();
+        name = feature.Value;
+        var first = new MediaFeatureConstraint(Flip(op1), left);
+        if (c.AtEnd)
         {
-            int k = 0;
-            if (!TryValue(items, ref k, out var left)) return false;
-            if (!TryComparison(items, wsBefore, ref k, out var op1)) return false;
-            if (k >= items.Count || items[k] is not CssToken { Type: CssTokenType.Ident } nm) return false;
-            k++;
-            name = nm.Value;
-            constraints.Add(new MediaFeatureConstraint(Flip(op1), left));
-            if (k == items.Count) return true;
-            if (!TryComparison(items, wsBefore, ref k, out var op2)) return false;
-            if (!TryValue(items, ref k, out var right) || k != items.Count) return false;
-            bool lt1 = op1 is MediaComparison.Less or MediaComparison.LessOrEqual;
-            bool lt2 = op2 is MediaComparison.Less or MediaComparison.LessOrEqual;
-            bool gt1 = op1 is MediaComparison.Greater or MediaComparison.GreaterOrEqual;
-            bool gt2 = op2 is MediaComparison.Greater or MediaComparison.GreaterOrEqual;
-            if (!((lt1 && lt2) || (gt1 && gt2))) return false;
-            constraints.Add(new MediaFeatureConstraint(op2, right));
+            constraints = [first];
             return true;
         }
+        if (!TryComparison(ref c, out var op2) || !TryValue(ref c, out var last) || !c.AtEnd) return false;
+        bool lt1 = op1 is MediaComparison.Less or MediaComparison.LessOrEqual;
+        bool lt2 = op2 is MediaComparison.Less or MediaComparison.LessOrEqual;
+        bool gt1 = op1 is MediaComparison.Greater or MediaComparison.GreaterOrEqual;
+        bool gt2 = op2 is MediaComparison.Greater or MediaComparison.GreaterOrEqual;
+        if (!((lt1 && lt2) || (gt1 && gt2))) return false;
+        constraints = [first, new(op2, last)];
+        return true;
     }
 
     static MediaComparison Flip(MediaComparison op) => op switch
@@ -557,54 +541,48 @@ internal static class MediaQueryParser
         _ => MediaComparison.Equal,
     };
 
-    static bool TryComparison(List<CssComponentValue> items, List<bool> wsBefore, ref int k, out MediaComparison op)
+    static bool TryComparison(ref Cursor c, out MediaComparison op)
     {
         op = MediaComparison.Equal;
-        if (k >= items.Count || items[k] is not CssToken { Type: CssTokenType.Delim } d) return false;
-        bool eqFollows = k + 1 < items.Count && items[k + 1] is CssToken e && e.IsDelim('=') && !wsBefore[k + 1];
-        switch (d.Delim)
+        if (c.Peek is not CssToken { Type: CssTokenType.Delim } d) return false;
+        if (d.Delim == '=')
         {
-            case '=':
-                k++;
-                op = MediaComparison.Equal;
-                return true;
-            case '<':
-                op = eqFollows ? MediaComparison.LessOrEqual : MediaComparison.Less;
-                k += eqFollows ? 2 : 1;
-                return true;
-            case '>':
-                op = eqFollows ? MediaComparison.GreaterOrEqual : MediaComparison.Greater;
-                k += eqFollows ? 2 : 1;
-                return true;
-            default:
-                return false;
+            c.Next();
+            return true;
         }
+        if (d.Delim is not ('<' or '>')) return false;
+        bool eq = c.Adjacent is CssToken e && e.IsDelim('=');
+        c.Next();
+        if (eq) c.Next();
+        op = d.Delim == '<'
+            ? (eq ? MediaComparison.LessOrEqual : MediaComparison.Less)
+            : (eq ? MediaComparison.GreaterOrEqual : MediaComparison.Greater);
+        return true;
     }
 
-    static bool TryValue(List<CssComponentValue> items, ref int k, out MediaValue value)
+    static bool TryValue(ref Cursor c, out MediaValue value)
     {
         value = default;
-        if (k >= items.Count || items[k] is not CssToken t) return false;
+        if (c.Peek is not CssToken t) return false;
+        c.Next();
         switch (t.Type)
         {
             case CssTokenType.Number:
-                if (k + 2 < items.Count && items[k + 1] is CssToken slash && slash.IsDelim('/')
-                    && items[k + 2] is CssToken { Type: CssTokenType.Number } den)
+                if (c.Peek is CssToken slash && slash.IsDelim('/'))
                 {
+                    c.Next();
+                    if (c.Peek is not CssToken { Type: CssTokenType.Number } den) return false;
+                    c.Next();
                     value = new MediaValue(MediaValueKind.Ratio, t.Number, string.Empty, string.Empty, den.Number);
-                    k += 3;
                     return true;
                 }
                 value = new MediaValue(MediaValueKind.Number, t.Number, string.Empty, string.Empty, 1);
-                k++;
                 return true;
             case CssTokenType.Dimension:
                 value = new MediaValue(MediaValueKind.Dimension, t.Number, CssSerializer.ToAsciiLower(t.Unit), string.Empty, 1);
-                k++;
                 return true;
             case CssTokenType.Ident:
                 value = new MediaValue(MediaValueKind.Ident, 0, string.Empty, CssSerializer.ToAsciiLower(t.Value), 1);
-                k++;
                 return true;
             default:
                 return false;

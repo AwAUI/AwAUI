@@ -6,6 +6,18 @@ namespace AwAUI.Css.UnitTests.Cascade;
 public sealed class SiblingBatchTests
 {
     [Theory]
+    [InlineData(".r:nth-child(odd) + .r::before", false)]
+    [InlineData(".r:is(.q, :nth-of-type(odd))", false)]
+    [InlineData(".r:not(:is(.q, :has(~ .end)))", true)]
+    [InlineData(".r:nth-last-child(odd of .q:has(~ .end))", true)]
+    public void Relational_detection_preserves_nested_sibling_dependencies(string selector, bool expected)
+    {
+        var parsed = SelectorParser.Parse(selector)!;
+        Assert.Equal(expected, parsed[0].ContainsHas);
+        Assert.Equal(expected, CascadeTestHelper.Engine(selector + " { opacity: .5 }").HasInvalidation.UsesHas);
+    }
+
+    [Theory]
     [InlineData(".r:nth-of-type(3n+1)")]
     [InlineData(".r:nth-last-of-type(-2n+15)")]
     [InlineData(".r:nth-child(2n of .q)")]
@@ -89,7 +101,8 @@ public sealed class SiblingBatchTests
         public override StyleElement? FirstChild => parent is null ? rows[0] : Child;
         public override StyleElement? PreviousSibling { get { Reads++; return index > 0 ? rows[index - 1] : null; } }
         public override StyleElement? NextSibling { get { Reads++; return index >= 0 && index + 1 < rows.Length ? rows[index + 1] : null; } }
-        public override PseudoStates States => PseudoStates.None;
+        public PseudoStates State;
+        public override PseudoStates States => State;
         public override bool IsEmpty => parent is not null && Child is null;
     }
 
@@ -99,6 +112,68 @@ public sealed class SiblingBatchTests
         root = new Row(null, rows, -1);
         for (int i = 0; i < rows.Length; i++) rows[i] = new Row(root, rows, i);
         return rows;
+    }
+
+    [Theory]
+    [InlineData(".r:has(~ :hover)", false)]
+    [InlineData(".r:has(~ :required)", false)]
+    [InlineData(".r:has(~ .r:is(:checked,:focus):not(:disabled))", false)]
+    [InlineData(".r:has(~ :not(:empty))", false)]
+    [InlineData(".r:has(~ .r:focus, ~ .r:hover)", false)]
+    [InlineData(".r:not(:has(~ :hover))", true)]
+    public void State_dependent_suffixes_expire_when_the_batch_ends(string selector, bool negate)
+    {
+        var rows = Enumerable.Range(0, 128).Select(_ => new El("input", classes: "r")).ToArray();
+        var root = new El("div").Add(rows);
+        var parsed = SelectorParser.Parse(selector)![0];
+        var cache = new HasMatchCache(512, 1400) { BatchActive = true };
+        foreach (int marker in new[] { 127, 64, -1, 127 })
+        {
+            cache.Clear();
+            for (int i = 0; i < rows.Length; i++)
+            {
+                rows[i].State = i == marker ? PseudoStates.Hover | PseudoStates.Checked : PseudoStates.None;
+                rows[i].Text = i == marker ? "x" : null;
+                rows[i].StatePseudoClasses.Clear();
+                if (i == marker) rows[i].StatePseudoClasses.Add(PseudoClass.Required);
+            }
+            for (int i = 0; i < rows.Length; i++)
+            {
+                cache.ResetBudget();
+                Assert.Equal((i < marker) ^ negate, SelectorMatcher.Matches(parsed, root[i], PseudoElementKind.None, cache));
+            }
+            Assert.Equal(0, cache.BudgetExceededCount);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shuffled_filtered_ranks_follow_state_changes_between_batches(bool reverse)
+    {
+        var rows = CreateRows(2048, out _);
+        var order = Enumerable.Range(0, rows.Length).ToArray();
+        new Random(62).Shuffle(order);
+        var nth = reverse ? "nth-last-child" : "nth-child";
+        var selector = SelectorParser.Parse($".r:{nth}(odd of :not(:hover))")![0];
+        var cache = new HasMatchCache { BatchActive = true };
+        foreach (int marker in new[] { rows.Length - 1, rows.Length / 2, -1 })
+        {
+            cache.Clear();
+            for (int i = 0; i < rows.Length; i++)
+            {
+                rows[i].Reads = 0;
+                rows[i].State = i == marker ? PseudoStates.Hover : PseudoStates.None;
+            }
+            foreach (int i in order)
+            {
+                int rank = reverse ? rows.Length - i : i + 1;
+                if (marker >= 0 && (reverse ? i < marker : i > marker)) rank--;
+                bool expected = i != marker && rank % 2 == 1;
+                Assert.Equal(expected, SelectorMatcher.Matches(selector, rows[i], PseudoElementKind.None, cache));
+            }
+            Assert.InRange(rows.Sum(r => r.Reads), 1, 32 * rows.Length);
+        }
     }
 
     [Fact]
@@ -128,6 +203,19 @@ public sealed class SiblingBatchTests
         Assert.True(SelectorMatcher.Matches(parsed, rows[2], PseudoElementKind.None, cache));
         Assert.False(SelectorMatcher.Matches(parsed, rows[3], PseudoElementKind.None, cache));
         Assert.False(SelectorMatcher.Matches(parsed, rows[0], PseudoElementKind.None, cache));
+    }
+
+    [Theory]
+    [InlineData(".r:nth-last-child(odd of .eligible)")]
+    [InlineData(".r:nth-last-of-type(odd)")]
+    public void Consecutive_reverse_ranks_do_not_probe_the_opposite_direction(string selector)
+    {
+        var rows = CreateRows(2048, out _);
+        var parsed = SelectorParser.Parse(selector)![0];
+        var cache = new HasMatchCache { BatchActive = true };
+        for (int i = rows.Length - 1; i >= 0; i--)
+            Assert.Equal((rows.Length - i) % 2 == 1, SelectorMatcher.Matches(parsed, rows[i], PseudoElementKind.None, cache));
+        Assert.InRange(rows.Sum(r => r.Reads), 1, 3 * rows.Length);
     }
 
     [Theory]
@@ -231,8 +319,11 @@ public sealed class SiblingBatchTests
 
     [Theory]
     [InlineData(".r:has(~ .end)", false, 8191)]
+    [InlineData(".r:has(~ :last-child)", true, 8191)]
     [InlineData(".r:has(~ .end)", true, 8191)]
     [InlineData(".r:has(~ .missing, ~ .end)", true, 8191)]
+    [InlineData(".r:has(~ .missing, ~ .none, ~ .end)", true, 8191)]
+    [InlineData(".r:has(~ .end, ~ .none, ~ .missing)", true, 8191)]
     [InlineData(".r:not(:has(~ .missing))", true, 8192)]
     public void Following_sibling_queries_keep_their_budget_in_reverse_and_shuffled_order(string selector, bool shuffle, int expected)
     {
@@ -406,5 +497,148 @@ public sealed class SiblingBatchTests
             Assert.Equal(Color.Parse("#abc"), s.ResolveColor(s.Color));
         }
         Assert.InRange(rows.Sum(r => r.Reads), 64, 90);
+    }
+
+    [Fact]
+    public void Negative_suffix_does_not_rule_out_other_branches_before_it()
+    {
+        var rows = CreateRows(12, out _);
+        var cache = new HasMatchCache { BatchActive = true };
+        var parsed = SelectorParser.Parse(".r:has(~ .absent, ~ .none, ~ .middle)")![0];
+        foreach (int index in new[] { 9, 3, 7, 2, 6, 5 })
+            Assert.Equal(index < 6, SelectorMatcher.Matches(parsed, rows[index], PseudoElementKind.None, cache));
+    }
+
+    [Theory]
+    [InlineData(6, 3, 10)]
+    [InlineData(8192, 123, HasMatchCache.MaxVisitsPerResolve)]
+    public void Matching_first_branch_cannot_be_starved_by_later_alternatives(int count, int branches, int budget)
+    {
+        var rows = CreateRows(count, out _);
+        string extra = string.Concat(Enumerable.Range(1, branches - 1).Select(i => ", ~ .absent" + i));
+        var parsed = SelectorParser.Parse(".r:has(~ .end" + extra + ")")![0];
+        var cache = new HasMatchCache(budget, HasMatchCache.MaxVisitsPerBatch) { BatchActive = true };
+        bool hit = SelectorMatcher.Matches(parsed, rows[0], PseudoElementKind.None, cache);
+        Assert.Equal(0, cache.BudgetExceededCount);
+        Assert.True(hit);
+    }
+
+    [Theory]
+    [InlineData(".r:has(~ .end, ~ .missing)", 6, true)]
+    [InlineData(".r:has(~ .missing)", 3, false)]
+    public void A_cached_last_row_does_not_exhaust_the_next_reverse_search(string selector, int budget, bool expected)
+    {
+        var rows = CreateRows(8, out _);
+        var cache = new HasMatchCache(budget, 100) { BatchActive = true };
+        var parsed = SelectorParser.Parse(selector)![0];
+        Assert.False(SelectorMatcher.Matches(parsed, rows[7], PseudoElementKind.None, cache));
+        cache.ResetBudget();
+        bool hit = SelectorMatcher.Matches(parsed, rows[4], PseudoElementKind.None, cache);
+        Assert.Equal(0, cache.BudgetExceededCount);
+        Assert.Equal(expected, hit);
+    }
+
+    [Fact]
+    public void Scope_independent_arguments_still_share_their_cached_result()
+    {
+        var rows = CreateRows(8, out var root);
+        var cache = new HasMatchCache(14, 14) { BatchActive = true };
+        var selector = SelectorParser.Parse(".r:has(~ .end)")![0];
+        Assert.True(SelectorMatcher.Matches(selector, rows[0], PseudoElementKind.None, cache, root));
+        Assert.Equal(1, cache.Count);
+        Assert.True(SelectorMatcher.Matches(selector, rows[0], PseudoElementKind.None, cache, rows[0]));
+        Assert.Equal(0, cache.BudgetExceededCount);
+    }
+
+    [Theory]
+    [InlineData(8, 6, 4, 1, 3)]
+    [InlineData(16000, 15998, 7834, 122, HasMatchCache.MaxVisitsPerResolve)]
+    [InlineData(18000, 8999, 9999, 125, HasMatchCache.MaxVisitsPerResolve)]
+    [InlineData(18000, 8998, 9999, 125, HasMatchCache.MaxVisitsPerResolve)]
+    [InlineData(18000, 8000, 9999, 125, HasMatchCache.MaxVisitsPerResolve)]
+    public void A_short_previous_suffix_does_not_exhaust_a_negative_search(int count, int prior, int index, int branches, int budget)
+    {
+        var rows = CreateRows(count, out _);
+        string extra = string.Concat(Enumerable.Range(1, branches - 1).Select(i => ", ~ .absent" + i));
+        var marker = prior < count / 2 ? ".middle" : ".absent";
+        var parsed = SelectorParser.Parse(".r:not(:has(~ " + marker + extra + "))")![0];
+        var cache = new HasMatchCache(budget, HasMatchCache.MaxVisitsPerBatch) { BatchActive = true };
+        Assert.Equal(prior >= count / 2, SelectorMatcher.Matches(parsed, rows[prior], PseudoElementKind.None, cache));
+        cache.ResetBudget();
+        bool hit = SelectorMatcher.Matches(parsed, rows[index], PseudoElementKind.None, cache);
+        Assert.Equal(0, cache.BudgetExceededCount);
+        Assert.True(hit);
+    }
+
+    [Theory]
+    [InlineData(".r:has(~ .missing, ~ .none, ~ .end)")]
+    [InlineData(".r:not(:has(~ .missing, ~ .none, ~ .absent))")]
+    public void Sparse_queries_reuse_verified_suffixes_across_all_branches(string selector)
+    {
+        var rows = CreateRows(8192, out _);
+        var parsed = SelectorParser.Parse(selector)![0];
+        var cache = new HasMatchCache { BatchActive = true };
+        for (int i = 0; i < rows.Length - 1; i += 2)
+        {
+            cache.ResetBudget();
+            Assert.True(SelectorMatcher.Matches(parsed, rows[i], PseudoElementKind.None, cache));
+        }
+        Assert.Equal(0, cache.BudgetExceededCount);
+        Assert.InRange(rows.Sum(r => r.Reads), 1, 16 * rows.Length);
+    }
+
+    [Fact]
+    public void Interrupted_suffixes_do_not_publish_partial_matches()
+    {
+        var rows = CreateRows(64, out _);
+        var selector = SelectorParser.Parse(".r:has(~ .end)")![0];
+        var cache = new HasMatchCache(20, 512) { BatchActive = true };
+        Assert.True(SelectorMatcher.Matches(selector, rows[45], PseudoElementKind.None, cache));
+        foreach (int index in new[] { 0, 16 })
+        {
+            cache.ResetBudget();
+            Assert.False(SelectorMatcher.Matches(selector, rows[index], PseudoElementKind.None, cache));
+            Assert.Equal(1, cache.Count);
+        }
+        Assert.Equal(2, cache.BudgetExceededCount);
+        cache.Clear();
+        Assert.Equal(0, cache.Count);
+    }
+
+    [Fact]
+    public void Sparse_suffix_checkpoints_are_bounded_across_parents()
+    {
+        var selector = SelectorParser.Parse(".r:has(~ .end)")![0];
+        var cache = new HasMatchCache { BatchActive = true };
+        for (int i = 0; i < 6; i++)
+        {
+            var rows = CreateRows(8192, out _);
+            cache.ResetBudget();
+            Assert.True(SelectorMatcher.Matches(selector, rows[0], PseudoElementKind.None, cache));
+            cache.ResetBudget();
+            Assert.True(SelectorMatcher.Matches(selector, rows[2], PseudoElementKind.None, cache));
+        }
+        Assert.InRange(cache.Count, 12, 12 + 4096);
+        Assert.Equal(0, cache.BudgetExceededCount);
+    }
+
+    [Theory]
+    [InlineData(".r:has(~ .missing, ~ .end)", false)]
+    [InlineData(".r:not(:has(~ .absent))", true)]
+    public void Interleaved_suffixes_keep_their_budget_when_the_history_fills(string selector, bool includeLast)
+    {
+        const int count = 2048;
+        var parents = Enumerable.Range(0, 33).Select(i => CreateRows(count, out _)).ToArray();
+        var parsed = SelectorParser.Parse(selector)![0];
+        var cache = new HasMatchCache { BatchActive = true };
+        for (int i = 0; i < count; i++)
+            foreach (var rows in parents)
+            {
+                cache.ResetBudget();
+                bool expected = i < count - 1 || includeLast;
+                Assert.Equal(expected, SelectorMatcher.Matches(parsed, rows[i], PseudoElementKind.None, cache));
+            }
+        Assert.Equal(0, cache.BudgetExceededCount);
+        Assert.InRange(parents.Sum(rows => rows.Sum(r => r.Reads)), 1, 3 * count * parents.Length);
     }
 }

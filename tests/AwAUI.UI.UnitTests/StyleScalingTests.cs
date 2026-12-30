@@ -79,6 +79,23 @@ public sealed class StyleScalingTests
     }
 
     [Fact]
+    public void A_moving_hover_makes_only_earlier_rows_match_the_following_sibling_query()
+    {
+        var h = new PipelineHarness(Rows(96), ".row {color:#000} .row:has(~ .row:hover) {color:#f00}");
+        var rows = h.El("list").Children;
+        int old = -1;
+        foreach (int marker in new[] { 95, 43, 0, -1, 75 })
+        {
+            if (old >= 0) rows[old].ForcedStates = PseudoStates.None;
+            if (marker >= 0) rows[marker].ForcedStates = PseudoStates.Hover;
+            h.Frame();
+            for (int i = 0; i < rows.Count; i++)
+                Assert.Equal(Color.Parse(i < marker ? "#f00" : "#000"), Ink(rows[i]));
+            old = marker;
+        }
+    }
+
+    [Fact]
     public void Unrelated_filters_keep_single_element_updates_local()
     {
         var h = new PipelineHarness(Rows(100), ".never:nth-child(odd of :empty) {color:#111} [on]{color:#123}");

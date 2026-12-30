@@ -91,6 +91,160 @@ public class ConditionalRuleTests
         Assert.IsType<CssStartingStyleRule>(rule);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Shared_declarations_keep_media_and_diagnostics_local_to_each_registration(bool preparse)
+    {
+        const string prefix = ".row { opacity: .75 } ";
+        const string media = "@media print, (min-width: 600px) and (orientation: landscape) { .row { opacity: .5 } }";
+        var sheet = StyleSheet.Parse(prefix + media);
+        if (preparse) sheet.PreparseDeclarations();
+        var item = new El("div", null, "row");
+        var wide = new StyleEngine(new CssEnvironment(new MediaEnvironment { Width = 800 }));
+        var narrow = new StyleEngine(new CssEnvironment(new MediaEnvironment { Width = 400 }));
+        var first = wide.AddStyleSheet(sheet);
+        Assert.True(sheet.DeclarationBlocksReady);
+        Assert.Empty(narrow.AddStyleSheet(sheet).Diagnostics);
+        Assert.Equal(.75f, narrow.Resolve(item, null).Opacity);
+        Assert.Equal(.5f, wide.Resolve(item, null).Opacity);
+
+        const string edited = prefix + "@media (min-width: 600px) { .row { width: wrong; opacity: .25 } } .unused { color: red }";
+        var update = StyleSheet.ParseIncremental(edited, null, sheet, prefix.Length);
+        if (preparse) update.PreparseDeclarations();
+        var second = wide.ReplaceStyleSheet(first, update)!;
+        var other = narrow.AddStyleSheet(update);
+        Assert.Single(second.Diagnostics);
+        Assert.Single(other.Diagnostics);
+        Assert.False(update.DeclarationBlocksReady);
+        Assert.Empty(first.Diagnostics);
+        Assert.Equal(.25f, wide.Resolve(item, null).Opacity);
+        Assert.Equal(.75f, narrow.Resolve(item, null).Opacity);
+    }
+
+    [Fact]
+    public void Conditional_selector_lists_index_every_branch_and_keep_all_has_dependencies()
+    {
+        var env = new CssEnvironment(new MediaEnvironment { Width = 400 });
+        var engine = CascadeTestHelper.Engine("""
+            @media (min-width: 600px) {
+                .lead:has(+ .next), .plain, .tail:has(> .badge) { opacity: .5 }
+            }
+            """, env: env);
+        var item = new El("div", null, "plain");
+        var tail = new El("div", null, "tail").Add(new El("div", null, "badge"));
+        Assert.Equal(1f, engine.Resolve(item, null).Opacity);
+        Assert.True(engine.HasInvalidation.IsRelevantClass("next"));
+        Assert.True(engine.HasInvalidation.IsRelevantClass("badge"));
+        Assert.True(engine.HasInvalidation.HasSiblingRelative);
+        env.Media.Width = 800;
+        Assert.True(engine.EnvironmentChanged());
+        Assert.Equal(.5f, engine.Resolve(item, null).Opacity);
+        Assert.Equal(.5f, engine.Resolve(tail, null).Opacity);
+    }
+
+    [Theory]
+    [InlineData(800, 400, true)]
+    [InlineData(800, 900, false)]
+    [InlineData(400, 800, true)]
+    [InlineData(400, 500, false)]
+    public void Media_changes_compare_with_the_compiled_environment_even_before_a_rule_matches(int initial, int next, bool changed)
+    {
+        var env = new CssEnvironment(new MediaEnvironment { Width = initial, Height = 720 });
+        var engine = CascadeTestHelper.Engine("""
+            @media (min-width: 600px) {
+                @media (min-height: 300px) {
+                    .late { opacity: .5 }
+                    @starting-style { .late { opacity: .25 } }
+                }
+            }
+            """, env: env);
+        var item = new El("div", null, "late");
+        // 先编译样式表，但在切换环境前没有任何元素命中 .late 的常规规则。
+        Assert.Equal(1f, engine.Resolve(new El("div"), null).Opacity);
+        Assert.True(engine.HasStartingStyle(item));
+        env.Media.Width = next;
+        Assert.Equal(changed, engine.EnvironmentChanged());
+        Assert.False(engine.EnvironmentChanged());
+        Assert.Equal(next >= 600 ? .5f : 1f, engine.Resolve(item, null).Opacity);
+        Assert.Equal(next >= 600 ? .25f : 1f, engine.ResolveStartingStyle(item, null).Opacity);
+        env.Media.Height = 200;
+        Assert.Equal(next >= 600, engine.EnvironmentChanged());
+        Assert.Equal(1f, engine.ResolveStartingStyle(item, null).Opacity);
+    }
+
+    [Fact]
+    public void Starting_style_probe_preserves_media_candidates_but_the_cascade_checks_the_current_environment()
+    {
+        var env = new CssEnvironment(new MediaEnvironment { Width = 400 });
+        var engine = CascadeTestHelper.Engine("""
+            .item { opacity: 1 }
+            @media (min-width: 600px) {
+                .item { opacity: .75 }
+                @starting-style { .item { opacity: .5 } .item { opacity: .25 } }
+            }
+            """, env: env);
+        var item = new El("div", null, "item");
+        foreach (int width in new[] { 400, 800, 400 })
+        {
+            env.Media.Width = width;
+            engine.EnvironmentChanged();
+            Assert.True(engine.HasStartingStyle(item));
+            Assert.Equal(width < 600 ? 1f : .75f, engine.Resolve(item, null).Opacity);
+            Assert.Equal(width < 600 ? 1f : .25f, engine.ResolveStartingStyle(item, null).Opacity);
+            Assert.True(engine.HasStartingStyle(item));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Starting_style_probes_keep_regular_pseudo_and_relational_matches_separate(bool batch)
+    {
+        var engine = CascadeTestHelper.Engine("""
+            .row { opacity: .75 }
+            @starting-style {
+                .rows > .row:has(~ .end) { opacity: .25 }
+                .rows > .end::before { opacity: .5 }
+            }
+            """);
+        var first = new El("div", null, "row");
+        var last = new El("div", null, "row end");
+        var root = new El("section", null, "rows").Add(first, last);
+        using var scope = batch ? engine.BeginRecalcBatch() : null;
+        var parent = engine.Resolve(root, null);
+        var style = engine.Resolve(last, parent);
+        Assert.Equal(.75f, style.Opacity);
+        Assert.False(engine.HasStartingStyle(last));
+        Assert.True(engine.HasStartingStyle(first));
+        Assert.False(engine.HasStartingStyle(first, PseudoElementKind.Before));
+        Assert.True(engine.HasStartingStyle(last, PseudoElementKind.Before));
+        Assert.False(engine.HasStartingStyle(last, PseudoElementKind.After));
+        Assert.Equal(.5f, engine.ResolveStartingStyle(last, style, PseudoElementKind.Before).Opacity);
+        Assert.False(engine.HasStartingStyle(last));
+        Assert.Equal(.25f, engine.ResolveStartingStyle(first, parent).Opacity);
+        Assert.Equal(.75f, engine.Resolve(first, parent).Opacity);
+    }
+
+    [Fact]
+    public void Scoped_starting_style_candidates_are_conservative_after_unrelated_matches()
+    {
+        var engine = CascadeTestHelper.Engine("""
+            .item { opacity: .75 }
+            @scope (.panel) { @starting-style { .item { opacity: .25 } } }
+            """);
+        var inside = new El("p", null, "item");
+        var outside = new El("p", null, "item");
+        var panel = new El("div", null, "panel").Add(inside);
+        var parent = engine.Resolve(panel, null);
+        Assert.Equal(.75f, engine.Resolve(inside, parent).Opacity);
+        Assert.True(engine.HasStartingStyle(inside));
+        Assert.Equal(.25f, engine.ResolveStartingStyle(inside, parent).Opacity);
+        Assert.True(engine.HasStartingStyle(outside));
+        Assert.Equal(.75f, engine.ResolveStartingStyle(outside, null).Opacity);
+        Assert.False(engine.HasStartingStyle(panel));
+    }
+
     // ---------------- @container ----------------
 
     static (StyleEngine Engine, El Root, El Container, El Item) ContainerTree(string css, (float, float)? size, string containerCss = "")
