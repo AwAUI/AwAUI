@@ -62,6 +62,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     IntPtr _hwnd;
     uint _dpi = USER_DEFAULT_SCREEN_DPI;
+    // SetInitialBounds 期间屏蔽 WM_DPICHANGED 对系统建议矩形的应用，避免已按目标显示器缩放的尺寸被二次缩放（#320）。
+    bool _applyingInitialBounds;
+    uint _initialBoundsDpiFromMessage;
     // 交互式缩放模态循环标记：只有用户在 WM_ENTERSIZEMOVE/EXITSIZEMOVE 之间拖动边框产生的 SIZE_RESTORED
     // 才视为「用户手动调整」（SizeToContent 解除跟随）；程序性 SetWindowPos 与最大化/还原不在此循环内。
     bool _inSizeMove;
@@ -238,10 +241,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
         // 拖放目标注册推迟到首帧绘制之后，避免启动路径加载 ole32/combase 与 RegisterDragDrop COM 初始化。
 
-        // 窗口创建后按目标显示器的 DPI 把逻辑客户区尺寸换算为窗口尺寸，并按要求放置；放置后若跨屏则刷新 DPI（#229）
+        // 窗口创建后按目标显示器的 DPI 把逻辑客户区尺寸换算为窗口尺寸，并按要求放置；放置后若跨屏则刷新 DPI（#229、#320）
         _dpi = Win32Platform.GetWindowDpi(hwnd);
         SetInitialBounds(options);
-        _dpi = Win32Platform.GetWindowDpi(hwnd);
         UpdateClientSize();
         _lastSize = ClientSize;
         _lastScale = RenderScale;
@@ -1556,13 +1558,16 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { }
         }
 
+        uint initialWindowDpi = _dpi;
+        uint targetDpi = Win32DpiBoundsLogic.ScaleToDpi(scale);
         var r = new RECT(0, 0, ToPhysical(options.Size.Width, scale), ToPhysical(options.Size.Height, scale));
-        AdjustWindowRectForDecorations(&r, (uint)Math.Max(96, Math.Round(scale * USER_DEFAULT_SCREEN_DPI)));
+        AdjustWindowRectForDecorations(&r, targetDpi);
         int width = r.Width, height = r.Height;
 
         uint flags = SWP_NOZORDER | SWP_NOACTIVATE;
         int x = 0, y = 0;
         RECT ownerRect = default;
+        bool hasOwnerRect = false;
         if (requested is Point p)
         {
             x = ToPhysical(p.X, scale);
@@ -1571,6 +1576,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         else if (options.StartupLocation == WindowStartupLocation.CenterOwner && _ownerHandle != IntPtr.Zero
                  && User32.GetWindowRect(_ownerHandle, &ownerRect) != 0)
         {
+            hasOwnerRect = true;
             // 在所有者窗口的客户区/边框矩形上居中（屏幕物理像素）
             x = ownerRect.Left + Math.Max(0, (ownerRect.Width - width) / 2);
             y = ownerRect.Top + Math.Max(0, (ownerRect.Height - height) / 2);
@@ -1597,7 +1603,64 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 flags |= SWP_NOMOVE;
             }
         }
-        User32.SetWindowPos(_hwnd, IntPtr.Zero, x, y, width, height, flags);
+
+        // 首次 SetWindowPos 把窗口从主屏移到不同 DPI 的目标屏时会同步触发 WM_DPICHANGED；
+        // 此时 width/height 已按 targetDpi 换算，必须忽略建议矩形以免二次缩放（#320），
+        // 同时提前把 _dpi 切到 targetDpi 让本次 WM_GETMINMAXINFO 按目标 DPI 换算最小/最大尺寸。
+        _initialBoundsDpiFromMessage = 0;
+        _applyingInitialBounds = true;
+        try
+        {
+            _dpi = targetDpi;
+            User32.SetWindowPos(_hwnd, IntPtr.Zero, x, y, width, height, flags);
+
+            uint actualDpi = Win32DpiBoundsLogic.ResolveActualDpi(
+                _initialBoundsDpiFromMessage,
+                Win32Platform.GetWindowDpi(_hwnd));
+            _dpi = actualDpi;
+
+            bool dpiChanged = _initialBoundsDpiFromMessage != 0 || actualDpi != initialWindowDpi;
+            var postAction = Win32DpiBoundsLogic.DeterminePostInitialBoundsAction(
+                targetDpi,
+                actualDpi,
+                dpiChanged,
+                _decorations);
+
+            if (postAction == Win32PostInitialBoundsAction.RecomputeSizeForActualDpi)
+            {
+                double actualScale = actualDpi / (double)USER_DEFAULT_SCREEN_DPI;
+                var adjusted = new RECT(0, 0, ToPhysical(options.Size.Width, actualScale), ToPhysical(options.Size.Height, actualScale));
+                AdjustWindowRectForDecorations(&adjusted, actualDpi);
+
+                uint adjustFlags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+                int adjustX = 0, adjustY = 0;
+                if (hasOwnerRect)
+                {
+                    adjustX = ownerRect.Left + Math.Max(0, (ownerRect.Width - adjusted.Width) / 2);
+                    adjustY = ownerRect.Top + Math.Max(0, (ownerRect.Height - adjusted.Height) / 2);
+                }
+                else
+                {
+                    adjustFlags |= SWP_NOMOVE;
+                }
+
+                _initialBoundsDpiFromMessage = 0;
+                User32.SetWindowPos(_hwnd, IntPtr.Zero, adjustX, adjustY, adjusted.Width, adjusted.Height, adjustFlags);
+                _dpi = Win32DpiBoundsLogic.ResolveActualDpi(
+                    _initialBoundsDpiFromMessage,
+                    Win32Platform.GetWindowDpi(_hwnd));
+            }
+            else if (postAction == Win32PostInitialBoundsAction.RefreshNonClientFrame)
+            {
+                User32.SetWindowPos(_hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+        }
+        finally
+        {
+            _applyingInitialBounds = false;
+            _initialBoundsDpiFromMessage = 0;
+        }
     }
 
     /// <summary>窗口移动/缩放/DPI 变化后刷新无障碍边界换算的客户区原点。</summary>
@@ -2435,10 +2498,19 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
             case WM_DPICHANGED:
             {
-                _dpi = (uint)LoWord(wParam); // LOWORD = X 轴 DPI，HIWORD = Y 轴 DPI（二者相同）
+                uint newDpi = (uint)LoWord(wParam); // LOWORD = X 轴 DPI，HIWORD = Y 轴 DPI（二者相同）
+                if (newDpi != 0) _dpi = newDpi;
+                if (!Win32DpiBoundsLogic.ShouldApplySuggestedRectOnDpiChanged(_applyingInitialBounds))
+                {
+                    if (newDpi != 0) _initialBoundsDpiFromMessage = newDpi;
+                    return IntPtr.Zero;
+                }
                 var suggested = (RECT*)lParam.ToPointer();
-                User32.SetWindowPos(_hwnd, IntPtr.Zero, suggested->Left, suggested->Top, suggested->Width, suggested->Height,
-                    SWP_NOZORDER | SWP_NOACTIVATE);
+                if (suggested != null)
+                {
+                    User32.SetWindowPos(_hwnd, IntPtr.Zero, suggested->Left, suggested->Top, suggested->Width, suggested->Height,
+                        SWP_NOZORDER | SWP_NOACTIVATE);
+                }
                 UpdateClientSize();
                 RefreshMonitorRefreshRate(force: true);
                 RefreshLcdText(refreshSettings: true);
