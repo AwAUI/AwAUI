@@ -167,6 +167,7 @@ public sealed partial class TextLayout
         Style = s,
         Query = old.Query,
         Primary = old.Primary,
+        PrimaryVariation = old.PrimaryVariation,
         Paint = s.Foreground is { } brush ? new Paint(brush) : new Paint(s.Color),
         Size = old.Size,
         LetterSpacing = old.LetterSpacing,

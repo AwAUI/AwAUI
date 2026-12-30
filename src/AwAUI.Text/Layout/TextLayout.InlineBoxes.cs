@@ -347,8 +347,8 @@ public sealed partial class TextLayout
         }
 
         var info = InfoForStyle(style);
-        ComputeVerticalMetrics(info, info.Primary, out float above, out float below);
-        var fm = OpenType.OpenTypeFace.MetricsFor(info.Primary, info.Style.Variation);
+        ComputeVerticalMetrics(info, info.Primary, info.PrimaryVariation, out float above, out float below);
+        var fm = OpenType.OpenTypeFace.MetricsFor(info.Primary, info.PrimaryVariation);
         float scale = fm.GetScale(info.Size);
         float ascent = fm.Ascender * scale, descent = -fm.Descender * scale;
         float shift = TextStyle.Sanitize(info.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);

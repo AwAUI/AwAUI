@@ -910,7 +910,7 @@ public sealed partial class TextLayout
         {
             int q = _units[k - 1].End;
             var run = _engine.ShapeWord(TextMemoryOf(_shapeText).Slice(p, q - p), item.Face!, info.Size, (item.Level & 1) != 0,
-                item.Script, info.Style.Locale, info.Style.Variation, info.Features, joining ? ContextBefore(p) : default);
+                item.Script, info.Style.Locale, item.Variation, info.Features, joining ? ContextBefore(p) : default);
             _pieces[added] = new Piece { Start = p, End = q, Item = itemIndex, Run = run };
             for (int u = first; u < k; u++)
             {
@@ -920,7 +920,7 @@ public sealed partial class TextLayout
                 unit.GlyphCount = 0;
                 unit.Advance = 0;
             }
-            AssignGlyphs(_units, first, k, run, p, q);
+            AssignGlyphs(_units, first, k, run, p, q, item.Variation);
             for (int u = first; u < k; u++)
             {
                 var flags = _units[u].Flags;   // 断行标志不变
@@ -979,8 +979,11 @@ public sealed partial class TextLayout
             if (fb != null && Covers(fb, chars, 0, chars.Length, ref f2)) face = fb;
             else if (text == ParagraphStyle.HorizontalEllipsis) text = "...";
         }
+        var variation = item >= 0 && ReferenceEquals(face, _items[item].Face)
+            ? _items[item].Variation
+            : ReferenceEquals(face, info.Primary) ? info.PrimaryVariation : ResolveVariation(face, info.Style);
         return _engine.ShapeWord(text.AsMemory(), face, info.Size, (paraLevel & 1) != 0, Script.Common, info.Style.Locale,
-            info.Style.Variation, info.Features);
+            variation, info.Features);
     }
 
     /// <summary>
@@ -997,7 +1000,7 @@ public sealed partial class TextLayout
             case PlaceholderAlignment.TextBottom:
             {
                 var info = _styles[_items[item].Style];
-                var m = OpenType.OpenTypeFace.MetricsFor(info.Primary, info.Style.Variation);
+                var m = OpenType.OpenTypeFace.MetricsFor(info.Primary, info.PrimaryVariation);
                 float scale = m.GetScale(info.Size);
                 return p.Alignment == PlaceholderAlignment.TextTop ? m.Ascender * scale : p.Height + m.Descender * scale;
             }

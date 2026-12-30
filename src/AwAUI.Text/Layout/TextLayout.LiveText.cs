@@ -67,7 +67,7 @@ public sealed partial class TextLayout
             if (outIdx == 0) return false;
             var synth = _items[0].Synthetic;
             slot.Face = face;
-            slot.Variation = info0.Style.Variation;
+            slot.Variation = _items[0].Variation;
             slot.Size = info0.Size;
             slot.RunFlags = synth;
             slot.Origin = new Point(origin.X + l0.X + f0.X, origin.Y + baseY);
@@ -169,8 +169,9 @@ public sealed partial class TextLayout
         }
 
         var synth = _items[0].Synthetic;
+        var variation = _items[0].Variation;
         var cache = _liveAsciiCache ??= LiveAsciiShapeCache.GetOrCreate(
-            _engine.Shaper, face, info0.Size, info0.Style.Locale, info0.Style.Variation, info0.Features);
+            _engine.Shaper, face, info0.Size, info0.Style.Locale, variation, info0.Features);
 
         slot.EnsureCapacity(n);
         float px = 0f;
@@ -220,7 +221,7 @@ public sealed partial class TextLayout
         _shapeText = _fastTextChars;
 
         slot.Face = face;
-        slot.Variation = info0.Style.Variation;
+        slot.Variation = variation;
         slot.Size = info0.Size;
         slot.RunFlags = synth;
         slot.Origin = new Point(origin.X + alignX, origin.Y + baseY);
@@ -265,7 +266,7 @@ public sealed partial class TextLayout
         int segCount = 1;
 
         var cache = _liveAsciiCache ??= LiveAsciiShapeCache.GetOrCreate(
-            _engine.Shaper, face, info0.Size, info0.Style.Locale, info0.Style.Variation, info0.Features);
+            _engine.Shaper, face, info0.Size, info0.Style.Locale, prevItem.Variation, info0.Features);
 
         bool afterSpace = collapsesSpaces;
         char prevKeptChar = '\0';
