@@ -1,0 +1,14 @@
+<div class="ref-host">
+    @if (Show.Value)
+    {
+        <Counter @ref="_counter" Step="2" Label="引用" />
+    }
+</div>
+
+@code {
+    readonly Ref<Counter> _counter = new();
+
+    public readonly State<bool> Show = new(true);
+
+    public Counter? LiveCounter => _counter.Current;
+}

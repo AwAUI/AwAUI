@@ -54,9 +54,14 @@ internal static class ComponentResolver
             ct.ThrowIfCancellationRequested();
             var f = files[i];
             var tags = new List<ResolvedTag>(f.ComponentTags.Count);
+            Dictionary<string, INamedTypeSymbol>? resolvedTagTypes = null;
             foreach (var tag in f.ComponentTags)
-                tags.Add(new ResolvedTag(tag, ResolveTag(tag, f, withSkeletons, known)));
-            var classInfo = ClassInfo(f, trees[i], withSkeletons, known, awauiTypes, ct);
+            {
+                var type = ResolveTagType(tag, f, withSkeletons, known);
+                if (type is not null) (resolvedTagTypes ??= new Dictionary<string, INamedTypeSymbol>(StringComparer.Ordinal))[tag] = type;
+                tags.Add(new ResolvedTag(tag, type is not null ? Describe(type, known) : null));
+            }
+            var classInfo = ClassInfo(f, trees[i], withSkeletons, known, awauiTypes, resolvedTagTypes, ct);
             string hint = MarkupSourceGenerator.HintName(f.Input.RelativePath);
             for (int n = 2; !hintNames.Add(hint); n++)
                 hint = MarkupSourceGenerator.HintName(f.Input.RelativePath, n);
@@ -80,6 +85,7 @@ internal static class ComponentResolver
             StyleValue = c.GetTypeByMetadataName("AwAUI.UI.StyleValue");
             State = c.GetTypeByMetadataName("AwAUI.UI.State`1");
             Computed = c.GetTypeByMetadataName("AwAUI.UI.Computed`1");
+            Ref = c.GetTypeByMetadataName("AwAUI.UI.Ref`1");
             AttributeDictionary = c.GetTypeByMetadataName("AwAUI.UI.AttributeDictionary");
             CaptureUnmatched = c.GetTypeByMetadataName("AwAUI.UI.CaptureUnmatchedAttributesAttribute");
         }
@@ -92,6 +98,7 @@ internal static class ComponentResolver
         public INamedTypeSymbol? StyleValue { get; }
         public INamedTypeSymbol? State { get; }
         public INamedTypeSymbol? Computed { get; }
+        public INamedTypeSymbol? Ref { get; }
         public INamedTypeSymbol? AttributeDictionary { get; }
         public INamedTypeSymbol? CaptureUnmatched { get; }
 
@@ -149,7 +156,7 @@ internal static class ComponentResolver
     /// 内置命名空间插在用户 using 之后：显式 <c>@using</c> 与项目级全局 using 优先，其次是 <c>AwAUI.Controls</c>，最后才默认导入的
     /// <c>AwAUI.UI</c>。编译中没有引用相应程序集时（如只引用 AwAUI.UI 的测试）这些候选自然落空。
     /// </summary>
-    static ComponentInfo? ResolveTag(string tag, FileDeclaration f, Compilation c, Known known)
+    static INamedTypeSymbol? ResolveTagType(string tag, FileDeclaration f, Compilation c, Known known)
     {
         if (known.Node is null) return null;
         var candidates = new List<string>();
@@ -175,7 +182,7 @@ internal static class ComponentResolver
         {
             var type = c.GetTypeByMetadataName(name);
             if (type is null || !DerivesFrom(type, known.Node)) continue;
-            return Describe(type, known);
+            return type;
         }
         return null;
     }
@@ -247,7 +254,8 @@ internal static class ComponentResolver
 
     // ------------------------------------------------------------ 本组件
 
-    static ComponentClassInfo? ClassInfo(FileDeclaration f, SyntaxTree skeleton, Compilation c, Known known, HashSet<string> awauiTypes, CancellationToken ct)
+    static ComponentClassInfo? ClassInfo(FileDeclaration f, SyntaxTree skeleton, Compilation c, Known known, HashSet<string> awauiTypes,
+        Dictionary<string, INamedTypeSymbol>? resolvedTagTypes, CancellationToken ct)
     {
         var symbol = c.GetTypeByMetadataName(f.MetadataName);
         if (symbol is null || known.Component is null) return null;
@@ -269,9 +277,12 @@ internal static class ComponentResolver
         }
         var declared = DeclaredGlue(symbol);
 
-        // @bind 目标：在骨架的探针方法体内推测绑定，类型为 State<T> 的按 State 展开
+        // @bind 目标与组件实例 @ref 站点：在骨架的探针方法体内推测绑定
         var stateTargets = new List<string>();
-        if (f.BindTargets.Count > 0 && known.State is not null)
+        var componentRefTargets = new List<string>();
+        bool needBindProbe = f.BindTargets.Count > 0 && known.State is not null;
+        bool needRefProbe = f.ComponentRefTargets.Count > 0 && known.Ref is not null && resolvedTagTypes is not null;
+        if (needBindProbe || needRefProbe)
         {
             var model = c.GetSemanticModel(skeleton);
             var probe = skeleton.GetRoot(ct).DescendantNodes().OfType<MethodDeclarationSyntax>()
@@ -279,18 +290,69 @@ internal static class ComponentResolver
             if (probe?.Body is { } body)
             {
                 int position = body.OpenBraceToken.Span.End;
-                foreach (var target in f.BindTargets)
+                if (needBindProbe)
                 {
-                    var expr = SyntaxFactory.ParseExpression(target);
-                    var type = model.GetSpeculativeTypeInfo(position, expr, SpeculativeBindingOption.BindAsExpression).Type;
-                    if (type is INamedTypeSymbol named && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, known.State))
-                        stateTargets.Add(target);
+                    foreach (var target in f.BindTargets)
+                    {
+                        var expr = SyntaxFactory.ParseExpression(target);
+                        var type = model.GetSpeculativeTypeInfo(position, expr, SpeculativeBindingOption.BindAsExpression).Type;
+                        if (type is INamedTypeSymbol named && SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, known.State))
+                            stateTargets.Add(target);
+                    }
+                }
+                if (needRefProbe)
+                {
+                    foreach (var site in f.ComponentRefTargets)
+                    {
+                        int sep = site.IndexOf('\0');
+                        if (sep <= 0) continue;
+                        string tagKey = site.Substring(0, sep);
+                        string refExpr = site.Substring(sep + 1);
+                        if (!resolvedTagTypes!.TryGetValue(tagKey, out var compType)) continue;
+                        if (known.ElementNode is not null && DerivesFrom(compType, known.ElementNode)) continue;
+                        var refProp = FindWritablePublicProp(compType, "Ref", known.Node!);
+                        if (refProp is null) continue; // 无自带 Ref 属性的组件默认已走 Component.SetRef
+                        var expr = SyntaxFactory.ParseExpression(refExpr);
+                        var exprType = model.GetSpeculativeTypeInfo(position, expr, SpeculativeBindingOption.BindAsExpression).Type;
+                        if (exprType is not INamedTypeSymbol named || !SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, known.Ref))
+                            continue;
+                        if (c.ClassifyCommonConversion(exprType, refProp.Type).IsImplicit) continue;
+                        if (IsAssignableToComponentRef(compType, named.TypeArguments[0]))
+                            componentRefTargets.Add(site);
+                    }
                 }
             }
         }
 
         return new ComponentClassInfo(props, baseHasGlue,
-            (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets, ReactiveMembers(symbol, known), alwaysRebuild, symbol.IsSealed);
+            (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets, ReactiveMembers(symbol, known), alwaysRebuild, symbol.IsSealed, componentRefTargets);
+    }
+
+    static IPropertySymbol? FindWritablePublicProp(INamedTypeSymbol type, string propName, INamedTypeSymbol stopAt)
+    {
+        for (var t = type; t is not null && !SymbolEqualityComparer.Default.Equals(t, stopAt); t = t.BaseType)
+        {
+            foreach (var m in t.GetMembers(propName))
+            {
+                if (m is IPropertySymbol p && !p.IsStatic && !p.IsIndexer
+                    && p.DeclaredAccessibility == Accessibility.Public
+                    && p.SetMethod is { DeclaredAccessibility: Accessibility.Public })
+                    return p;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>组件类型 <paramref name="compType"/>（含开放泛型定义）的实例能否赋给 <c>Ref&lt;target&gt;</c>。</summary>
+    static bool IsAssignableToComponentRef(INamedTypeSymbol compType, ITypeSymbol target)
+    {
+        if (target is not INamedTypeSymbol namedTarget) return false;
+        var targetDef = namedTarget.OriginalDefinition;
+        for (var t = compType; t is not null; t = t.BaseType)
+            if (SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, targetDef)) return true;
+        foreach (var iface in compType.AllInterfaces)
+            if (SymbolEqualityComparer.Default.Equals(iface.OriginalDefinition, targetDef)) return true;
+        return false;
     }
 
     /// <summary>本类及其组件基类链上类型为 State&lt;T&gt; / Computed&lt;T&gt; 的实例字段与属性（按名称排序，保证增量生成的缓存稳定）。</summary>

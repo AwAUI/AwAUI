@@ -273,7 +273,8 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         return new FileDeclaration(input, ns, className, typeParams.Count, sb.ToString(),
             new EquatableArray<string>(usings), explicitUsingCount,
             new EquatableArray<string>(CSharpEmitter.CollectComponentTags(analysis.NormalizedRoot)),
-            new EquatableArray<string>(CSharpEmitter.CollectBindTargets(analysis.NormalizedRoot)));
+            new EquatableArray<string>(CSharpEmitter.CollectBindTargets(analysis.NormalizedRoot)),
+            new EquatableArray<string>(CSharpEmitter.CollectComponentRefTargets(analysis.NormalizedRoot)));
     }
 
     // ------------------------------------------------------------ 生成阶段

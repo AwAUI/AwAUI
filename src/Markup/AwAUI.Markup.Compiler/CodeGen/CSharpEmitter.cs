@@ -260,6 +260,7 @@ public static class CSharpEmitter
         int _attributeDepth;
         readonly ImportScope _scope;
         HashSet<string> _stateTargets = new(StringComparer.Ordinal);
+        readonly HashSet<string> _componentRefTargets = new(StringComparer.Ordinal);
         readonly HashSet<string> _reactiveMembers = new(StringComparer.Ordinal);
         readonly HashSet<string> _reactivePropertyMembers = new(StringComparer.Ordinal);
         /// <summary>当前位于不能安全捕获局部变量的循环体内（<c>@for</c> / <c>@while</c> / ref 迭代变量）的层数。</summary>
@@ -406,6 +407,7 @@ public static class CSharpEmitter
             var scannedCodeMembers = codeTexts.Count > 0 ? CodeMembers.Scan(codeTexts) : null;
             var classInfo = _options.ClassInfo ?? SyntacticClassInfo(codeTexts, hasInherits && !IsComponentBase(baseType));
             foreach (var t in classInfo.StateBindTargets) _stateTargets.Add(t);
+            foreach (var t in classInfo.ComponentRefTargets) _componentRefTargets.Add(t);
             foreach (var m in classInfo.ReactiveMembers) _reactiveMembers.Add(m);
             if (scannedCodeMembers != null)
                 foreach (var pm in scannedCodeMembers.ReactivePropertyMembers) _reactivePropertyMembers.Add(pm);
@@ -877,7 +879,7 @@ public static class CSharpEmitter
             foreach (var a in e.Attributes)
             {
                 if (IsSplat(a)) continue;
-                if (a.IsDirective) EmitDirectiveAttribute(a, v, e.Name, null, bindEvent);
+                if (a.IsDirective) EmitDirectiveAttribute(a, v, e.Name, null, null, bindEvent);
                 else EmitIntrinsicAttribute(e.Name, a, v);
             }
             _currentHasSplat = savedSplat;
@@ -1061,7 +1063,7 @@ public static class CSharpEmitter
             foreach (var a in e.Attributes)
             {
                 if (IsSplat(a)) continue;
-                if (a.IsDirective) EmitDirectiveAttribute(a, v, e.Name, null, bindEvent);
+                if (a.IsDirective) EmitDirectiveAttribute(a, v, e.Name, null, null, bindEvent);
                 else if (RuntimeElements.IsSvgHostAttribute(a.Name)) EmitIntrinsicAttribute(e.Name, a, v);
                 else ok &= AppendSvgAttribute(xml, a);
             }
@@ -1394,6 +1396,7 @@ public static class CSharpEmitter
                     }
                 }
             }
+            string tagKey = CatalogKey(e);
             foreach (var a in e.Attributes)
             {
                 if (element && IsSplat(a)) continue; // 元素描述类型：写完显式属性之后再展开
@@ -1401,7 +1404,7 @@ public static class CSharpEmitter
                 if (capture != null && TryCapture(a, v, info!, ref captured)) continue;
                 if (a.IsDirective)
                 {
-                    EmitDirectiveAttribute(a, v, null, info, bindEvent);
+                    EmitDirectiveAttribute(a, v, null, tagKey, info, bindEvent);
                     continue;
                 }
                 EmitComponentAttribute(a, v, info);
@@ -1622,15 +1625,18 @@ public static class CSharpEmitter
 
         // ------------------------------------------------------------ 指令属性
 
-        void EmitDirectiveAttribute(AttributeSyntax a, string v, string? intrinsic, ComponentInfo? info, AttributeSyntax? bindEvent)
+        void EmitDirectiveAttribute(AttributeSyntax a, string v, string? intrinsic, string? componentTagKey, ComponentInfo? info, AttributeSyntax? bindEvent)
         {
-            string? token = DirectiveToken(a, intrinsic, info);
+            ValueCode? precomputedCode = a.Value != null && a.Value.Parts.Count > 0 ? CodeValue(a.Value) : null;
+            bool useComponentSetRef = a.Name == "ref" && intrinsic == null && info != null && !info.IsElement
+                && (info.FindProp("Ref") == null
+                    || (precomputedCode is { } rc && componentTagKey != null && _componentRefTargets.Contains(ComponentRefSiteKey(componentTagKey, rc.Text.Trim()))));
+            string? token = DirectiveToken(a, intrinsic, info, useComponentSetRef);
             int mapStart = _sb.Length;
             _attributeDepth++;
             try
             {
-            if (a.Value == null || a.Value.Parts.Count == 0) return; // AW4004 已报告
-            var code = CodeValue(a.Value);
+            if (precomputedCode is not { } code) return; // AW4004 已报告
             switch (a.Name)
             {
                 case "key":
@@ -1644,7 +1650,13 @@ public static class CSharpEmitter
                     return;
                 }
                 case "ref":
-                    if (ComponentLacks(a, info, "Ref", "组件引用")) return;
+                    if (useComponentSetRef)
+                    {
+                        // 泛型约束失败（CS0311）落在 SetRef 调用名上：先映射属性行，使类型不匹配诊断也精确落回 .awaui
+                        Map(a.NameSpan.Start);
+                        Mapped($"{UI}Component.SetRef({v}, ", code.Text, code.Offset, ");", a.Span.Start);
+                        return;
+                    }
                     Mapped($"{v}.Ref = ", code.Text, code.Offset, ";", a.Span.Start);
                     return;
                 case "attributes":
@@ -1708,12 +1720,12 @@ public static class CSharpEmitter
         }
 
         /// <summary>指令属性在生成代码中出现的成员名（无独立记号时为 null）。</summary>
-        static string? DirectiveToken(AttributeSyntax a, string? intrinsic, ComponentInfo? info)
+        static string? DirectiveToken(AttributeSyntax a, string? intrinsic, ComponentInfo? info, bool useComponentSetRef = false)
         {
             switch (a.Name)
             {
                 case "key": return "Key";
-                case "ref": return "Ref";
+                case "ref": return useComponentSetRef ? "SetRef" : "Ref";
                 case "attributes": return "Attributes";
                 case "bind": return a.Parameter == null ? "Value" : null;
             }
@@ -1726,8 +1738,8 @@ public static class CSharpEmitter
         }
 
         /// <summary>
-        /// <c>@ref</c> / <c>@attributes</c> 用在已解析的组件（不是元素描述类型）上、而组件没有同名成员时：
-        /// 运行时（AwAUI.UI）还没有组件引用与组件级的属性透传，报 AW4012 并跳过，而不是生成一句无法编译的赋值。
+        /// <c>@attributes</c> 用在已解析的组件（不是元素描述类型）上、而组件没有捕获 Prop 或同名成员时：
+        /// 报 AW4012 并跳过，而不是生成一句无法编译的赋值。
         /// </summary>
         bool ComponentLacks(AttributeSyntax a, ComponentInfo? info, string member, string feature)
         {
@@ -2171,6 +2183,41 @@ public static class CSharpEmitter
                     if (code == null) continue;
                     code = code.Trim();
                     if (code.Length > 0 && seen.Add(code)) result.Add(code);
+                }
+            }
+            foreach (var c in n.ChildNodes()) stack.Push(c);
+        }
+        return result;
+    }
+
+    /// <summary>编码组件上的 <c>@ref</c> 站点键：<c>CatalogKey + "\0" + 表达式</c>。</summary>
+    internal static string ComponentRefSiteKey(string tagKey, string expression) => tagKey + "\0" + expression;
+
+    /// <summary>收集组件标签上全部 <c>@ref</c> 的站点（<see cref="ComponentRefSiteKey"/>），供源生成器在组件自带 <c>Ref</c> 属性时区分元素引用与组件实例引用。</summary>
+    public static IReadOnlyList<string> CollectComponentRefTargets(SyntaxNode root)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var stack = new Stack<SyntaxNode>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var n = stack.Pop();
+            if (n is ElementSyntax e && e.ElementKind == ElementKind.Component)
+            {
+                string tagKey = CatalogKey(e);
+                foreach (var a in e.Attributes)
+                {
+                    if (!a.IsDirective || a.Name != "ref" || a.Parameter != null || a.Value == null) continue;
+                    var e1 = a.Value.SingleExpression;
+                    string? code = e1?.Code ?? a.Value.LiteralText;
+                    if (code == null) continue;
+                    code = code.Trim();
+                    if (code.Length > 0)
+                    {
+                        string key = ComponentRefSiteKey(tagKey, code);
+                        if (seen.Add(key)) result.Add(key);
+                    }
                 }
             }
             foreach (var c in n.ChildNodes()) stack.Push(c);

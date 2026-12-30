@@ -212,4 +212,21 @@ public class MarkupBuildTests
         Assert.True(pic.Document!.HasViewBox);
         Assert.Empty(pic.Document.Diagnostics);
     }
+
+    [Fact]
+    public void Component_ref_in_real_build_binds_and_clears_live_component_instance()
+    {
+        var root = new UIRoot();
+        var host = new ComponentRefHost();
+        root.Mount(host);
+        root.RunFrame();
+
+        Assert.NotNull(host.LiveCounter);
+        Assert.True(host.LiveCounter!.IsMounted);
+        Assert.Equal("引用：0", Find(root, "value").TextContent);
+
+        host.Show.Value = false;
+        root.RunFrame();
+        Assert.Null(host.LiveCounter);
+    }
 }

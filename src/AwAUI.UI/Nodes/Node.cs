@@ -285,10 +285,37 @@ public sealed class NodeList : IReadOnlyList<Node>, IEquatable<NodeList>
     }
 }
 
+/// <summary>组件实例引用的内部绑定契约（由 <see cref="Ref{T}"/> 显式实现，避免在 <see cref="Component"/> 上增加泛型开销或与子类的 <c>Ref</c> 属性冲突）。</summary>
+internal interface IComponentRef
+{
+    void Set(Component? instance);
+    void ClearIf(Component instance);
+}
+
 /// <summary>
-/// 引用：协调器在元素挂载时写入 <see cref="Current"/>，卸载时清空。用于聚焦、测量等命令式操作。
+/// 引用：协调器在元素或组件挂载时写入 <see cref="Current"/>，卸载时清空。用于聚焦、测量或对存活组件实例进行命令式操作。
 /// </summary>
-public sealed class Ref<T> where T : class
+public sealed class Ref<T> : IComponentRef where T : class
 {
     public T? Current { get; internal set; }
+
+    void IComponentRef.Set(Component? instance)
+    {
+        if (instance is null)
+        {
+            Current = null;
+            return;
+        }
+        if (instance is T typed)
+        {
+            Current = typed;
+            return;
+        }
+        throw new InvalidCastException($"Ref<{typeof(T).Name}> 无法绑定到组件实例 {instance.GetType().Name}。");
+    }
+
+    void IComponentRef.ClearIf(Component instance)
+    {
+        if (ReferenceEquals(Current, instance)) Current = null;
+    }
 }

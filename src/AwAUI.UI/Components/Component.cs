@@ -44,8 +44,29 @@ public abstract class Component : Node
     /// <summary>
     /// 挂载后才按需分配的存活状态（复用响应式观察者对象，零额外堆分配）；
     /// 未挂载的短命 Props 载体（如大列表重建中 99.8% 被 <see cref="PropsEqual"/> 跳过的临时对象）不携带任何运行时字段，实例体积缩减约 67%。
+    /// 若载体通过 <see cref="SetRef{TComponent, TRef}"/> 绑定了 <see cref="Ref{T}"/>，则在挂载前直接借用同一 8B 引用槽保存，挂载时迁入 <see cref="ComponentObserver.Ref"/>。
     /// </summary>
-    internal ComponentObserver? _live;
+    union ComponentSlot(ComponentObserver, IComponentRef);
+    ComponentSlot _slot;
+
+    internal ComponentObserver? _live
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _slot.Value as ComponentObserver;
+    }
+
+    internal IComponentRef? _componentRef
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => _slot.Value is ComponentObserver l ? l.Ref : _slot.Value as IComponentRef;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        set
+        {
+            if (_slot.Value is ComponentObserver l) l.Ref = value;
+            else if (value is not null) _slot = value;
+            else _slot = default;
+        }
+    }
 
     internal UIRoot? _root
     {
@@ -158,7 +179,35 @@ public abstract class Component : Node
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ComponentObserver EnsureLive() => _live ??= new ComponentObserver(this);
+    internal ComponentObserver EnsureLive()
+    {
+        if (_slot.Value is ComponentObserver existing) return existing;
+        var live = new ComponentObserver(this) { Ref = _slot.Value as IComponentRef };
+        _slot = live;
+        return live;
+    }
+
+    /// <summary>
+    /// 将组件实例引用 <paramref name="target"/> 绑定到组件描述 <paramref name="component"/> 上：
+    /// 协调器在挂载时把存活组件实例写入 <see cref="Ref{T}.Current"/>，后续帧载体更新时保持指向存活实例（并在引用更换时同步切换），卸载时清空。
+    /// 由 <c>.awaui</c> 标记的 <c>@ref</c> 生成代码调用，手写 C# 可使用 <see cref="ComponentRefExtensions.WithRef{TComponent, TRef}"/>。
+    /// </summary>
+    public static void SetRef<TComponent, TRef>(TComponent component, Ref<TRef>? target)
+        where TComponent : Component, TRef
+        where TRef : class
+    {
+        if (component is null) throw new ArgumentNullException(nameof(component));
+        component._componentRef = target;
+    }
+
+    /// <summary>
+    /// <see cref="SetRef{TComponent, TRef}"/> 的基类重载：用于绑定 <see cref="Ref{Component}"/> 或字面量 <c>null</c>。
+    /// </summary>
+    public static void SetRef(Component component, Ref<Component>? target)
+    {
+        if (component is null) throw new ArgumentNullException(nameof(component));
+        component._componentRef = target;
+    }
 
     /// <summary>产出界面描述。只读取 State 与 Props，不写 State（AW1005）。</summary>
     protected abstract Node Build();
@@ -1366,6 +1415,7 @@ internal sealed class ComponentObserver : ReactiveCell
     public UIRoot? Root;
     public Fiber? Fiber;
     public Component? Parent;
+    public IComponentRef? Ref;
     public List<Component.EffectSlot>? Effects;
     public ReactiveSlotCell?[]? StateSlots;
     public MotionSlotCell?[]? MotionSlots;
@@ -1460,6 +1510,27 @@ internal sealed class ComponentObserver : ReactiveCell
     internal override bool IsLinked => true;
 
     internal override void Schedule() => Root?.ScheduleRebuild(Component);
+}
+
+/// <summary>手写 C# 组件树中绑定组件实例 <see cref="Ref{T}"/> 的链式扩展。</summary>
+public static class ComponentRefExtensions
+{
+    /// <summary>将 <paramref name="target"/> 绑定到组件描述并返回自身，便于在对象初始化器后链式调用。</summary>
+    public static TComponent WithRef<TComponent, TRef>(this TComponent component, Ref<TRef>? target)
+        where TComponent : Component, TRef
+        where TRef : class
+    {
+        Component.SetRef(component, target);
+        return component;
+    }
+
+    /// <summary>将 <see cref="Ref{Component}"/>（或 <c>null</c>）绑定到组件描述并返回自身。</summary>
+    public static TComponent WithRef<TComponent>(this TComponent component, Ref<Component>? target)
+        where TComponent : Component
+    {
+        Component.SetRef(component, target);
+        return component;
+    }
 }
 
 /// <summary>上下文与响应式 Store 作用域提供。</summary>

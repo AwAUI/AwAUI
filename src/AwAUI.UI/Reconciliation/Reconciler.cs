@@ -586,6 +586,7 @@ internal sealed class Reconciler
         bool rebuild = false;
         if (!ReferenceEquals(live, carrier))
         {
+            SyncComponentRef(live, carrier);
             if (UIDevToolsOptions.IsDiagnosticsEnabled && RuntimeFeature.IsDynamicCodeSupported)
                 MissingPropsGlueDetector.ReportIfMissing(_root, live, ref _reportedMissingGlue);
             if (!live.InvokePropsEqual(carrier))
@@ -609,6 +610,18 @@ internal sealed class Reconciler
             return;
         }
         Render(live, firstMount: false);
+    }
+
+    static void SyncComponentRef(Component live, Component carrier)
+    {
+        var oldRef = live._componentRef;
+        var newRef = carrier._componentRef;
+        if (!ReferenceEquals(oldRef, newRef))
+        {
+            oldRef?.ClearIf(live);
+            live._componentRef = newRef;
+            newRef?.Set(live);
+        }
     }
 
     Fiber? Mount(Node node, Fiber parent, Component? owner)
@@ -663,6 +676,7 @@ internal sealed class Reconciler
                 live.Parent = owner;
                 live.Depth = owner is null ? 0 : owner._depth + 1;
                 live.Mounted = true;
+                live.Ref?.Set(c);
                 if (c is IServiceProviderBoundary) _root._serviceBoundaryCount++;
                 if (c is IContextProviderMarker) _root._contextProviderCount++;
                 _root.RegisterComponentStyles(c);
@@ -859,6 +873,7 @@ internal sealed class Reconciler
                 case FiberKind.Component:
                 {
                     var c = f.Component!;
+                    c._componentRef?.ClearIf(c);
                     if (c is IServiceProviderBoundary && _root._serviceBoundaryCount > 0) _root._serviceBoundaryCount--;
                     if (c is IContextProviderMarker && _root._contextProviderCount > 0) _root._contextProviderCount--;
                     c._live?.ClearInjected();

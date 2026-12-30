@@ -177,7 +177,8 @@ internal sealed record FileDeclaration(
     EquatableArray<string> Usings,
     int ExplicitUsingCount,
     EquatableArray<string> ComponentTags,
-    EquatableArray<string> BindTargets)
+    EquatableArray<string> BindTargets,
+    EquatableArray<string> ComponentRefTargets = default)
 {
     /// <summary>类的元数据名（命名空间 + 类名 + 泛型元数）。</summary>
     public string MetadataName => (Namespace.Length > 0 ? Namespace + "." : "") + ClassName + (Arity > 0 ? "`" + Arity : "");

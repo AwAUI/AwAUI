@@ -169,19 +169,19 @@ public class GeneratorDiagnosticsTests
     }
 
     [Fact]
-    public void Ref_and_attributes_on_components_report_runtime_gap_instead_of_uncompilable_assignment()
+    public void Attributes_on_components_without_capture_report_runtime_gap_while_component_ref_is_supported()
     {
         var r = new GeneratorHarness()
             .Awaui("Child.awaui", "<div/>\n@code { public int Value { get; set; } }")
-            .Awaui("Bad.awaui", "<div>\n  <Child @ref=\"child\" Value=\"1\" />\n  <Child @attributes=\"extra\" />\n  <Button @ref=\"button\" />\n</div>\n@code {\n  object? child;\n  Dictionary<string, object?> extra = new();\n  Ref<Element> button = new();\n}")
+            .Awaui("Bad.awaui", "<div>\n  <Child @ref=\"child\" Value=\"1\" />\n  <Child @attributes=\"extra\" />\n  <Button @ref=\"button\" />\n</div>\n@code {\n  Ref<Child> child = new();\n  Dictionary<string, object?> extra = new();\n  Ref<Element> button = new();\n}")
             .Run();
         var gaps = r.AllDiagnostics.Where(d => d.Id == "AW4012").OrderBy(d => d.Location.GetMappedLineSpan().StartLinePosition.Line).ToList();
-        Assert.Equal(2, gaps.Count);
-        Assert.All(gaps, d => Assert.Equal(RoslynSeverity.Error, d.Severity));
-        AssertAt(gaps[0], 2, 10);
-        AssertAt(gaps[1], 3, 10);
-        // 元素描述类型（<Button> → AwAUI.UI.Button）有 Ref：正常生成；生成的 C# 本身没有错误（CS1061 之类）
+        var gap = Assert.Single(gaps);
+        Assert.Equal(RoslynSeverity.Error, gap.Severity);
+        AssertAt(gap, 3, 10);
+        // 组件 @ref（Component.SetRef）与元素描述类型（<Button> → AwAUI.UI.Button）都正常生成，C# 无错误
         Assert.DoesNotContain(r.Output.GetDiagnostics(), d => d.Severity == RoslynSeverity.Error);
+        Assert.Contains("global::AwAUI.UI.Component.SetRef(", r.Generated("Bad."));
     }
 
     [Fact]
