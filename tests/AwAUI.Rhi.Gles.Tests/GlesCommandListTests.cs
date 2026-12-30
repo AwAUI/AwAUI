@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.Gles;
 using AwAUI.Rhi.Gles.Interop;
@@ -42,6 +43,9 @@ public class GlesCommandListTests
         public List<uint> ActiveTextureCalls { get; } = new();
         public List<(uint Target, int Texture)> BindTextureCalls { get; } = new();
         public List<(uint Unit, int Sampler)> BindSamplerCalls { get; } = new();
+        public List<uint> ClearCalls { get; } = new();
+        public List<(int SrcX0, int SrcY0, int SrcX1, int SrcY1, int DstX0, int DstY0, int DstX1, int DstY1)> BlitCalls { get; } = new();
+        public List<(int X, int Y, int Width, int Height)> ReadPixelsCalls { get; } = new();
         public int DrawCalls { get; private set; }
 
         public GlesApi CreateApi()
@@ -100,11 +104,12 @@ public class GlesCommandListTests
                 ["glViewport"] = new GlViewportDelegate((_, _, _, _) => { }),
                 ["glScissor"] = new GlScissorDelegate((_, _, _, _) => { }),
                 ["glClearColor"] = new GlClearColorDelegate((_, _, _, _) => { }),
-                ["glClear"] = new GlClearDelegate(_ => { }),
+                ["glClear"] = new GlClearDelegate(mask => ClearCalls.Add(mask)),
                 ["glColorMask"] = new GlColorMaskDelegate((_, _, _, _) => { }),
                 ["glPixelStorei"] = new GlPixelStoreiDelegate((_, _) => { }),
-                ["glReadPixels"] = new GlReadPixelsDelegate((_, _, _, _, _, _, _) => { }),
-                ["glBlitFramebuffer"] = new GlBlitFramebufferDelegate((_, _, _, _, _, _, _, _, _, _) => { }),
+                ["glReadPixels"] = new GlReadPixelsDelegate((x, y, w, h, _, _, _) => ReadPixelsCalls.Add((x, y, w, h))),
+                ["glBlitFramebuffer"] = new GlBlitFramebufferDelegate((sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, _, _) =>
+                    BlitCalls.Add((sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1))),
                 ["glGenFramebuffers"] = new GlGenFramebuffersDelegate((int _, out int f) => f = 1),
                 ["glDeleteFramebuffers"] = new GlDeleteFramebuffersDelegate((int _, ref int _) => { }),
                 ["glBindFramebuffer"] = new GlBindFramebufferDelegate((_, _) => { }),
@@ -333,5 +338,150 @@ public class GlesCommandListTests
         Assert.Equal(2, gl.DrawCalls);
 
         cmd.ReleaseGlObjects();
+    }
+
+    [Fact]
+    public void Issue318_present_blit_records_diagnostics_and_targets_effective_region_instead_of_square_query()
+    {
+        var gl = new FakeGl();
+        using var cmd = CreateList(gl, ownedByDevice: true);
+        var windowSize = new PixelSize(2560, 1440);
+        var squareEgl = new PixelSize(2560, 2560);
+        var ohosRegion = new SurfacePresentationRegion(new PixelRect(0, 0, 2560, 1440), SurfaceOrigin.BottomLeft, clampToSurface: true);
+
+        // 修复路径：2560x1440 窗口 + 2560x2560 EGL 查询 + BottomLeft 有效区域
+        var fixedInfo = cmd.BlitFramebufferToDefaultFramebuffer(
+            readFramebuffer: 42,
+            textureSize: windowSize,
+            surfaceSize: squareEgl,
+            hostRegion: ohosRegion,
+            capture: true,
+            out var captured);
+        captured?.Dispose();
+
+        Assert.Single(gl.ClearCalls);
+        Assert.Single(gl.BlitCalls);
+        Assert.Equal((0, 0, 2560, 1440, 0, 1440, 2560, 0), gl.BlitCalls[0]);
+        Assert.Single(gl.ReadPixelsCalls);
+        Assert.Equal((0, 0, 2560, 1440), gl.ReadPixelsCalls[0]);
+        Assert.False(fixedInfo.UsedDirectFramebuffer);
+        Assert.Equal(windowSize, fixedInfo.SwapchainSize);
+        Assert.Equal(squareEgl, fixedInfo.QueriedEglSurfaceSize);
+        Assert.Equal(new PixelRect(0, 0, 2560, 1440), fixedInfo.PresentationRect);
+        Assert.Equal((0, 1440, 2560, 0), (fixedInfo.BlitDestinationX0, fixedInfo.BlitDestinationY0, fixedInfo.BlitDestinationX1, fixedInfo.BlitDestinationY1));
+
+        // 对照：未声明有效区域时保持原有 1:1 顶端对齐语义（Issue #5）
+        var legacyInfo = cmd.BlitFramebufferToDefaultFramebuffer(
+            readFramebuffer: 42,
+            textureSize: windowSize,
+            surfaceSize: squareEgl,
+            hostRegion: null,
+            capture: false,
+            out _);
+        Assert.Equal(2, gl.ClearCalls.Count);
+        Assert.Equal(2, gl.BlitCalls.Count);
+        Assert.Equal((0, 0, 2560, 1440, 0, 2560, 2560, 1120), gl.BlitCalls[1]);
+        Assert.Equal(new PixelRect(0, 0, 2560, 2560), legacyInfo.PresentationRect);
+
+        // 真正方形窗口 2560x2560：无需清屏，整幅 2560x2560 翻转 blit
+        var squareRegion = new SurfacePresentationRegion(new PixelRect(0, 0, 2560, 2560), SurfaceOrigin.BottomLeft, clampToSurface: true);
+        var squareInfo = cmd.BlitFramebufferToDefaultFramebuffer(
+            readFramebuffer: 42,
+            textureSize: squareEgl,
+            surfaceSize: squareEgl,
+            hostRegion: squareRegion,
+            capture: false,
+            out _);
+        Assert.Equal(2, gl.ClearCalls.Count); // 尺寸与区域完全匹配，不额外清屏
+        Assert.Equal((0, 0, 2560, 2560, 0, 2560, 2560, 0), gl.BlitCalls[2]);
+        Assert.Equal(new PixelRect(0, 0, 2560, 2560), squareInfo.PresentationRect);
+
+        cmd.ReleaseGlObjects();
+    }
+
+    [Fact]
+    public void Issue318_pixel_simulation_matches_device_evidence_for_2560x1440_and_2560x2560()
+    {
+        const int width = 2560;
+        const int height = 1440;
+        const int markX = 24;
+        const int markW = 256;
+        const int markH = 144;
+        const int markTop = height - 24 - markH; // 1272
+
+        // 按 #318 复现步骤构造 2560x1440 源图（左上角原点）：非黑底、顶部 6 行红、底部 10 行绿、(24,1272) 处 256x144 方向标记
+        static uint SourcePixel(int x, int y)
+        {
+            if (y < 6) return 0xFF0000FFu;                                               // 顶部红条 (R=255)
+            if (y >= height - 10) return 0xFF00FF00u;                                    // 底部绿条 (G=255)
+            if (x >= markX && x < markX + markW && y >= markTop && y < markTop + markH)
+                return 0xFFB2B200u;                                                      // 方向标记青色块
+            return 0xFF800000u;                                                          // 非黑底色 (B=128)
+        }
+
+        // 在实际可见高度为 [0, height) 的默认帧缓冲上模拟 clear + glBlitFramebuffer，返回左上角行序的窗口快照。
+        static uint[] SimulateBlit(GlBlitRect src, GlBlitRect dst)
+        {
+            var window = new uint[width * height]; // 初始全黑 (0)
+            int srcH = src.Y1 - src.Y0;
+            if (srcH <= 0 || src.X1 <= src.X0) return window;
+            // dst.Y0 为顶端 GL Y，dst.Y1 为底端 GL Y（dst.Y0 > dst.Y1 时上下翻转）
+            for (int row = 0; row < srcH; row++)
+            {
+                int srcY = src.Y0 + row;
+                int glY = dst.Y0 - 1 - row;
+                if (glY < 0 || glY >= height) continue; // 超出默认帧缓冲可见区 [0, height) 被裁剪
+                int winY = height - 1 - glY;            // 左上角行号
+                int rowStart = winY * width;
+                for (int x = src.X0; x < src.X1 && x < width; x++)
+                    window[rowStart + x] = SourcePixel(x, srcY);
+            }
+            return window;
+        }
+
+        // 1. 复现原版缺陷（2560x2560 顶对齐）：顶部 320 行对应源图 1120..1439，下方 1120 行全黑，左标记落在 (24,152)，绿条落在 310..319
+        var (legacySrc, legacyDst) = GlesCoordinates.PresentBlitRects(
+            width, height,
+            GlesCoordinates.ResolvePresentationRect(new PixelSize(width, height), new PixelSize(2560, 2560), hostRegion: null));
+        uint[] legacyWindow = SimulateBlit(legacySrc, legacyDst);
+        int blackPixels = 0;
+        int shiftedMatchPixels = 0;
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                uint p = legacyWindow[y * width + x];
+                if (y < 320)
+                {
+                    if (p == SourcePixel(x, y + 1120)) shiftedMatchPixels++;
+                }
+                else if (p == 0)
+                {
+                    blackPixels++;
+                }
+            }
+        }
+        Assert.Equal(819_200, shiftedMatchPixels);
+        Assert.Equal(2_867_200, blackPixels);
+        Assert.Equal(0xFFB2B200u, legacyWindow[152 * width + 24]);        // 左标记上移到 (24, 152)
+        Assert.Equal(0xFF00FF00u, legacyWindow[310 * width + 100]);       // 绿条位于 310..319
+        Assert.Equal(0xFF00FF00u, legacyWindow[319 * width + 100]);
+        Assert.Equal(0u, legacyWindow[320 * width + 100]);                // 第 320 行起全黑
+
+        // 2. 修复路径（BottomLeft 有效呈现区域 2560x1440）：全窗 3,686,400 像素与源图差异为 0，零黑行
+        var region = new SurfacePresentationRegion(new PixelRect(0, 0, width, height), SurfaceOrigin.BottomLeft, clampToSurface: true);
+        var (fixedSrc, fixedDst) = GlesCoordinates.PresentBlitRects(
+            width, height,
+            GlesCoordinates.ResolvePresentationRect(new PixelSize(width, height), new PixelSize(2560, 2560), region));
+        uint[] fixedWindow = SimulateBlit(fixedSrc, fixedDst);
+        int diffPixels = 0;
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+                if (fixedWindow[y * width + x] != SourcePixel(x, y))
+                    diffPixels++;
+        Assert.Equal(0, diffPixels);
+        Assert.Equal(0xFF0000FFu, fixedWindow[0 * width + 100]);          // 顶部红条第 0 行
+        Assert.Equal(0xFFB2B200u, fixedWindow[1272 * width + 24]);        // 左标记回到 (24, 1272)
+        Assert.Equal(0xFF00FF00u, fixedWindow[1439 * width + 100]);       // 底部绿条第 1439 行
     }
 }

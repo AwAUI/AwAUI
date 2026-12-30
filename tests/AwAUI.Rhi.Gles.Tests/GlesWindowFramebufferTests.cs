@@ -55,6 +55,50 @@ public class GlesWindowFramebufferTests
         });
     }
 
+    [GlesFact]
+    public void Issue318_pbuffer_blit_with_oversized_egl_query_recovers_all_rows_when_presentation_region_is_set()
+    {
+        GlesTestSupport.Run(() =>
+        {
+            var device = (GlesDevice)GlesTestSupport.Backend.Device;
+            var actualSize = new PixelSize(256, 144);
+            var inflatedQuery = new PixelSize(256, 256);
+            var content = Build("plain", actualSize);
+
+            using var offscreen = (GlesTexture)device.CreateTexture(new GpuTextureDesc(
+                actualSize.Width, actualSize.Height, GpuTextureFormat.Rgba8Unorm,
+                GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled));
+            var expected = Render(content, offscreen, actualSize);
+
+            var surface = device.Egl.CreatePbufferSurface(device.EglDisplay, device.Config,
+                EglConfigAttributes.BuildPbufferSurface(actualSize.Width, actualSize.Height));
+            Assert.NotEqual(IntPtr.Zero, surface);
+            try
+            {
+                device.MakeWindowCurrent(surface);
+                var region = new SurfacePresentationRegion(new PixelRect(0, 0, actualSize.Width, actualSize.Height), SurfaceOrigin.BottomLeft, clampToSurface: true);
+                using var commands = (GlesCommandList)device.BeginCommands();
+                var info = commands.BlitTextureToDefaultFramebuffer(offscreen, inflatedQuery, region, capture: true, out var readback);
+                commands.Submit().Wait();
+                using (readback)
+                {
+                    Assert.NotNull(readback);
+                    Assert.Equal(actualSize, readback!.Size);
+                    Assert.Equal(new PixelRect(0, 0, 256, 144), info.PresentationRect);
+                    Assert.Equal((0, 144, 256, 0), (info.BlitDestinationX0, info.BlitDestinationY0, info.BlitDestinationX1, info.BlitDestinationY1));
+                    var actual = new byte[actualSize.Width * actualSize.Height * 4];
+                    readback.CopyTo(actual, actualSize.Width * 4);
+                    AssertSame(expected, actual, actualSize, "issue318-pbuffer");
+                }
+            }
+            finally
+            {
+                device.DetachSurfaceIfCurrent(surface);
+                device.Egl.DestroySurface(device.EglDisplay, surface);
+            }
+        });
+    }
+
     /// <summary>上下不对称的内容：矩形、圆角矩形与一个隔离图层，都偏向上半部分。</summary>
     static DisplayList Build(string scene, PixelSize size)
     {

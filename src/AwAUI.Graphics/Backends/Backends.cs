@@ -103,6 +103,61 @@ public readonly struct RenderOptions
 }
 
 /// <summary>
+/// 原生表面有效呈现区域的坐标原点约定（当底层图形表面尺寸与窗口可见区域不一致时，用于把逻辑像素映射到呈现目标）。
+/// </summary>
+public enum SurfaceOrigin : byte
+{
+    /// <summary>原点在表面左上角，Y 向下递增（与逻辑像素及多数窗口系统一致）。</summary>
+    TopLeft = 0,
+    /// <summary>原点在默认帧缓冲左下角，Y 向上递增（OpenGL / OpenGL ES 默认帧缓冲坐标系）。</summary>
+    BottomLeft = 1,
+}
+
+/// <summary>
+/// 宿主声明的有效呈现区域（设备像素）：当底层图形表面（例如 EGL 窗口表面）的分配或查询尺寸
+/// 与窗口实际可见区域不一致，或窗口只呈现表面中的子矩形时，呈现后端按此区域与坐标原点定位输出并裁剪。
+/// </summary>
+public readonly struct SurfacePresentationRegion : IEquatable<SurfacePresentationRegion>
+{
+    /// <param name="bounds">有效呈现区域（设备像素，坐标原点由 <paramref name="origin"/> 决定）。</param>
+    /// <param name="origin"><paramref name="bounds"/> 的坐标原点约定。</param>
+    /// <param name="clampToSurface">
+    /// 为 <c>true</c>（默认）时把有效区域钳制到查询得到的底层表面边界之内，避免在底层表面小于目标尺寸的尺寸过渡帧越界；
+    /// 宿主确知查询尺寸低估实际缓冲时可传 <c>false</c> 以直接使用 <paramref name="bounds"/>。
+    /// </param>
+    public SurfacePresentationRegion(PixelRect bounds, SurfaceOrigin origin = SurfaceOrigin.TopLeft, bool clampToSurface = true)
+    {
+        Bounds = bounds;
+        Origin = origin;
+        ClampToSurface = clampToSurface;
+    }
+
+    /// <summary>有效呈现区域（设备像素，原点由 <see cref="Origin"/> 决定）。</summary>
+    public PixelRect Bounds { get; }
+
+    /// <summary><see cref="Bounds"/> 的坐标原点约定。</summary>
+    public SurfaceOrigin Origin { get; }
+
+    /// <summary>是否将有效区域钳制到查询得到的底层表面边界之内。</summary>
+    public bool ClampToSurface { get; }
+
+    /// <summary>区域宽高任一不大于 0。</summary>
+    public bool IsEmpty => Bounds.IsEmpty;
+
+    public bool Equals(SurfacePresentationRegion other) =>
+        Bounds == other.Bounds && Origin == other.Origin && ClampToSurface == other.ClampToSurface;
+
+    public override bool Equals(object? obj) => obj is SurfacePresentationRegion other && Equals(other);
+
+    public override int GetHashCode() => HashCode.Combine(Bounds, Origin, ClampToSurface);
+
+    public static bool operator ==(SurfacePresentationRegion left, SurfacePresentationRegion right) => left.Equals(right);
+    public static bool operator !=(SurfacePresentationRegion left, SurfacePresentationRegion right) => !left.Equals(right);
+
+    public override string ToString() => $"{Bounds} ({Origin}, clamp={ClampToSurface})";
+}
+
+/// <summary>
 /// 平台层与渲染后端之间的唯一契约：一块可以被绘制的原生表面（窗口、canvas、离屏位图）。
 /// 后端通过 <see cref="GetFeature{T}"/> 查询自己能使用的形态。
 /// </summary>
@@ -111,6 +166,14 @@ public abstract class NativeSurface
     public abstract PixelSize Size { get; }
     public abstract double Scale { get; }
     public virtual T? GetFeature<T>() where T : class => this as T;
+
+    /// <summary>
+    /// 宿主可选声明的有效呈现区域（设备像素）；返回 <c>null</c> 表示由渲染后端按默认策略决定
+    /// （常规情况下整个底层表面即为可见区域；底层表面与目标尺寸暂时不一致时按 1:1 左上对齐）。
+    /// 当底层图形表面（如某些 EGL 实现）的分配或查询尺寸与窗口实际可见区不一致时，
+    /// 宿主可通过本属性提供有效区域、坐标原点与钳制策略。
+    /// </summary>
+    public virtual SurfacePresentationRegion? PresentationRegion => null;
 
     /// <summary>平台即将解除映射或替换原生句柄。交换链应在此时解除绑定，下次取图时按需重建。</summary>
     public event Action? Releasing;

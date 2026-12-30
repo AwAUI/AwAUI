@@ -134,6 +134,21 @@ public sealed class GlesRenderBackend : RenderBackend
         return latest?.Swapchain?.ReadPresentedFrame();
     }
 
+    /// <summary>
+    /// 诊断：读取最近一次由 GPU 交换链呈现的窗口帧信息（交换链尺寸、缓存 EGL 尺寸、有效呈现区域与实际 blit 矩形）；
+    /// 尚未呈现或已回退到软件时返回 null。
+    /// </summary>
+    public GlesPresentationInfo? LastPresentation
+    {
+        get
+        {
+            GlesFallbackRenderTarget? latest = null;
+            foreach (var target in _targets)
+                if (target.Swapchain is not null && (latest is null || target.LastRenderedFrame > latest.LastRenderedFrame)) latest = target;
+            return latest?.Swapchain?.LastPresentation;
+        }
+    }
+
     /// <summary>模拟设备丢失（测试与诊断用）：后端按真实设备丢失处理，下一帧起改用软件渲染。</summary>
     public void SimulateDeviceLoss()
     {

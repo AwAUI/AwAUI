@@ -472,7 +472,7 @@ internal sealed class GlesCommandList : GpuCommandList
         return submission;
     }
 
-    /// <summary>呈现窗口表面：直出模式直接 <c>eglSwapBuffers</c>（零 blit、零表面切回）；尺寸不匹配回退时执行 1:1 左上对齐 blit。</summary>
+    /// <summary>呈现窗口表面：直出模式直接 <c>eglSwapBuffers</c>（零 blit、零表面切回）；尺寸或有效呈现区域不匹配时走离屏 1:1 blit。</summary>
     bool PresentToWindow(GlesSwapchain swapchain)
     {
         var texture = swapchain.CurrentTexture;
@@ -481,52 +481,101 @@ internal sealed class GlesCommandList : GpuCommandList
         _device!.MakeWindowCurrent(swapchain.EglSurface);
         if (texture.IsDefaultFramebuffer)
         {
+            var fullRect = new PixelRect(0, 0, texture.Width, texture.Height);
+            swapchain.RecordPresentation(GlesPresentationInfo.Direct(texture.Size, swapchain.CachedEglSurfaceSize, fullRect));
             if (swapchain.CapturePresentedFrames)
-                swapchain.SetCapture(ReadDefaultFramebuffer(texture.Width, texture.Height));
+                swapchain.SetCapture(ReadDefaultFramebuffer(fullRect));
             swapchain.ApplySwapInterval();
             _device!.SwapBuffers(swapchain.EglSurface);
             return true;
         }
 
-        _gl.Disable(GL_SCISSOR_TEST);
-        _gl.ColorMask(255, 255, 255, 255);
-        int framebuffer = texture.EnsureFramebuffer();
-        _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
-        _gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
         var surfaceSize = !swapchain.CachedEglSurfaceSize.IsEmpty
             ? swapchain.CachedEglSurfaceSize
             : (swapchain.TryQueryEglSurfaceSize(out var queriedSize) ? queriedSize : texture.Size);
-        GlBlitRect src, dst;
-        if (surfaceSize.Width != texture.Width || surfaceSize.Height != texture.Height)
-        {
-            // 尺寸过渡期间纹理与 EGL 默认帧缓冲不一致时，先清空默认帧缓冲再 1:1 左上对齐 blit，避免残留旧帧像素或纵向压扁。
-            _gl.ClearColor(0f, 0f, 0f, 0f);
-            _gl.Clear(GL_COLOR_BUFFER_BIT);
-            (src, dst) = GlesCoordinates.PresentBlitRects(texture.Width, texture.Height, surfaceSize.Width, surfaceSize.Height);
-        }
-        else
-        {
-            src = GlesCoordinates.PresentBlitSource(texture.Width, texture.Height);
-            dst = GlesCoordinates.PresentBlitDestination(texture.Width, texture.Height);
-        }
-        if (src.X1 > src.X0 && src.Y1 > src.Y0)
-            _gl.BlitFramebuffer(src.X0, src.Y0, src.X1, src.Y1, dst.X0, dst.Y0, dst.X1, dst.Y1,
-                GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        // 诊断：读回实际送到窗口的像素（blit 之后、swap 之前），这样捕获帧也包含上屏的 y 翻转。
-        if (swapchain.CapturePresentedFrames)
-            swapchain.SetCapture(ReadDefaultFramebuffer(surfaceSize.Width, surfaceSize.Height));
-        _gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        var info = BlitTextureToDefaultFramebuffer(
+            texture,
+            surfaceSize,
+            swapchain.PresentationRegion,
+            swapchain.CapturePresentedFrames,
+            out var captured);
+        swapchain.RecordPresentation(in info);
+        if (captured is not null)
+            swapchain.SetCapture(captured);
         swapchain.ApplySwapInterval();
         _device!.SwapBuffers(swapchain.EglSurface);
         return true;
     }
 
     /// <summary>
-    /// 读回窗口默认帧缓冲的整帧像素（RGBA8）。默认帧缓冲原点在左下，行序要翻转回逻辑像素的从上到下。
+    /// 把离屏交换链纹理 1:1 blit 到默认帧缓冲（FBO 0）的有效呈现区域，并按需读回该区域的已呈现像素。
+    /// </summary>
+    internal GlesPresentationInfo BlitTextureToDefaultFramebuffer(
+        GlesTexture texture,
+        PixelSize surfaceSize,
+        SurfacePresentationRegion? hostRegion,
+        bool capture,
+        out GpuReadback? captured) =>
+        BlitFramebufferToDefaultFramebuffer(
+            texture.EnsureFramebuffer(),
+            texture.Size,
+            surfaceSize,
+            hostRegion,
+            capture,
+            out captured);
+
+    /// <summary>
+    /// 拆为内部方法供无硬件 EGL 环境的单元测试直接校验 <c>glClear</c> / <c>glBlitFramebuffer</c> / <c>glReadPixels</c> 坐标。
+    /// </summary>
+    internal GlesPresentationInfo BlitFramebufferToDefaultFramebuffer(
+        int readFramebuffer,
+        PixelSize textureSize,
+        PixelSize surfaceSize,
+        SurfacePresentationRegion? hostRegion,
+        bool capture,
+        out GpuReadback? captured)
+    {
+        captured = null;
+        _gl.Disable(GL_SCISSOR_TEST);
+        _gl.ColorMask(255, 255, 255, 255);
+        _gl.BindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
+        _gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+
+        var presentationRect = GlesCoordinates.ResolvePresentationRect(textureSize, surfaceSize, hostRegion);
+        bool needsClear = surfaceSize.Width != textureSize.Width
+            || surfaceSize.Height != textureSize.Height
+            || presentationRect.X != 0
+            || presentationRect.Y != 0
+            || presentationRect.Width != textureSize.Width
+            || presentationRect.Height != textureSize.Height;
+        if (needsClear)
+        {
+            // 尺寸过渡或有效呈现区域小于底层表面时，先清空默认帧缓冲再 1:1 blit，避免残留旧帧像素或纵向压扁。
+            _gl.ClearColor(0f, 0f, 0f, 0f);
+            _gl.Clear(GL_COLOR_BUFFER_BIT);
+        }
+
+        var (src, dst) = GlesCoordinates.PresentBlitRects(textureSize.Width, textureSize.Height, presentationRect);
+        if (src.X1 > src.X0 && src.Y1 > src.Y0)
+            _gl.BlitFramebuffer(src.X0, src.Y0, src.X1, src.Y1, dst.X0, dst.Y0, dst.X1, dst.Y1,
+                GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        // 诊断：读回有效呈现区域内实际送到窗口的像素（blit 之后、swap 之前），这样捕获帧也包含上屏的 y 翻转。
+        if (capture && !presentationRect.IsEmpty)
+            captured = ReadDefaultFramebuffer(presentationRect);
+        _gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        return GlesPresentationInfo.Blit(textureSize, surfaceSize, presentationRect, src, dst);
+    }
+
+    /// <summary>
+    /// 读回窗口默认帧缓冲指定区域（左下角原点）的像素（RGBA8）。默认帧缓冲原点在左下，行序要翻转回逻辑像素的从上到下。
     /// 只在 <see cref="GlesSwapchain.CapturePresentedFrames"/> 打开时调用。
     /// </summary>
-    GpuReadback ReadDefaultFramebuffer(int width, int height)
+    GpuReadback ReadDefaultFramebuffer(PixelRect region)
     {
+        int width = region.Width;
+        int height = region.Height;
+        if (width <= 0 || height <= 0)
+            return new GlesReadback(default, GpuTextureFormat.Rgba8Unorm, Array.Empty<byte>());
         int rowBytes = width * 4;
         var data = new byte[rowBytes * height];
         var rgba = new byte[rowBytes * height];
@@ -538,7 +587,7 @@ internal sealed class GlesCommandList : GpuCommandList
         try
         {
             fixed (byte* p = rgba)
-                unsafe { _gl.ReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, (IntPtr)p); }
+                unsafe { _gl.ReadPixels(region.X, region.Y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, (IntPtr)p); }
 
             uint error = _gl.GetError();
             if (error == GL_CONTEXT_LOST)
@@ -552,7 +601,7 @@ internal sealed class GlesCommandList : GpuCommandList
                 if (implementationFormat == (int)GL_BGRA_EXT)
                 {
                     fixed (byte* p = rgba)
-                        unsafe { _gl.ReadPixels(0, 0, width, height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p); }
+                        unsafe { _gl.ReadPixels(region.X, region.Y, width, height, GL_BGRA_EXT, GL_UNSIGNED_BYTE, (IntPtr)p); }
                     uint retry = _gl.GetError();
                     if (retry != GL_NO_ERROR) throw new GpuException($"glReadPixels(window) failed (0x{retry:X4}).");
                     for (int i = 0; i + 3 < rgba.Length; i += 4)
@@ -564,7 +613,7 @@ internal sealed class GlesCommandList : GpuCommandList
                 }
             }
 
-            // GL 第 0 行是窗口底部；逻辑第 0 行是窗口顶部
+            // GL 第 0 行是有效区域底部；逻辑第 0 行是有效区域顶部
             for (int y = 0; y < height; y++)
                 Buffer.BlockCopy(rgba, (height - 1 - y) * rowBytes, data, y * rowBytes, rowBytes);
         }

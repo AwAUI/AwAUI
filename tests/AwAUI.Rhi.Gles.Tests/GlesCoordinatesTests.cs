@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
 
 namespace AwAUI.Rhi.Gles.Tests;
@@ -133,5 +134,143 @@ public class GlesCoordinatesTests
             nativeWindow, nativeWindow, eglSurface,
             recreateOnResize: false, resizePending: false,
             targetSize: fullSize, queriedSurfaceSize: halfSize, lastRecreatedForSize: fullSize));
+    }
+
+    [Theory]
+    [InlineData(2560, 1440, 2560, 2560, 1120, 320)]
+    [InlineData(1715, 964, 1715, 1715, 751, 213)]
+    [InlineData(1280, 768, 1280, 1280, 512, 256)]
+    [InlineData(256, 144, 256, 256, 112, 32)]
+    public void Issue318_landscape_window_with_square_egl_query_reproduces_old_shift_and_fixes_with_presentation_region(
+        int windowW,
+        int windowH,
+        int eglW,
+        int eglH,
+        int legacyShiftRows,
+        int legacyVisibleRows)
+    {
+        var texSize = new PixelSize(windowW, windowH);
+        var eglSize = new PixelSize(eglW, eglH);
+
+        // 1. 复现未提供有效呈现区域时的旧模型（以 EGL 查询高度顶端对齐）：
+        //    目的 Y 边界为 eglH -> (eglH - windowH)，与 [0, windowH) 仅相交 legacyVisibleRows 行，下方 legacyShiftRows 行全黑。
+        var legacyRect = GlesCoordinates.ResolvePresentationRect(texSize, eglSize, hostRegion: null);
+        Assert.Equal(new PixelRect(0, 0, eglW, eglH), legacyRect);
+        var (legacySrc, legacyDst) = GlesCoordinates.PresentBlitRects(windowW, windowH, legacyRect);
+        Assert.Equal((0, 0, windowW, windowH), (legacySrc.X0, legacySrc.Y0, legacySrc.X1, legacySrc.Y1));
+        Assert.Equal((0, eglH, windowW, legacyShiftRows), (legacyDst.X0, legacyDst.Y0, legacyDst.X1, legacyDst.Y1));
+        Assert.Equal(legacyVisibleRows, Math.Min(windowH, legacyDst.Y0) - Math.Max(0, legacyDst.Y1));
+
+        // 2. 修复路径：宿主 / OhosSurface 提供有效呈现区域 (0, 0, windowW, windowH)（GL 左下角原点）：
+        //    不走直出（因 EGL 查询尺寸 != 目标尺寸），但 blit 目的 Y 边界为 windowH -> 0，整窗 100% 可见、零黑行。
+        var region = new SurfacePresentationRegion(new PixelRect(0, 0, windowW, windowH), SurfaceOrigin.BottomLeft, clampToSurface: true);
+        Assert.False(GlesCoordinates.CanUseDirectFramebuffer(texSize, eglSize, region));
+
+        var resolved = GlesCoordinates.ResolvePresentationRect(texSize, eglSize, region);
+        Assert.Equal(new PixelRect(0, 0, windowW, windowH), resolved);
+        var (src, dst) = GlesCoordinates.PresentBlitRects(windowW, windowH, resolved);
+        Assert.Equal((0, 0, windowW, windowH), (src.X0, src.Y0, src.X1, src.Y1));
+        Assert.Equal((0, windowH, windowW, 0), (dst.X0, dst.Y0, dst.X1, dst.Y1));
+    }
+
+    [Theory]
+    [InlineData(2560, 1440)] // 正常横向
+    [InlineData(1440, 2560)] // 正常竖向
+    [InlineData(1080, 2340)] // 常规手机竖屏
+    [InlineData(2560, 2560)] // 真实方形窗口
+    [InlineData(256, 256)]   // 小方形窗口
+    public void Matched_normal_portrait_landscape_and_square_surfaces_keep_direct_framebuffer_path(int width, int height)
+    {
+        var size = new PixelSize(width, height);
+        var ohosDefaultRegion = new SurfacePresentationRegion(new PixelRect(0, 0, width, height), SurfaceOrigin.BottomLeft, clampToSurface: true);
+
+        Assert.True(GlesCoordinates.CanUseDirectFramebuffer(size, size, hostRegion: null));
+        Assert.True(GlesCoordinates.CanUseDirectFramebuffer(size, size, ohosDefaultRegion));
+        Assert.True(GlesCoordinates.CanUseDirectFramebuffer(size, default, ohosDefaultRegion));
+
+        var resolved = GlesCoordinates.ResolvePresentationRect(size, size, ohosDefaultRegion);
+        Assert.Equal(new PixelRect(0, 0, width, height), resolved);
+        var (src, dst) = GlesCoordinates.PresentBlitRects(width, height, resolved);
+        Assert.Equal((0, 0, width, height), (src.X0, src.Y0, src.X1, src.Y1));
+        Assert.Equal((0, height, width, 0), (dst.X0, dst.Y0, dst.X1, dst.Y1));
+    }
+
+    [Fact]
+    public void Presentation_region_supports_top_left_bottom_left_clamping_and_subrects()
+    {
+        // 1. 宿主显式声明 TopLeft 原点（例如真正顶裁剪的 2560x2560 底层表面，可见区在顶部 2560x1440）
+        var topCropped = new SurfacePresentationRegion(new PixelRect(0, 0, 2560, 1440), SurfaceOrigin.TopLeft, clampToSurface: true);
+        var glTopCropped = GlesCoordinates.ResolvePresentationRect(new PixelSize(2560, 1440), new PixelSize(2560, 2560), topCropped);
+        Assert.Equal(new PixelRect(0, 1120, 2560, 1440), glTopCropped);
+        var (_, dstTopCropped) = GlesCoordinates.PresentBlitRects(2560, 1440, glTopCropped);
+        Assert.Equal((0, 2560, 2560, 1120), (dstTopCropped.X0, dstTopCropped.Y0, dstTopCropped.X1, dstTopCropped.Y1));
+
+        // 2. TopLeft 原点的任意子矩形 (100, 50, 800, 600) 映射到 1920x1080 默认帧缓冲：glY = 1080 - 650 = 430
+        var subTopLeft = new SurfacePresentationRegion(new PixelRect(100, 50, 800, 600), SurfaceOrigin.TopLeft, clampToSurface: true);
+        Assert.False(GlesCoordinates.CanUseDirectFramebuffer(new PixelSize(800, 600), new PixelSize(800, 600), subTopLeft));
+        var glSubTopLeft = GlesCoordinates.ResolvePresentationRect(new PixelSize(800, 600), new PixelSize(1920, 1080), subTopLeft);
+        Assert.Equal(new PixelRect(100, 430, 800, 600), glSubTopLeft);
+        var (srcSub, dstSub) = GlesCoordinates.PresentBlitRects(800, 600, glSubTopLeft);
+        Assert.Equal((0, 0, 800, 600), (srcSub.X0, srcSub.Y0, srcSub.X1, srcSub.Y1));
+        Assert.Equal((100, 1030, 900, 430), (dstSub.X0, dstSub.Y0, dstSub.X1, dstSub.Y1));
+
+        // 3. BottomLeft 原点的偏移子矩形 (16, 32, 1280, 720)
+        var subBottomLeft = new SurfacePresentationRegion(new PixelRect(16, 32, 1280, 720), SurfaceOrigin.BottomLeft, clampToSurface: true);
+        Assert.False(GlesCoordinates.CanUseDirectFramebuffer(new PixelSize(1280, 720), new PixelSize(1280, 720), subBottomLeft));
+        var glSubBl = GlesCoordinates.ResolvePresentationRect(new PixelSize(1280, 720), new PixelSize(2560, 1440), subBottomLeft);
+        Assert.Equal(new PixelRect(16, 32, 1280, 720), glSubBl);
+        var (_, dstSubBl) = GlesCoordinates.PresentBlitRects(1280, 720, glSubBl);
+        Assert.Equal((16, 752, 1296, 32), (dstSubBl.X0, dstSubBl.Y0, dstSubBl.X1, dstSubBl.Y1));
+
+        // 4. 底层表面小于目标尺寸的过渡帧（如窗口从 1080x1200 放大到 1080x2400，旧 EGL 仍报 1080x1200）：
+        //    clampToSurface=true 钳制到 1080x1200，保证源图顶部 1200 行 1:1 落在可见区，不上移截断。
+        var clampedGrow = new SurfacePresentationRegion(new PixelRect(0, 0, 1080, 2400), SurfaceOrigin.BottomLeft, clampToSurface: true);
+        var glClampedGrow = GlesCoordinates.ResolvePresentationRect(new PixelSize(1080, 2400), new PixelSize(1080, 1200), clampedGrow);
+        Assert.Equal(new PixelRect(0, 0, 1080, 1200), glClampedGrow);
+        var (srcGrow, dstGrow) = GlesCoordinates.PresentBlitRects(1080, 2400, glClampedGrow);
+        Assert.Equal((0, 0, 1080, 1200), (srcGrow.X0, srcGrow.Y0, srcGrow.X1, srcGrow.Y1));
+        Assert.Equal((0, 1200, 1080, 0), (dstGrow.X0, dstGrow.Y0, dstGrow.X1, dstGrow.Y1));
+
+        // 5. 宿主确知查询值低估实际缓冲时，clampToSurface=false 允许按显式区域完整呈现。
+        var unclamped = new SurfacePresentationRegion(new PixelRect(0, 0, 1440, 2560), SurfaceOrigin.BottomLeft, clampToSurface: false);
+        var glUnclamped = GlesCoordinates.ResolvePresentationRect(new PixelSize(1440, 2560), new PixelSize(1440, 1440), unclamped);
+        Assert.Equal(new PixelRect(0, 0, 1440, 2560), glUnclamped);
+
+        // 6. 空或完全越界区域返回空 blit，避免非法坐标。
+        var emptyRegion = new SurfacePresentationRegion(default, SurfaceOrigin.BottomLeft);
+        Assert.False(GlesCoordinates.CanUseDirectFramebuffer(new PixelSize(100, 100), new PixelSize(100, 100), emptyRegion));
+        var glEmpty = GlesCoordinates.ResolvePresentationRect(new PixelSize(100, 100), new PixelSize(100, 100), emptyRegion);
+        Assert.True(glEmpty.IsEmpty);
+        var (srcEmpty, dstEmpty) = GlesCoordinates.PresentBlitRects(100, 100, glEmpty);
+        Assert.Equal((0, 0, 0, 0), (srcEmpty.X0, srcEmpty.Y0, srcEmpty.X1, srcEmpty.Y1));
+        Assert.Equal((0, 0, 0, 0), (dstEmpty.X0, dstEmpty.Y0, dstEmpty.X1, dstEmpty.Y1));
+    }
+
+    [Fact]
+    public void Swapchain_recreates_at_most_once_when_ohos_egl_query_persists_as_square()
+    {
+        var nativeWindow = new IntPtr(0xBEEF);
+        var eglSurface = new IntPtr(0xCAFE);
+        var landscape = new PixelSize(2560, 1440);
+        var squareQuery = new PixelSize(2560, 2560);
+
+        // 首次检测到 2560x2560 != 2560x1440 时尝试重建一次
+        Assert.True(GlesSwapchain.ShouldRecreateWindowSurface(
+            nativeWindow, nativeWindow, eglSurface,
+            recreateOnResize: true, resizePending: false,
+            targetSize: landscape, queriedSurfaceSize: squareQuery, lastRecreatedForSize: default));
+
+        // 重建后若驱动仍报 2560x2560，稳态帧绝不死循环重建
+        Assert.False(GlesSwapchain.ShouldRecreateWindowSurface(
+            nativeWindow, nativeWindow, eglSurface,
+            recreateOnResize: true, resizePending: false,
+            targetSize: landscape, queriedSurfaceSize: squareQuery, lastRecreatedForSize: landscape));
+
+        // 横竖屏切换到 1440x2560 时再次重建
+        var portrait = new PixelSize(1440, 2560);
+        Assert.True(GlesSwapchain.ShouldRecreateWindowSurface(
+            nativeWindow, nativeWindow, eglSurface,
+            recreateOnResize: true, resizePending: true,
+            targetSize: portrait, queriedSurfaceSize: squareQuery, lastRecreatedForSize: default));
     }
 }

@@ -1,4 +1,5 @@
 using System;
+using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
 
 namespace AwAUI.Rhi.Gles;
@@ -52,20 +53,105 @@ internal static class GlesCoordinates
     public static GlBlitRect PresentBlitSource(int width, int height) => new(0, 0, width, height);
 
     /// <summary>
+    /// 结合交换链目标尺寸、查询到的 EGL 表面尺寸（<c>EGL_WIDTH / EGL_HEIGHT</c>）以及宿主声明的有效呈现区域，
+    /// 计算默认帧缓冲（FBO 0，左下角原点）中的最终有效呈现矩形。
+    /// </summary>
+    public static PixelRect ResolvePresentationRect(
+        PixelSize textureSize,
+        PixelSize eglSurfaceSize,
+        SurfacePresentationRegion? hostRegion)
+    {
+        bool hasEglSize = !eglSurfaceSize.IsEmpty;
+        if (hostRegion is not { } region)
+        {
+            var size = hasEglSize ? eglSurfaceSize : textureSize;
+            return size.IsEmpty ? default : new PixelRect(0, 0, size.Width, size.Height);
+        }
+
+        if (region.IsEmpty) return default;
+        var bounds = region.Bounds;
+
+        if (region.Origin == SurfaceOrigin.BottomLeft)
+        {
+            if (region.ClampToSurface && hasEglSize)
+                return bounds.Intersect(new PixelRect(0, 0, eglSurfaceSize.Width, eglSurfaceSize.Height));
+            int x0 = Math.Max(0, bounds.X);
+            int y0 = Math.Max(0, bounds.Y);
+            int x1 = bounds.Right;
+            int y1 = bounds.Bottom;
+            return x1 > x0 && y1 > y0 ? new PixelRect(x0, y0, x1 - x0, y1 - y0) : default;
+        }
+
+        // TopLeft：原点在底层表面左上角，需按底层表面高度翻转到 GL 默认帧缓冲左下角坐标系。
+        int refWidth = hasEglSize ? eglSurfaceSize.Width : Math.Max(textureSize.Width, bounds.Right);
+        int refHeight = hasEglSize ? eglSurfaceSize.Height : Math.Max(textureSize.Height, bounds.Bottom);
+        PixelRect clipped;
+        if (region.ClampToSurface)
+        {
+            clipped = bounds.Intersect(new PixelRect(0, 0, refWidth, refHeight));
+        }
+        else
+        {
+            int x0 = Math.Max(0, bounds.X);
+            int y0 = Math.Max(0, bounds.Y);
+            int x1 = bounds.Right;
+            int y1 = bounds.Bottom;
+            clipped = x1 > x0 && y1 > y0 ? new PixelRect(x0, y0, x1 - x0, y1 - y0) : default;
+            if (!clipped.IsEmpty && clipped.Bottom > refHeight)
+                refHeight = clipped.Bottom;
+        }
+
+        if (clipped.IsEmpty) return default;
+        int glY = refHeight - clipped.Bottom;
+        return new PixelRect(clipped.X, glY, clipped.Width, clipped.Height);
+    }
+
+    /// <summary>
+    /// 判定是否可以直接渲染到窗口默认帧缓冲（FBO 0）：仅当 EGL 表面尺寸未知或与目标尺寸一致，
+    /// 且宿主声明的有效呈现区域（若存在）恰好完整覆盖 <c>(0, 0, targetWidth, targetHeight)</c> 时才允许直出。
+    /// </summary>
+    public static bool CanUseDirectFramebuffer(
+        PixelSize targetSize,
+        PixelSize cachedEglSurfaceSize,
+        SurfacePresentationRegion? hostRegion)
+    {
+        if (targetSize.IsEmpty) return false;
+        if (!cachedEglSurfaceSize.IsEmpty && cachedEglSurfaceSize != targetSize) return false;
+        if (hostRegion is { } region)
+        {
+            var glRect = ResolvePresentationRect(targetSize, cachedEglSurfaceSize, region);
+            return glRect.X == 0 && glRect.Y == 0
+                && glRect.Width == targetSize.Width
+                && glRect.Height == targetSize.Height;
+        }
+        return true;
+    }
+
+    /// <summary>
     /// 当交换链纹理尺寸与窗口默认帧缓冲实际尺寸（<c>EGL_WIDTH / EGL_HEIGHT</c>）暂时不一致时，按 1:1 像素对齐左上角计算
     /// 源与目标 blit 矩形，避免画面被拉伸/压扁，同时由调用方先清空默认帧缓冲避免旧像素残留。
     /// </summary>
-    public static (GlBlitRect Source, GlBlitRect Destination) PresentBlitRects(int textureWidth, int textureHeight, int surfaceWidth, int surfaceHeight)
+    public static (GlBlitRect Source, GlBlitRect Destination) PresentBlitRects(int textureWidth, int textureHeight, int surfaceWidth, int surfaceHeight) =>
+        PresentBlitRects(textureWidth, textureHeight, surfaceWidth > 0 && surfaceHeight > 0 ? new PixelRect(0, 0, surfaceWidth, surfaceHeight) : default);
+
+    /// <summary>
+    /// 把离屏交换链纹理按 1:1 像素左上对齐地 blit 到默认帧缓冲的有效呈现矩形（<paramref name="presentationRect"/>，左下角原点）。
+    /// 逻辑第 0 行（图像顶部）落在有效区域的顶部 <c>presentationRect.Y + presentationRect.Height</c>，向下复制 <c>copyHeight</c> 行。
+    /// </summary>
+    public static (GlBlitRect Source, GlBlitRect Destination) PresentBlitRects(int textureWidth, int textureHeight, PixelRect presentationRect)
     {
-        int copyWidth = Math.Min(textureWidth, surfaceWidth);
-        int copyHeight = Math.Min(textureHeight, surfaceHeight);
+        if (presentationRect.IsEmpty)
+            return (new GlBlitRect(0, 0, 0, 0), new GlBlitRect(0, 0, 0, 0));
+        int copyWidth = Math.Min(textureWidth, presentationRect.Width);
+        int copyHeight = Math.Min(textureHeight, presentationRect.Height);
         if (copyWidth <= 0 || copyHeight <= 0)
             return (new GlBlitRect(0, 0, 0, 0), new GlBlitRect(0, 0, 0, 0));
-        // 逻辑第 0 行（图像顶部）在纹理 y = 0，映射到默认帧缓冲顶部 y = surfaceHeight；
-        // 向下 copyHeight 行对应默认帧缓冲 y = surfaceHeight - copyHeight。
+        // 逻辑第 0 行（图像顶部）在纹理 y = 0，映射到有效区域顶部 y = presentationRect.Y + presentationRect.Height；
+        // 向下 copyHeight 行对应默认帧缓冲 y = dstTop - copyHeight。
+        int dstTop = presentationRect.Y + presentationRect.Height;
         return (
             new GlBlitRect(0, 0, copyWidth, copyHeight),
-            new GlBlitRect(0, surfaceHeight, copyWidth, surfaceHeight - copyHeight));
+            new GlBlitRect(presentationRect.X, dstTop, presentationRect.X + copyWidth, dstTop - copyHeight));
     }
 
     /// <summary>回读矩形与纹理求交。</summary>
