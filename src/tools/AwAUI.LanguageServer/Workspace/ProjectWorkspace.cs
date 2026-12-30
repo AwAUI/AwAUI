@@ -40,7 +40,8 @@ public sealed record ComponentPropSummary(
     string? DeclaringFilePath,
     int DeclaringLine,
     int DeclaringColumn,
-    IReadOnlyList<string>? EnumValues = null);
+    IReadOnlyList<string>? EnumValues = null,
+    string? EnumTypeName = null);
 
 /// <summary>Compiled projection snapshot for a single <c>.awaui</c> document.</summary>
 public sealed class ProjectedDocument
@@ -1285,7 +1286,7 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
                 if (!seen.Add(p.Name)) continue;
 
                 PropKind kind = ClassifyPropByName(p.Type, nodeType);
-                IReadOnlyList<string>? enumValues = ExtractEnumMemberNames(p.Type);
+                IReadOnlyList<string>? enumValues = ExtractEnumMemberNames(p.Type, out string? enumTypeName);
                 string? declPath = null;
                 int declLine = 0;
                 int declCol = 0;
@@ -1307,7 +1308,8 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
                     DeclaringFilePath: declPath,
                     DeclaringLine: declLine,
                     DeclaringColumn: declCol,
-                    EnumValues: enumValues));
+                    EnumValues: enumValues,
+                    EnumTypeName: enumTypeName));
             }
         }
 
@@ -1369,8 +1371,9 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
         return PropKind.Other;
     }
 
-    static IReadOnlyList<string>? ExtractEnumMemberNames(ITypeSymbol type)
+    static IReadOnlyList<string>? ExtractEnumMemberNames(ITypeSymbol type, out string? enumTypeName)
     {
+        enumTypeName = null;
         ITypeSymbol unwrapped = type;
         if (type is INamedTypeSymbol nt
             && nt.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T
@@ -1382,6 +1385,7 @@ internal sealed class RoslynComponentCatalog : ComponentCatalog
         if (unwrapped.TypeKind != TypeKind.Enum)
             return null;
 
+        enumTypeName = unwrapped.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
         var names = new List<string>();
         foreach (IFieldSymbol field in unwrapped.GetMembers().OfType<IFieldSymbol>())
         {

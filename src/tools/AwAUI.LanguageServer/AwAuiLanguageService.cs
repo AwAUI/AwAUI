@@ -378,7 +378,7 @@ public sealed class AwAuiLanguageService
             if (tagCtx.InsideAttributeValue)
             {
                 return tagCtx.AttributeName is not null
-                    ? GetAttributeValueCompletions(doc, tagCtx.TagName, tagCtx.AttributeName)
+                    ? GetAttributeValueCompletions(doc, tagCtx.TagName, tagCtx.AttributeName, tagCtx.HasValueQualifier)
                     : Array.Empty<LspCompletionItem>();
             }
 
@@ -1233,7 +1233,7 @@ public sealed class AwAuiLanguageService
         }
     }
 
-    IReadOnlyList<LspCompletionItem> GetAttributeValueCompletions(ProjectedDocument doc, string? tagName, string attrName)
+    IReadOnlyList<LspCompletionItem> GetAttributeValueCompletions(ProjectedDocument doc, string? tagName, string attrName, bool hasValueQualifier)
     {
         if (string.IsNullOrEmpty(tagName)) return Array.Empty<LspCompletionItem>();
 
@@ -1247,6 +1247,15 @@ public sealed class AwAuiLanguageService
             {
                 if (prop.EnumValues is { Count: > 0 })
                 {
+                    // Component values are C# expressions. Keep the member as the searchable label.
+                    string prefix = "";
+                    if (!hasValueQualifier && prop.EnumTypeName is { } typeName)
+                    {
+                        int dot = typeName.LastIndexOf('.');
+                        prefix = dot < 0 || CollectImportedNamespaces(doc).Contains(typeName[..dot])
+                            ? typeName[(dot + 1)..] + "."
+                            : "global::" + typeName + ".";
+                    }
                     var items = new List<LspCompletionItem>(prop.EnumValues.Count);
                     for (int i = 0; i < prop.EnumValues.Count; i++)
                     {
@@ -1255,7 +1264,7 @@ public sealed class AwAuiLanguageService
                             Label: val,
                             Kind: LspCompletionKind.EnumMember,
                             Detail: prop.TypeDisplay,
-                            InsertText: val,
+                            InsertText: prefix + val,
                             InsertTextFormat: InsertTextFormat.PlainText,
                             SortText: $"0_{i:D3}_{val}"));
                     }
@@ -1582,7 +1591,8 @@ public sealed class AwAuiLanguageService
         bool InsideExpressionAttribute,
         bool InsideAttributeValue,
         string? AttributeName,
-        bool AtDirectiveAttribute);
+        bool AtDirectiveAttribute,
+        bool HasValueQualifier = false);
 
     static bool TryGetAstOrTextOpenTagContext(ProjectedDocument doc, int offset, out OpenTagContext ctx)
     {
@@ -1771,7 +1781,8 @@ public sealed class AwAuiLanguageService
                 InsideExpressionAttribute: isExprAttr,
                 InsideAttributeValue: true,
                 AttributeName: currentAttr,
-                AtDirectiveAttribute: false);
+                AtDirectiveAttribute: false,
+                HasValueQualifier: valBefore.Contains('.'));
             return true;
         }
 

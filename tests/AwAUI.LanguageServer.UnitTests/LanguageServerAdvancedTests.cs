@@ -683,41 +683,45 @@ public class LanguageServerAdvancedTests
         try
         {
             string csprojPath = Path.Combine(tempDir, "DemoApp.csproj");
-            File.WriteAllText(csprojPath, """
+            File.WriteAllText(csprojPath, $"""
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
                     <TargetFramework>net10.0</TargetFramework>
                     <ImplicitUsings>enable</ImplicitUsings>
                     <Nullable>enable</Nullable>
                   </PropertyGroup>
+                  <ItemGroup>
+                    <Reference Include="AwAUI.UI" HintPath="{typeof(AwAUI.UI.Component).Assembly.Location}" />
+                  </ItemGroup>
                 </Project>
                 """);
 
             string compPath = Path.Combine(tempDir, "DemoBadge.cs");
             File.WriteAllText(compPath, """
-                namespace AwAUI.UI
-                {
-                    public abstract class Node { }
-                    public abstract class Component : Node { }
-                }
-
                 namespace DemoApp
                 {
                     public enum BadgeTone { Info, Warning, Danger }
 
                     public sealed class DemoBadge : AwAUI.UI.Component
                     {
+                        protected override AwAUI.UI.Node Build() => new AwAUI.UI.Div();
                         public BadgeTone Tone { get; set; }
+                        public External.CaptionStyle? Caption { get; set; }
                         public bool? Solid { get; set; }
                         public string Label { get; set; } = string.Empty;
                     }
+                }
+
+                namespace External
+                {
+                    public enum CaptionStyle { Windows, MacOS }
                 }
                 """);
 
             string awauiPath = Path.Combine(tempDir, "BadgePage.awaui");
             string awauiText = """
                 <div class="pa">
-                    <DemoBadge Tone="" Solid="" Label="" />
+                    <DemoBadge Tone="" Solid="" Label="" Caption="" />
                     <button type=""></button>
                     <div id="" aria-live=""></div>
                 </div>
@@ -750,9 +754,15 @@ public class LanguageServerAdvancedTests
             int toneCol = lines[1].IndexOf("Tone=\"\"", StringComparison.Ordinal) + "Tone=\"".Length;
             var toneItems = svc.GetCompletions(uri, new LspPosition(1, toneCol));
             Assert.Contains(toneItems, i => i.Label == "Info");
-            Assert.Contains(toneItems, i => i.Label == "Warning");
+            var warning = Assert.Single(toneItems, i => i.Label == "Warning");
+            Assert.Equal("BadgeTone.Warning", warning.InsertText);
             Assert.Contains(toneItems, i => i.Label == "Danger");
             Assert.DoesNotContain(toneItems, i => i.Label == "Label");
+
+            int captionCol = lines[1].IndexOf("Caption=\"\"", StringComparison.Ordinal) + "Caption=\"".Length;
+            var captions = svc.GetCompletions(uri, new LspPosition(1, captionCol));
+            var windows = Assert.Single(captions, i => i.Label == "Windows");
+            Assert.Equal("global::External.CaptionStyle.Windows", windows.InsertText);
 
             // 3. Component nullable bool prop value completion (`Solid="|"`)
             int solidCol = lines[1].IndexOf("Solid=\"\"", StringComparison.Ordinal) + "Solid=\"".Length;
@@ -779,6 +789,16 @@ public class LanguageServerAdvancedTests
             var liveItems = svc.GetCompletions(uri, new LspPosition(3, liveCol));
             Assert.Contains(liveItems, i => i.Label == "polite");
             Assert.Contains(liveItems, i => i.Label == "assertive");
+
+            var diagnostics = svc.OpenDocument(uri,
+                $"""<DemoBadge Tone="{warning.InsertText}" Caption="{windows.InsertText}" />""");
+            Assert.DoesNotContain(diagnostics, d => d.Severity == 1);
+
+            // A user who already typed the qualifier should only get the member.
+            const string prefix = "<DemoBadge Tone=\"BadgeTone.";
+            svc.OpenDocument(uri, prefix + "\" />");
+            var qualified = svc.GetCompletions(uri, new LspPosition(0, prefix.Length));
+            Assert.Contains(qualified, i => i.Label == "Warning" && i.InsertText == "Warning");
         }
         finally
         {
