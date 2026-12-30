@@ -28,7 +28,7 @@ public sealed partial class TextLayout
             ref readonly var frag = ref _frags[0];
             var info = _styles[0];
             if (_directGlyphs is null || frag.Item != 0 || frag.Edge != 0 || (frag.Level & 1) != 0 || line.JustifyExtra != 0
-                || !info.Style.Variation.IsDefault || info.Style.Decoration != TextDecorationLine.None || info.Style.Shadows is { Count: > 0 }
+                || !_items[0].Variation.IsDefault || info.Style.Decoration != TextDecorationLine.None || info.Style.Shadows is { Count: > 0 }
                 || frag.UnitEnd - frag.UnitStart is <= 0 or > 256 || _items[0].Face is not { } face) return false;
             float last = 0;
             for (int i = frag.UnitStart; i < frag.UnitEnd - 1; i++)
@@ -253,7 +253,7 @@ public sealed partial class TextLayout
                             new Point(origin.X + l0.X + f0.X, origin.Y + baseY),
                             colorOverride ?? info0.Paint,
                             synth,
-                            info0.Style.Variation);
+                            _items[0].Variation);
                         return;
                     }
                 }
@@ -548,7 +548,7 @@ public sealed partial class TextLayout
                                     px += u.Advance;
                                 }
                             }
-                            gr = GlyphRun.CreateHorizontalOwned(_items[0].Face!, info0.Size, runGlyphs, runPos, 0f, lastX, _items[0].Synthetic, info0.Style.Variation);
+                            gr = GlyphRun.CreateHorizontalOwned(_items[0].Face!, info0.Size, runGlyphs, runPos, 0f, lastX, _items[0].Synthetic, _items[0].Variation);
                         }
                         float baseY = l0.Baseline - TextStyle.Sanitize(info0.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
                         var op = new GlyphRunOp(gr, l0.X + f0.X, baseY, info0.Paint, 0, uStart, f0.UnitEnd, 0f, false);
@@ -632,6 +632,7 @@ public sealed partial class TextLayout
                     FontFace face;
                     float size;
                     GlyphRunFlags synthetic;
+                    FontVariation variation;
                     StyleInfo info;
                     if (item >= 0)
                     {
@@ -639,6 +640,7 @@ public sealed partial class TextLayout
                         info = _styles[_items[item].Style];
                         size = info.Size;
                         synthetic = _items[item].Synthetic;
+                        variation = _items[item].Variation;
                     }
                     else
                     {
@@ -646,11 +648,20 @@ public sealed partial class TextLayout
                         face = run.Face;
                         info = styleItem >= 0 ? _styles[_items[styleItem].Style] : _strutStyle;
                         size = run.Size;
-                        synthetic = styleItem >= 0 ? _items[styleItem].Synthetic : GlyphRunFlags.None;
+                        if (styleItem >= 0 && ReferenceEquals(face, _items[styleItem].Face))
+                        {
+                            variation = _items[styleItem].Variation;
+                            synthetic = _items[styleItem].Synthetic;
+                        }
+                        else
+                        {
+                            variation = ReferenceEquals(face, info.Primary) ? info.PrimaryVariation : ResolveVariation(face, info.Style);
+                            synthetic = ComputeSyntheticFlags(face, info.Style, variation);
+                        }
                     }
                     float baseline = line.Baseline - TextStyle.Sanitize(info.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
                     float originX = line.X + groupX;
-                    var group = new RunGroup(this, runs, under, through, glyphs, positions, face, size, synthetic, info, line.X, originX, baseline);
+                    var group = new RunGroup(this, runs, under, through, glyphs, positions, face, size, synthetic, variation, info, line.X, originX, baseline);
 
                     int reuseUnitStart = -1, reuseUnitEnd = -1;
                     float reuseLocalX = 0f;
@@ -853,6 +864,7 @@ public sealed partial class TextLayout
         readonly FontFace _face;
         readonly float _size, _lineX, _originX, _baseline;
         readonly GlyphRunFlags _synthetic;
+        readonly FontVariation _variation;
         readonly StyleInfo _info;
         float _decoStart, _decoEnd;
 
@@ -860,7 +872,7 @@ public sealed partial class TextLayout
         public int Seg;
 
         public RunGroup(TextLayout owner, List<GlyphRunOp> runs, List<DecorationOp> under, List<DecorationOp> through, List<ushort> glyphs, List<Point> positions,
-            FontFace face, float size, GlyphRunFlags synthetic, StyleInfo info, float lineX, float originX, float baseline)
+            FontFace face, float size, GlyphRunFlags synthetic, in FontVariation variation, StyleInfo info, float lineX, float originX, float baseline)
         {
             _owner = owner;
             _runs = runs;
@@ -871,6 +883,7 @@ public sealed partial class TextLayout
             _face = face;
             _size = size;
             _synthetic = synthetic;
+            _variation = variation;
             _info = info;
             _lineX = lineX;
             _originX = originX;
@@ -897,7 +910,7 @@ public sealed partial class TextLayout
                 _runs.Add(new GlyphRunOp(new GlyphRun(_face, _size,
                         System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_glyphs),
                         System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_positions),
-                        _synthetic, _info.Style.Variation),
+                        _synthetic, _variation),
                     _originX, _baseline, _info.Paint, Seg, unitStart, unitEnd, localX, rtl, clipLeft, clipRight));
             EmitDecorationsAndShadows(runIndex, underIndex, throughIndex, ref budget, ref shadowLayers);
             _glyphs.Clear();
@@ -919,7 +932,7 @@ public sealed partial class TextLayout
             var deco = _info.Style.Decoration;
             if (deco != TextDecorationLine.None && !float.IsNaN(_decoStart) && _decoEnd > _decoStart)
             {
-                _owner.AddDecorations(_info, _face, _size, _lineX + _decoStart, _lineX + _decoEnd, _baseline, _under, _through, ref budget);
+                _owner.AddDecorations(_info, _face, _variation, _size, _lineX + _decoStart, _lineX + _decoEnd, _baseline, _under, _through, ref budget);
                 if (Seg != 0)
                 {
                     for (int i = underIndex; i < _under.Count; i++) _under[i] = _under[i].WithSeg(Seg);
@@ -1024,11 +1037,11 @@ public sealed partial class TextLayout
     /// </summary>
     const int MaxDecorationPiecesPerLayout = 1 << 16;
 
-    void AddDecorations(StyleInfo info, FontFace face, float size, float x0, float x1, float baseline,
+    void AddDecorations(StyleInfo info, FontFace face, in FontVariation variation, float size, float x0, float x1, float baseline,
         List<DecorationOp> under, List<DecorationOp> through, ref int budget)
     {
         var s = info.Style;
-        var m = OpenType.OpenTypeFace.MetricsFor(face, s.Variation);
+        var m = OpenType.OpenTypeFace.MetricsFor(face, variation);
         float scale = m.GetScale(size);
         var paint = s.DecorationColor is { } c ? new Paint(c) : info.Paint;
         bool custom = s.DecorationThickness >= 0 && !float.IsInfinity(s.DecorationThickness);

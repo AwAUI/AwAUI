@@ -56,6 +56,7 @@ public sealed partial class TextLayout
         public TextStyle Style = null!;
         public FontQuery Query;
         public FontFace Primary = null!;
+        public FontVariation PrimaryVariation;
         public Paint Paint;
         public float Size;
         public float LetterSpacing;
@@ -71,6 +72,7 @@ public sealed partial class TextLayout
         public Script Script;
         public int Style;
         public FontFace? Face;
+        public FontVariation Variation;
         public GlyphRunFlags Synthetic;
         public int Placeholder;     // -1：文本
         public float Above, Below;  // 含半行距
@@ -264,7 +266,7 @@ public sealed partial class TextLayout
             var info0 = stylesFast[0];
             if (info0.Style.TextTransform == TextTransform.None
                 && (info0.Features is null || info0.Features.Length == 0 || ReferenceEquals(info0.Features, s_noOptionalLigatures))
-                && info0.Style.Variation.IsDefault)
+                && info0.PrimaryVariation.IsDefault)
             {
                 var otFace = info0.Primary as OpenType.OpenTypeFace;
                 Item[]? fastItems = null;
@@ -335,8 +337,8 @@ public sealed partial class TextLayout
                     for (int j = spans[i].Start; j < spans[i].End; j++) charStyle[j] = spanStyles[i];
             }
 
-            ComputeVerticalMetrics(_strutStyle, _strutStyle.Primary, out _strutAbove, out _strutBelow);
-            var strutMetrics = OpenType.OpenTypeFace.MetricsFor(_strutStyle.Primary, _strutStyle.Style.Variation);
+            ComputeVerticalMetrics(_strutStyle, _strutStyle.Primary, _strutStyle.PrimaryVariation, out _strutAbove, out _strutBelow);
+            var strutMetrics = OpenType.OpenTypeFace.MetricsFor(_strutStyle.Primary, _strutStyle.PrimaryVariation);
             _strutXHeight = strutMetrics.XHeight * strutMetrics.GetScale(_strutStyle.Size);
 
             var flags = BuildScratch.Take(ref scratch.Flags, n);
@@ -575,6 +577,7 @@ public sealed partial class TextLayout
             Style = s,
             Query = query,
             Primary = primary,
+            PrimaryVariation = ResolveVariation(primary, s),
             Paint = s.Foreground is { } brush ? new Paint(brush) : new Paint(s.Color),
             Size = s.EffectiveFontSize,
             LetterSpacing = letterSpacing,
@@ -589,10 +592,132 @@ public sealed partial class TextLayout
         new("liga", 0), new("clig", 0), new("dlig", 0), new("calt", 0),
     };
 
-    /// <summary>CSS 行内盒的竖直范围：上升 + 下降 + 行间距（normal），或指定行高，按半行距分配到上下。</summary>
-    static void ComputeVerticalMetrics(StyleInfo style, FontFace face, out float above, out float below)
+    static readonly uint WghtAxisTag = OpenType.OpenTypeTag.Make("wght");
+    static readonly uint SlntAxisTag = OpenType.OpenTypeTag.Make("slnt");
+    static readonly uint ItalAxisTag = OpenType.OpenTypeTag.Make("ital");
+
+    static VariationAxis? FindAxis(IReadOnlyList<VariationAxis> axes, uint tag)
     {
-        var m = OpenType.OpenTypeFace.MetricsFor(face, style.Style.Variation);
+        for (int i = 0; i < axes.Count; i++)
+            if (axes[i].Tag == tag) return axes[i];
+        return null;
+    }
+
+    static bool TryGetVariationValue(in FontVariation variation, uint tag, out float value)
+    {
+        value = 0f;
+        bool found = false;
+        var settings = variation.Settings;
+        // 后设置者胜，与 CSS font-variation-settings / FvarTable.Normalize 一致
+        for (int i = 0; i < settings.Length; i++)
+        {
+            if (settings[i].Tag == tag && !float.IsNaN(settings[i].Value))
+            {
+                value = settings[i].Value;
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// 计算样式在指定字型上实际生效的可变轴取值：当字型带有 <c>wght</c> 轴且样式未显式指定 <c>wght</c> 时，
+    /// 按 <see cref="TextStyle.FontWeight"/>（夹紧到轴范围）补全；显式 <c>wght</c> 始终优先，静态字体与平台字形保持原样。
+    /// </summary>
+    internal static FontVariation ResolveVariation(FontFace face, TextStyle style)
+    {
+        var variation = style.Variation;
+        if (face.OutlineFormat == OutlineFormat.Platform) return variation;
+        var wghtAxis = FindAxis(face.Axes, WghtAxisTag);
+        if (wghtAxis is null) return variation;
+
+        if (TryGetVariationValue(variation, WghtAxisTag, out _)) return variation;
+
+        if (variation.IsDefault && face is VariedFontFace vf)
+        {
+            if (TryGetVariationValue(vf.Variation, WghtAxisTag, out _)) return variation;
+            float vw = Math.Clamp((float)style.FontWeight.Value, wghtAxis.MinValue, wghtAxis.MaxValue);
+            if (vw == wghtAxis.DefaultValue) return variation;
+            var baseSettings = vf.Variation.Settings;
+            Span<VariationSetting> merged = baseSettings.Length < 16
+                ? stackalloc VariationSetting[baseSettings.Length + 1]
+                : new VariationSetting[baseSettings.Length + 1];
+            baseSettings.CopyTo(merged);
+            merged[baseSettings.Length] = new VariationSetting(WghtAxisTag, vw);
+            return new FontVariation((ReadOnlySpan<VariationSetting>)merged);
+        }
+
+        float w = Math.Clamp((float)style.FontWeight.Value, wghtAxis.MinValue, wghtAxis.MaxValue);
+        if (w == wghtAxis.DefaultValue) return variation;
+
+        var existing = variation.Settings;
+        Span<VariationSetting> combined = existing.Length < 16
+            ? stackalloc VariationSetting[existing.Length + 1]
+            : new VariationSetting[existing.Length + 1];
+        existing.CopyTo(combined);
+        combined[existing.Length] = new VariationSetting(WghtAxisTag, w);
+        return new FontVariation((ReadOnlySpan<VariationSetting>)combined);
+    }
+
+    /// <summary>
+    /// 按实际渲染字重与倾斜状态决定是否启用合成加粗 / 合成倾斜：可变字体有 <c>wght</c> 轴时以生效的 <c>wght</c>
+    /// 坐标为准（且显式较轻的 <c>wght</c> 不叠加合成加粗），有 <c>slnt</c>/<c>ital</c> 非零取值时不叠加合成倾斜。
+    /// </summary>
+    internal static GlyphRunFlags ComputeSyntheticFlags(FontFace face, TextStyle style, in FontVariation variation)
+    {
+        var synthetic = GlyphRunFlags.None;
+        var d = face.Descriptor;
+
+        if (style.FontWeight.Value >= 600)
+        {
+            bool applyBold;
+            if (face.OutlineFormat != OutlineFormat.Platform && FindAxis(face.Axes, WghtAxisTag) is { } wghtAxis)
+            {
+                var effectiveVar = variation.IsDefault && face is VariedFontFace vf ? vf.Variation : variation;
+                bool explicitWght = TryGetVariationValue(style.Variation, WghtAxisTag, out float explicitValue);
+                float actualWeight = TryGetVariationValue(effectiveVar, WghtAxisTag, out float w)
+                    ? Math.Clamp(w, wghtAxis.MinValue, wghtAxis.MaxValue)
+                    : wghtAxis.DefaultValue;
+                applyBold = (!explicitWght || explicitValue >= 600f) && actualWeight < 600f;
+            }
+            else
+            {
+                applyBold = d.Weight.Value < 600;
+            }
+            if (applyBold) synthetic |= GlyphRunFlags.SyntheticBold;
+        }
+
+        if (style.FontStyle != FontStyle.Normal && d.Style == FontStyle.Normal)
+        {
+            bool hasSlantedVariation = false;
+            if (face.OutlineFormat != OutlineFormat.Platform && face.Axes.Count > 0)
+            {
+                var effectiveVar = variation.IsDefault && face is VariedFontFace vf ? vf.Variation : variation;
+                if (FindAxis(face.Axes, SlntAxisTag) is { } slntAxis)
+                {
+                    float slnt = TryGetVariationValue(effectiveVar, SlntAxisTag, out float sv)
+                        ? Math.Clamp(sv, slntAxis.MinValue, slntAxis.MaxValue)
+                        : slntAxis.DefaultValue;
+                    if (slnt != 0f) hasSlantedVariation = true;
+                }
+                if (!hasSlantedVariation && FindAxis(face.Axes, ItalAxisTag) is { } italAxis)
+                {
+                    float ital = TryGetVariationValue(effectiveVar, ItalAxisTag, out float iv)
+                        ? Math.Clamp(iv, italAxis.MinValue, italAxis.MaxValue)
+                        : italAxis.DefaultValue;
+                    if (ital != 0f) hasSlantedVariation = true;
+                }
+            }
+            if (!hasSlantedVariation) synthetic |= GlyphRunFlags.SyntheticOblique;
+        }
+
+        return synthetic;
+    }
+
+    /// <summary>CSS 行内盒的竖直范围：上升 + 下降 + 行间距（normal），或指定行高，按半行距分配到上下。</summary>
+    static void ComputeVerticalMetrics(StyleInfo style, FontFace face, in FontVariation variation, out float above, out float below)
+    {
+        var m = OpenType.OpenTypeFace.MetricsFor(face, variation);
         float scale = m.GetScale(style.Size);
         float a = m.Ascender * scale, d = -m.Descender * scale, gap = Math.Max(0, m.LineGap) * scale;
         float lh = style.LineHeight.Resolve(style.Size, a + d + gap);
@@ -866,7 +991,7 @@ public sealed partial class TextLayout
         var info0 = stylesFast[0];
         if (info0.Style.TextTransform != TextTransform.None
             || (info0.Features is not null && info0.Features.Length > 0 && !ReferenceEquals(info0.Features, s_noOptionalLigatures))
-            || !info0.Style.Variation.IsDefault
+            || !info0.PrimaryVariation.IsDefault
             || info0.Primary is not OpenType.OpenTypeFace otFace)
             return false;
 
@@ -948,7 +1073,7 @@ public sealed partial class TextLayout
         int fastUnitCount, fastSegCount;
         float fastAbove = _strutAbove, fastBelow = _strutBelow, fastXHeight = _strutXHeight;
 
-        if (_directGlyphs is not null && info0.Primary is OpenType.OpenTypeFace otFace
+        if (_directGlyphs is not null && info0.PrimaryVariation.IsDefault && info0.Primary is OpenType.OpenTypeFace otFace
             && TryPopulateFastSingleAscii(_style, text.AsSpan(), otFace, info0, _strutStyle,
                 ref itemsBuf, ref unitsBuf, out fastUnitCount, ref segsBuf, out fastSegCount,
                 ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out fastAbove, out fastBelow, out fastXHeight))
@@ -995,7 +1120,7 @@ public sealed partial class TextLayout
         int fastUnitCount, fastSegCount;
         float fastAbove = _strutAbove, fastBelow = _strutBelow, fastXHeight = _strutXHeight;
 
-        if (_directGlyphs is not null && info0.Primary is OpenType.OpenTypeFace otFace
+        if (_directGlyphs is not null && info0.PrimaryVariation.IsDefault && info0.Primary is OpenType.OpenTypeFace otFace
             && TryPopulateFastSingleAscii(_style, text, otFace, info0, _strutStyle,
                 ref itemsBuf, ref unitsBuf, out fastUnitCount, ref segsBuf, out fastSegCount,
                 ref directGlyphsBuf, canReuseDirectGlyphs: !_directGlyphsShared, out fastAbove, out fastBelow, out fastXHeight))
@@ -1087,6 +1212,7 @@ public sealed partial class TextLayout
         unitCountOut = 0;
         segCountOut = 0;
         strutAboveOut = strutBelowOut = strutXHeightOut = 0;
+        if (!info0.PrimaryVariation.IsDefault) return false;
 
         var ascii = otFace.LayoutData.GetAsciiFastTable(info0.Style.Locale);
         if (!ascii.IsEnabled) return false;
@@ -1154,8 +1280,9 @@ public sealed partial class TextLayout
                     if (i + 1 == n || breakFlags[i + 1] != 0) segCount++;
             }
 
-            ComputeVerticalMetrics(strutStyle, strutStyle.Primary, out strutAboveOut, out strutBelowOut);
-            strutXHeightOut = strutStyle.Primary.Metrics.XHeight * strutStyle.Primary.Metrics.GetScale(strutStyle.Size);
+            ComputeVerticalMetrics(strutStyle, strutStyle.Primary, strutStyle.PrimaryVariation, out strutAboveOut, out strutBelowOut);
+            var strutMetrics = OpenType.OpenTypeFace.MetricsFor(strutStyle.Primary, strutStyle.PrimaryVariation);
+            strutXHeightOut = strutMetrics.XHeight * strutMetrics.GetScale(strutStyle.Size);
 
             var single = new Item
             {
@@ -1165,6 +1292,7 @@ public sealed partial class TextLayout
                 Script = hasLatin ? Script.Latin : Script.Common,
                 Style = 0,
                 Face = otFace,
+                Variation = info0.PrimaryVariation,
                 Placeholder = -1,
             };
             if (ReferenceEquals(info0, strutStyle))
@@ -1174,7 +1302,7 @@ public sealed partial class TextLayout
             }
             else
             {
-                ComputeVerticalMetrics(info0, otFace, out single.Above, out single.Below);
+                ComputeVerticalMetrics(info0, otFace, single.Variation, out single.Above, out single.Below);
             }
             float shift = TextStyle.Sanitize(info0.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
             if (shift != 0)
@@ -1182,9 +1310,7 @@ public sealed partial class TextLayout
                 single.Above += shift;
                 single.Below -= shift;
             }
-            var d = otFace.Descriptor;
-            if (info0.Style.FontWeight.Value >= 600 && d.Weight.Value < 600) single.Synthetic |= GlyphRunFlags.SyntheticBold;
-            if (info0.Style.FontStyle != FontStyle.Normal && d.Style == FontStyle.Normal) single.Synthetic |= GlyphRunFlags.SyntheticOblique;
+            single.Synthetic = ComputeSyntheticFlags(otFace, info0.Style, single.Variation);
 
             if (itemsBuf is null || itemsBuf.Length != 1)
                 itemsBuf = new Item[1];
@@ -1680,7 +1806,8 @@ public sealed partial class TextLayout
             ref var it = ref array[i];
             if (it.Placeholder >= 0) continue;
             var info = _styles[it.Style];
-            ComputeVerticalMetrics(info, it.Face!, out it.Above, out it.Below);
+            it.Variation = ReferenceEquals(it.Face, info.Primary) ? info.PrimaryVariation : ResolveVariation(it.Face!, info.Style);
+            ComputeVerticalMetrics(info, it.Face!, it.Variation, out it.Above, out it.Below);
             // vertical-align 的基线偏移：行内盒整体上移 / 下移，行盒的上、下延伸随之变化
             float shift = TextStyle.Sanitize(info.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
             if (shift != 0)
@@ -1688,9 +1815,7 @@ public sealed partial class TextLayout
                 it.Above += shift;
                 it.Below -= shift;
             }
-            var d = it.Face!.Descriptor;
-            if (info.Style.FontWeight.Value >= 600 && d.Weight.Value < 600) it.Synthetic |= GlyphRunFlags.SyntheticBold;
-            if (info.Style.FontStyle != FontStyle.Normal && d.Style == FontStyle.Normal) it.Synthetic |= GlyphRunFlags.SyntheticOblique;
+            it.Synthetic = ComputeSyntheticFlags(it.Face!, info.Style, it.Variation);
         }
         return array;
     }
@@ -1721,18 +1846,17 @@ public sealed partial class TextLayout
             Script = hasLatin ? Script.Latin : Script.Common,
             Style = 0,
             Face = primary,
+            Variation = info0.PrimaryVariation,
             Placeholder = -1,
         };
-        ComputeVerticalMetrics(info0, primary, out single.Above, out single.Below);
+        ComputeVerticalMetrics(info0, primary, single.Variation, out single.Above, out single.Below);
         float shift = TextStyle.Sanitize(info0.Style.BaselineShift, -TextStyle.MaxFontSize, TextStyle.MaxFontSize);
         if (shift != 0)
         {
             single.Above += shift;
             single.Below -= shift;
         }
-        var d = primary.Descriptor;
-        if (info0.Style.FontWeight.Value >= 600 && d.Weight.Value < 600) single.Synthetic |= GlyphRunFlags.SyntheticBold;
-        if (info0.Style.FontStyle != FontStyle.Normal && d.Style == FontStyle.Normal) single.Synthetic |= GlyphRunFlags.SyntheticOblique;
+        single.Synthetic = ComputeSyntheticFlags(primary, info0.Style, single.Variation);
         return new[] { single };
     }
 
@@ -2008,7 +2132,7 @@ public sealed partial class TextLayout
                         after = ContextAfter(q);
                     }
                     piece.Run = _engine.ShapeWord(shapeMemory.Slice(p, q - p), item.Face!, info.Size, (item.Level & 1) != 0,
-                        item.Script, info.Style.Locale, info.Style.Variation, info.Features, before, after);
+                        item.Script, info.Style.Locale, item.Variation, info.Features, before, after);
                 }
                 int pieceIndex = pieces.Count;
                 pieces.Add(piece);
@@ -2038,7 +2162,7 @@ public sealed partial class TextLayout
 
                 if (piece.Run is { } run)
                 {
-                    AssignGlyphs(units, firstUnit, unitCount, run, p, q);
+                    AssignGlyphs(units, firstUnit, unitCount, run, p, q, item.Variation);
                 }
 
                 for (int k = firstUnit; k < unitCount; k++)
@@ -2061,7 +2185,7 @@ public sealed partial class TextLayout
     /// [<paramref name="firstUnit"/>, <paramref name="endUnit"/>)（它们的字形与前进量须为空）。簇值在逻辑顺序中单调（OpenType 整形器按单调字素簇合并）；
     /// 遇到不单调的簇值（重排）时并入前一个单元，保证每个单元的字形在整形结果中连续。
     /// </summary>
-    void AssignGlyphs(Unit[] units, int firstUnit, int endUnit, ShapedRun run, int p, int q)
+    void AssignGlyphs(Unit[] units, int firstUnit, int endUnit, ShapedRun run, int p, int q, in FontVariation variation)
     {
         var unitOfChar = _unitOfChar;
         var clusters = run.Clusters;
@@ -2082,7 +2206,7 @@ public sealed partial class TextLayout
             u.GlyphCount = (ushort)Math.Min(ushort.MaxValue, j - u.GlyphStart + 1);
             u.Advance += advances[j].X;
         }
-        if (populated < endUnit - firstUnit) DistributeLigatures(units, firstUnit, endUnit, run);
+        if (populated < endUnit - firstUnit) DistributeLigatures(units, firstUnit, endUnit, run, variation);
     }
 
     /// <summary>
@@ -2125,7 +2249,7 @@ public sealed partial class TextLayout
     /// 字体在 GDEF LigCaretList 中给出了相应个数的插入点时按它们划分，否则平均分（与浏览器相同）。
     /// 字形归属于组内视觉上最左的单元：从左到右时是第一个，从右到左时是逻辑上最后一个（绘制时单元从左向右排列）。
     /// </summary>
-    static void DistributeLigatures(Unit[] units, int first, int end, ShapedRun run)
+    static void DistributeLigatures(Unit[] units, int first, int end, ShapedRun run, in FontVariation itemVariation)
     {
         bool rtl = run.RightToLeft;
         int k = first;
@@ -2138,7 +2262,7 @@ public sealed partial class TextLayout
             if (g > 1)
             {
                 float total = units[k].Advance;
-                if (!TryApplyLigatureCarets(units, k, m, total, run))
+                if (!TryApplyLigatureCarets(units, k, m, total, run, itemVariation))
                 {
                     float each = total / g;
                     for (int i = k; i < m; i++) units[i].Advance = each;
@@ -2158,7 +2282,7 @@ public sealed partial class TextLayout
     /// 按字体给出的连字插入点把 <paramref name="total"/> 分给单元 [<paramref name="first"/>, <paramref name="end"/>)；
     /// 没有、个数不符或位置不严格递增（单元宽度会不为正）时返回 false。
     /// </summary>
-    static bool TryApplyLigatureCarets(Unit[] units, int first, int end, float total, ShapedRun run)
+    static bool TryApplyLigatureCarets(Unit[] units, int first, int end, float total, ShapedRun run, in FontVariation itemVariation)
     {
         int g = end - first;
         if (g > 32) return false;
@@ -2167,12 +2291,12 @@ public sealed partial class TextLayout
         if (run.Face is OpenType.OpenTypeFace ot)
         {
             face = ot;
-            variation = default;
+            variation = itemVariation;
         }
         else if (run.Face is VariedFontFace vf)
         {
             face = vf.Inner;
-            variation = vf.Variation;
+            variation = itemVariation.IsDefault ? vf.Variation : itemVariation;
         }
         else return false;
         if (face.LayoutData.Gdef is not { HasLigatureCarets: true } gdef) return false;
@@ -2242,7 +2366,7 @@ public sealed partial class TextLayout
         if (ia < 0 || ib >= b.Count) return;
         ref var last = ref units[firstUnit - 1];
         if ((last.Flags & UnitFlags.Removed) != 0) return;
-        float k = _engine.GetBoundaryKerning(item.Face!, info.Size, false, item.Script, info.Style.Locale, info.Style.Variation, info.Features,
+        float k = _engine.GetBoundaryKerning(item.Face!, info.Size, false, item.Script, info.Style.Locale, item.Variation, info.Features,
             a.Glyphs[ia], b.Glyphs[ib]);
         if (k != 0) last.Advance += k;
     }
