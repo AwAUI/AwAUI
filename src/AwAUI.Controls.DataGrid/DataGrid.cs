@@ -720,6 +720,8 @@ public sealed partial class DataGrid : Control
         return changed;
     }
 
+    internal bool IsRowSelected(int index) => _selection.IsSelected(index);
+
     /// <summary>Builds the realized row component created inside the grid build.</summary>
     internal DataGridRow BuildRowComponent(int index, double top)
     {
@@ -789,6 +791,9 @@ public sealed partial class DataGrid : Control
                         ColumnIndex = column,
                         Column = _columns[column],
                         Item = row.Item,
+                        Left = _columnOffsets[column],
+                        Width = _columnWidths[column],
+                        IsInvalid = isInvalid,
                         IsEditing = isEditing,
                         EditRevision = isEditing ? row.EditRevision : 0,
                         Revision = row.Revision,

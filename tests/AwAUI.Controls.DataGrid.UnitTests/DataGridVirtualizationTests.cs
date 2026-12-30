@@ -66,6 +66,29 @@ public class DataGridVirtualizationTests
     }
 
     [Fact]
+    public void Retained_cell_exposes_geometry_and_live_selection_without_rebuilding_content()
+    {
+        var grid = Grid(10);
+        grid.Columns[1] = new DataGridTemplateColumn
+        {
+            Width = DataGridLength.Pixel(100),
+            CellTemplate = _ => new Div { Children = { new AwAUI.UI.Text("value") } },
+        };
+        var h = new UIHarness(() => grid);
+        var element = GridTest.RowCells(h, 1)[1];
+        var cell = Assert.IsType<DataGridCell>(element.Children[0].Owner);
+        Assert.Equal(100d, cell.Left);
+        Assert.Equal(100d, cell.Width);
+        h.Click(element);
+        Assert.True(cell.IsCurrent);
+        Assert.True(cell.IsSelected);
+        h.Click(GridTest.RowCells(h, 2)[0]);
+        Assert.False(cell.IsCurrent);
+        Assert.False(cell.IsSelected);
+        Assert.Same(cell, GridTest.RowCells(h, 1)[1].Children[0].Owner);
+    }
+
+    [Fact]
     public void Vertical_scrolling_builds_only_the_rows_that_come_into_view()
     {
         var built = new List<string>();

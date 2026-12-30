@@ -70,10 +70,21 @@ public sealed partial class DataGridCell : Component
     public double Width { get; set; }
 
     /// <summary>Whether the row is selected.</summary>
-    public bool IsSelected { get; set; }
+    [PropIgnore]
+    public bool IsSelected
+    {
+        // The row updates the wrapper without rebuilding this content component.
+        get => Grid is null ? field : Grid.IsRowSelected(RowIndex);
+        set;
+    }
 
     /// <summary>Whether this cell is the grid's current cell.</summary>
-    public bool IsCurrent { get; set; }
+    [PropIgnore]
+    public bool IsCurrent
+    {
+        get => Grid is null ? field : Grid.CurrentRowIndex == RowIndex && Grid.CurrentColumnIndex == ColumnIndex;
+        set;
+    }
 
     /// <summary>Whether this cell is in edit mode.</summary>
     public bool IsEditing { get; set; }
