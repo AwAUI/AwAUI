@@ -805,4 +805,93 @@ public class TextEditingTests
         inputFixture.Window.TypeText("å");
         Assert.Equal("å", inputFixture.Input().Value);
     }
+
+    [Fact]
+    public void Pointer_down_on_already_focused_editable_input_requests_ime_show_without_duplicating_initial_focus()
+    {
+        var root = new UIRoot();
+        var ime = new ShowCountingTextInputMethod();
+        root.Input.TextInputMethod = ime;
+        root.Mount(new Div
+        {
+            Children =
+            [
+                new Input { Id = "edit" },
+                new Input { Id = "ro", ReadOnly = true },
+            ],
+        });
+
+        var edit = root.RootElement.ById("edit");
+        var ro = root.RootElement.ById("ro");
+
+        // Initial click focuses the input and calls Show once (via AttachClient)
+        root.Input.Click(edit);
+        Assert.Equal(1, ime.ShowCount);
+
+        // Second click on the already-focused editable input re-invokes Show so detached IME / dismissed soft keyboard reconnects
+        root.Input.Click(edit);
+        Assert.Equal(2, ime.ShowCount);
+
+        // Clicking a read-only input never invokes Show
+        root.Input.Click(ro);
+        root.Input.Click(ro);
+        Assert.Equal(2, ime.ShowCount);
+    }
+
+    sealed class ShowCountingTextInputMethod : TextInputMethod
+    {
+        public int ShowCount { get; private set; }
+        public int ShowContextMenuCount { get; private set; }
+        public int HideContextMenuCount { get; private set; }
+        public Rect LastContextMenuAnchor { get; private set; }
+        protected override void OnClientChanged(ITextInputClient? oldClient, ITextInputClient? newClient) { }
+        public override void Show() => ShowCount++;
+        public override void ShowContextMenu(Rect anchor)
+        {
+            ShowContextMenuCount++;
+            LastContextMenuAnchor = anchor;
+        }
+        public override void HideContextMenu() => HideContextMenuCount++;
+    }
+
+    [Fact]
+    public void Right_click_on_input_invokes_text_input_context_menu_and_left_click_hides_it()
+    {
+        var root = new UIRoot();
+        var ime = new ShowCountingTextInputMethod();
+        root.Input.TextInputMethod = ime;
+        root.Mount(new Div
+        {
+            Children =
+            [
+                new Input { Id = "in", Value = "0123456789" },
+                new Input { Id = "prevented", OnPointerDown = e => { if (e.Button == PointerButtons.Right) e.PreventDefault(); } },
+            ],
+        });
+
+        var input = Assert.IsType<InputElement>(root.RootElement.ById("in"));
+        var prevented = root.RootElement.ById("prevented");
+        input.Focus();
+        input.SetSelectionRange(1, 5);
+
+        root.Input.DispatchPointer(
+            new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1, new Point(30, 40),
+                PointerButtons.Right, PointerButtons.Right, KeyModifiers.None, TimeSpan.FromMilliseconds(16)),
+            input);
+
+        Assert.Equal(1, ime.ShowContextMenuCount);
+        Assert.Equal(new Rect(30, 40, 1, 1), ime.LastContextMenuAnchor);
+        Assert.Equal((1, 5), (input.SelectionStart, input.SelectionEnd));
+
+        // Left-clicking inside the input hides any open platform edit menu
+        root.Input.Click(input, new Point(10, 10));
+        Assert.True(ime.HideContextMenuCount >= 1);
+
+        // Right-clicking an Input whose pointerdown prevents default does not open the platform edit menu
+        root.Input.DispatchPointer(
+            new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1, new Point(15, 25),
+                PointerButtons.Right, PointerButtons.Right, KeyModifiers.None, TimeSpan.FromMilliseconds(32)),
+            prevented);
+        Assert.Equal(1, ime.ShowContextMenuCount);
+    }
 }

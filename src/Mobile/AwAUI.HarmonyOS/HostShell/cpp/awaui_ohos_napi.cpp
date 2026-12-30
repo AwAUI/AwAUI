@@ -188,6 +188,7 @@ void awaui_ohos_config_changed(uint8_t prefersDark, double fontScale, uint8_t pr
 void awaui_ohos_device_type(int32_t deviceType);
 void awaui_ohos_window_state(int32_t state);
 void awaui_ohos_window_activated(uint8_t activated);
+void awaui_ohos_focus_changed(uint8_t focused);
 uint8_t awaui_ohos_close_requested();
 void awaui_ohos_activation_uri(const char* utf8, int32_t byteLength);
 void awaui_ohos_title_button_rect(double leftPx, double topPx, double widthPx, double heightPx);
@@ -562,17 +563,35 @@ void ImeOnFinishTextPreview(InputMethod_TextEditorProxy*) {
     awaui_ohos_ime_finish_composing();
 }
 
+void DiscardDetachedNativeIme() {
+    if (g_imeProxy != nullptr) {
+        OH_InputMethodController_Detach(g_imeProxy);
+        g_imeProxy = nullptr;
+    }
+    if (g_textEditorProxy != nullptr) {
+        OH_TextEditorProxy_Destroy(g_textEditorProxy);
+        g_textEditorProxy = nullptr;
+    }
+}
+
 bool AttachNativeIme(int32_t keyboardType, int32_t enterKeyType) {
     g_imeKeyboardType = keyboardType;
     g_imeEnterKeyType = enterKeyType;
 
     if (g_imeProxy != nullptr) {
-        OH_InputMethodProxy_NotifyConfigurationChange(
+        InputMethod_ErrorCode cfgErr = OH_InputMethodProxy_NotifyConfigurationChange(
             g_imeProxy,
             MapOhosEnterKeyType(enterKeyType),
             MapOhosInputType(keyboardType));
-        OH_InputMethodProxy_ShowKeyboard(g_imeProxy);
-        return true;
+        InputMethod_ErrorCode showErr = (cfgErr == IME_ERR_OK)
+            ? OH_InputMethodProxy_ShowKeyboard(g_imeProxy)
+            : cfgErr;
+        if (cfgErr == IME_ERR_OK && showErr == IME_ERR_OK) {
+            return true;
+        }
+        // 原生代理已解绑或失效（例如跨 ArkUI 控件切焦触发 IME_ERR_DETACHED = 12800009）：
+        // 不调用 HideKeyboard 以免误收起新焦点控件键盘，直接清理陈旧代理并重新 Attach。
+        DiscardDetachedNativeIme();
     }
 
     if (g_textEditorProxy == nullptr) {
@@ -642,8 +661,11 @@ void UpdateNativeImeCursor(float x, float y, float w, float h) {
     OhosScreenCursorRectPx rect = ComputeScreenCursorRectPx(x, y, w, h, originX, originY, g_density);
     InputMethod_CursorInfo* cursorInfo = OH_CursorInfo_Create(rect.left, rect.top, rect.width, rect.height);
     if (cursorInfo != nullptr) {
-        OH_InputMethodProxy_NotifyCursorUpdate(g_imeProxy, cursorInfo);
+        InputMethod_ErrorCode err = OH_InputMethodProxy_NotifyCursorUpdate(g_imeProxy, cursorInfo);
         OH_CursorInfo_Destroy(cursorInfo);
+        if (err == IME_ERR_DETACHED) {
+            DiscardDetachedNativeIme();
+        }
     }
 }
 #endif
@@ -1907,6 +1929,17 @@ napi_value NotifyWindowActivated(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
+napi_value NotifyFocusChanged(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    bool focused = false;
+    if (argc >= 1 && napi_get_value_bool(env, args[0], &focused) == napi_ok) {
+        awaui_ohos_focus_changed(focused ? 1 : 0);
+    }
+    return nullptr;
+}
+
 napi_value NotifyCloseRequested(napi_env env, napi_callback_info) {
     napi_value result = nullptr;
     napi_get_boolean(env, awaui_ohos_close_requested() != 0, &result);
@@ -2412,6 +2445,7 @@ napi_value Init(napi_env env, napi_value exports) {
         { "notifyDeviceType", nullptr, NotifyDeviceType, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyWindowState", nullptr, NotifyWindowState, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyWindowActivated", nullptr, NotifyWindowActivated, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "notifyFocusChanged", nullptr, NotifyFocusChanged, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyCloseRequested", nullptr, NotifyCloseRequested, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyActivationUri", nullptr, NotifyActivationUri, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "notifyTitleButtonRect", nullptr, NotifyTitleButtonRect, nullptr, nullptr, nullptr, napi_default, nullptr },

@@ -14,6 +14,12 @@ public class HarmonyOsRenderingAndImeTests
     {
         public int VSyncRequestCount { get; private set; }
         public int WakeupCount => Volatile.Read(ref _wakeupCount);
+        public int ShowKeyboardCount { get; private set; }
+        public int HideKeyboardCount { get; private set; }
+        public OhosSoftKeyboardConfig? LastKeyboardConfig { get; private set; }
+        public int ShowEditMenuCount { get; private set; }
+        public int HideEditMenuCount { get; private set; }
+        public OhosTextEditMenuRequest? LastEditMenu { get; private set; }
         public string? ClipboardText { get; set; }
         public TaskCompletionSource<string?>? PendingClipboardRead { get; set; }
         public TaskCompletionSource<bool>? PendingClipboardWrite { get; set; }
@@ -21,6 +27,18 @@ public class HarmonyOsRenderingAndImeTests
 
         public override void RequestWakeup() => Interlocked.Increment(ref _wakeupCount);
         public override void RequestVSync() => VSyncRequestCount++;
+        public override void ShowSoftKeyboard(OhosSoftKeyboardConfig config)
+        {
+            ShowKeyboardCount++;
+            LastKeyboardConfig = config;
+        }
+        public override void HideSoftKeyboard() => HideKeyboardCount++;
+        public override void ShowTextEditMenu(OhosTextEditMenuRequest request)
+        {
+            ShowEditMenuCount++;
+            LastEditMenu = request;
+        }
+        public override void HideTextEditMenu() => HideEditMenuCount++;
         public override Task<string?> GetClipboardTextAsync() =>
             PendingClipboardRead?.Task ?? Task.FromResult(ClipboardText);
         public override Task<bool> SetClipboardTextAsync(string text)
@@ -992,5 +1010,147 @@ public class HarmonyOsRenderingAndImeTests
         Assert.Equal(expectedY, screenRect.Y, precision: 3);
         Assert.Equal(expectedW, screenRect.Width, precision: 3);
         Assert.Equal(expectedH, screenRect.Height, precision: 3);
+    }
+
+    // ---------- 8. Issue #322: Surface focus return & same-input pointer-down IME reconnect ----------
+
+    [Fact]
+    public unsafe void Issue322_surface_focus_loss_and_return_detaches_and_reattaches_ime_for_same_input()
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+        var root = new UIRoot(platform.Dispatcher);
+        root.Input.TextInputMethod = window.TextInput;
+
+        root.Mount(new Div
+        {
+            Children =
+            [
+                new Input { Id = "A" },
+                new Input { Id = "B" },
+                new Input { Id = "RO", ReadOnly = true },
+            ],
+        });
+
+        var container = root.RootElement.Children[0];
+        var inputA = Assert.IsType<InputElement>(container.Children[0]);
+        var inputRO = Assert.IsType<InputElement>(container.Children[2]);
+        Assert.True(root.FocusManager.Focus(inputA));
+        int showsAfterInitialFocus = bridge.ShowKeyboardCount;
+        Assert.True(showsAfterInitialFocus >= 1);
+        Assert.Equal(0, bridge.HideKeyboardCount);
+
+        OhosNativeHost.Attach(platform);
+        try
+        {
+            delegate* unmanaged[Cdecl]<byte, void> fnFocusChanged = &OhosNativeHost.FocusChanged;
+
+            // Worker thread queues an edit just before surface loses focus to a sibling ArkUI TextInput
+            Assert.True(RunOnWorkerThread(() => window.OhosTextInput.CommitText("stale")));
+
+            // XComponent.onBlur -> awaui_ohos_focus_changed(0): keeps managed focus on A, detaches IME, drops stale worker commit
+            fnFocusChanged(0);
+            Assert.True(inputA.IsFocused);
+            Assert.Same(inputA, root.FocusManager.FocusedElement);
+            Assert.Equal(1, bridge.HideKeyboardCount);
+            platform.DrainDispatcher();
+            Assert.Equal(string.Empty, inputA.Value);
+
+            // XComponent.onFocus -> awaui_ohos_focus_changed(1): re-attaches IME even though managed focus stayed on A
+            fnFocusChanged(1);
+            Assert.Equal(showsAfterInitialFocus + 1, bridge.ShowKeyboardCount);
+
+            // Fresh IME preview & commit after focus return succeeds on UI drain
+            Assert.True(RunOnWorkerThread(() => window.OhosTextInput.SetComposingText("ce", 1)));
+            Assert.True(RunOnWorkerThread(() => window.OhosTextInput.CommitText("测", 1)));
+            platform.DrainDispatcher();
+            Assert.Equal("测", inputA.Value);
+
+            // Clicking directly back on already-focused inputA also calls ShowSoftKeyboard so native AttachNativeIme
+            // can detect IME_ERR_DETACHED and re-attach even if a custom host did not wire onFocus/onBlur.
+            root.Input.Click(inputA, new Point(10, 10));
+            Assert.Equal(showsAfterInitialFocus + 2, bridge.ShowKeyboardCount);
+
+            // ReadOnly input must NOT call ShowSoftKeyboard on focus return or re-click
+            Assert.True(root.FocusManager.Focus(inputRO));
+            int showCountBeforeRO = bridge.ShowKeyboardCount;
+            fnFocusChanged(0);
+            fnFocusChanged(1);
+            root.Input.Click(inputRO, new Point(10, 10));
+            Assert.Equal(showCountBeforeRO, bridge.ShowKeyboardCount);
+        }
+        finally
+        {
+            OhosNativeHost.Detach(platform);
+        }
+    }
+
+    [Fact]
+    public async Task Issue322_right_click_on_default_input_requests_host_edit_menu_and_respects_prevent_default()
+    {
+        var bridge = new TestHostBridge { ClipboardText = "0123456789" };
+        using var platform = new OhosPlatform(bridge);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+        var root = new UIRoot(platform.Dispatcher);
+        root.Input.TextInputMethod = window.TextInput;
+
+        root.Mount(new Div
+        {
+            Children =
+            [
+                new Input { Id = "menu" },
+                new Input { Id = "custom", OnPointerDown = e => { if (e.Button == PointerButtons.Right) e.PreventDefault(); } },
+            ],
+        });
+
+        var container = root.RootElement.Children[0];
+        var menuInput = Assert.IsType<InputElement>(container.Children[0]);
+        var customInput = Assert.IsType<InputElement>(container.Children[1]);
+
+        static RawPointerEvent RightDown(Point pos) =>
+            new(RawPointerEventType.Down, PointerType.Mouse, 1, pos, PointerButtons.Right, PointerButtons.Right, KeyModifiers.None, TimeSpan.FromMilliseconds(16));
+        static RawPointerEvent RightUp(Point pos) =>
+            new(RawPointerEventType.Up, PointerType.Mouse, 1, pos, PointerButtons.Right, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(32));
+
+        // 1. Directly right-clicking an unfocused blank Input focuses it and requests host edit menu (CanPaste = true)
+        root.Input.DispatchPointer(RightDown(new Point(42, 64)), menuInput);
+        root.Input.DispatchPointer(RightUp(new Point(42, 64)), menuInput);
+        Assert.True(menuInput.IsFocused);
+        Assert.Equal(1, bridge.ShowEditMenuCount);
+        Assert.NotNull(bridge.LastEditMenu);
+        Assert.Equal(42f, bridge.LastEditMenu!.Value.Anchor.X);
+        Assert.Equal(64f, bridge.LastEditMenu!.Value.Anchor.Y);
+        Assert.True(bridge.LastEditMenu!.Value.CanPaste);
+        Assert.False(bridge.LastEditMenu!.Value.CanCut);
+        Assert.False(bridge.LastEditMenu!.Value.CanCopy);
+        Assert.False(bridge.LastEditMenu!.Value.CanSelectAll);
+
+        // Selecting Paste from the host menu inserts clipboard text once and hides the menu
+        Assert.True(await window.OhosTextInput.PerformContextMenuActionAsync(OhosTextMenuAction.Paste));
+        Assert.Equal("0123456789", menuInput.Value);
+        Assert.False(window.OhosTextInput.IsEditMenuVisible);
+
+        // 2. Right-clicking an already-focused Input with a selection preserves selection and offers Cut/Copy/Paste
+        menuInput.SetSelectionRange(2, 6);
+        root.Input.DispatchPointer(RightDown(new Point(50, 64)), menuInput);
+        root.Input.DispatchPointer(RightUp(new Point(50, 64)), menuInput);
+        Assert.Equal(2, bridge.ShowEditMenuCount);
+        Assert.Equal(2, menuInput.SelectionStart);
+        Assert.Equal(6, menuInput.SelectionEnd);
+        Assert.True(bridge.LastEditMenu!.Value.CanCut);
+        Assert.True(bridge.LastEditMenu!.Value.CanCopy);
+        Assert.True(bridge.LastEditMenu!.Value.CanPaste);
+
+        // Pressing Escape dismisses the open host edit menu
+        int hideBeforeEsc = bridge.HideEditMenuCount;
+        root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Escape, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(48), "Escape"));
+        Assert.Equal(hideBeforeEsc + 1, bridge.HideEditMenuCount);
+
+        // 3. Right-clicking an Input wrapped with custom ContextMenu (PreventDefault on pointerdown) does NOT request host edit menu
+        int showBeforeCustom = bridge.ShowEditMenuCount;
+        root.Input.DispatchPointer(RightDown(new Point(20, 20)), customInput);
+        root.Input.DispatchPointer(RightUp(new Point(20, 20)), customInput);
+        Assert.Equal(showBeforeCustom, bridge.ShowEditMenuCount);
     }
 }

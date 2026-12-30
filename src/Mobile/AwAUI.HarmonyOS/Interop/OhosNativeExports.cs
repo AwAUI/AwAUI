@@ -335,6 +335,10 @@ public static class OhosNativeHost
     public static void WindowActivated(byte activated) =>
         CurrentPlatform?.CurrentWindow?.NotifyActivated(activated != 0);
 
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_focus_changed", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void FocusChanged(byte focused) =>
+        CurrentPlatform?.CurrentWindow?.NotifyFocusChanged(focused != 0);
+
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_close_requested", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte CloseRequested() =>
         (CurrentPlatform?.CurrentWindow?.NotifyCloseRequested() ?? false) ? (byte)1 : (byte)0;
@@ -519,6 +523,10 @@ public static class OhosNativeHost
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_activated", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void WinActivated(int windowId, byte activated) =>
         CurrentPlatform?.FindWindow(windowId)?.NotifyActivated(activated != 0);
+
+    [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_focus_changed", CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static void WinFocusChanged(int windowId, byte focused) =>
+        CurrentPlatform?.FindWindow(windowId)?.NotifyFocusChanged(focused != 0);
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_win_close_requested", CallConvs = new[] { typeof(CallConvCdecl) })]
     public static byte WinCloseRequested(int windowId) =>

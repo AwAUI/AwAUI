@@ -24,7 +24,10 @@
 HarmonyOS NEXT SDK（`5.0.0(12)+`）；若仅使用纯 OpenHarmony SDK 且不需要系统分享，可从 `EntryAbility.ets` 删除
 `@hms.collaboration.systemShare` 导入与 `registerHostHandlers` 中的 `share` 回调（`HostHandlers.share` 为可选，未注册时
 NAPI 会自动将 `Share` 回调置空，C# 侧 `Platform.Share.IsSupported` 与 `ShareAsync` 返回 `false`），并将 `App/build-profile.json5` 的
-`runtimeOS` 与签名类型按 OpenHarmony SDK 要求调整。
+`runtimeOS` 与签名类型按 OpenHarmony SDK 要求调整。同时请按本机纯 OpenHarmony SDK 的系统能力（SysCap）定义核对
+`App/entry/src/main/module.json5` 中的 `deviceTypes`：模板默认为 HarmonyOS NEXT 常用的 `["phone", "tablet", "2in1"]`，
+部分纯 OpenHarmony SDK（例如 API 20 / 6.0 Beta）仅提供 `default`、`tablet`、`2in1` 的系统能力集合，若 `SyscapTransform`
+报找不到 `phone` 的系统能力定义，请将 `"phone"` 改为 `"default"`（即 `["default", "tablet", "2in1"]`）。
 
 ## 快速开始
 

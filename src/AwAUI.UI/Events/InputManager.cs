@@ -338,6 +338,7 @@ public sealed partial class InputManager
                     if (proceed)
                     {
                         var focusable = FindFocusable(target);
+                        bool alreadyFocused = focusable is not null && ReferenceEquals(_root.FocusManager.FocusedElement, focusable);
                         if (focusable is not null)
                         {
                             _focusingFromPointer = true;
@@ -354,7 +355,7 @@ public sealed partial class InputManager
                         if (focusable is InputElement input && ReferenceEquals(_root.FocusManager.FocusedElement, input))
                         {
                             _root.Selection.Clear();
-                            TextPointerDown(input, raw);
+                            TextPointerDown(input, raw, alreadyFocused);
                         }
                         else if (target.IsFocusable || draggableSource is not null)
                         {
@@ -1010,8 +1011,22 @@ public sealed partial class InputManager
                 CancelInProcessDrag();
                 return true;
             }
-            if (!PhysicalKeys.IsModifier(raw.Key)) _root.FocusManager.LastInteractionWasKeyboard = true;
-            var target = nativeTarget ?? _root.FocusManager.FocusedElement ?? _root.RootElement;
+            if (!PhysicalKeys.IsModifier(raw.Key))
+            {
+                _root.FocusManager.LastInteractionWasKeyboard = true;
+                if (down) _textInput?.HideContextMenu();
+            }
+            Element? focused = null;
+            if (nativeTarget is null)
+            {
+                focused = _root.FocusManager.FocusedElement;
+                if (focused is not null && !focused.IsFocusable)
+                {
+                    _root.FocusManager.ClearFocus();
+                    focused = _root.FocusManager.FocusedElement;
+                }
+            }
+            var target = nativeTarget ?? focused ?? _root.RootElement;
             var e = new KeyEvent(down ? "keydown" : "keyup")
             {
                 Key = KeyNames.Get(raw, text),

@@ -381,6 +381,7 @@ public sealed class InputElement : Element
         if (IsDisabled == disabled) return;
         SetState(PseudoStates.Disabled, disabled);
         PropertyChanged("disabled", ElementDirtyFlags.Semantics);
+        if (disabled) Root?.FocusManager.OnElementBecameUnfocusable(this);
     }
 
     internal void SetReadOnly(bool readOnly)

@@ -56,7 +56,7 @@ C# 侧：宿主把回调表 `OhosHostCallbacks*`（`Interop/OhosHostCallbacks.cs
   - `@ohos.display` 多物理显示器同步（`display.getAllDisplays()` + `display.on('add' | 'remove' | 'change')` → `awaui.notifyDisplaysChanged`）
   - `NativeViewHost` 槽位生命周期与布局批处理（`attachNativeView` / `commitNativeViewLayouts` / `focusNativeView` / `blurNativeView` / `detachNativeView` → `AppStorage.setOrCreate('nativeViewSlots', ...)`）
   - 设备形态、系统配置、Deep Link、多窗事件、指针样式、IME 回退、浮动文本编辑菜单、`DocumentViewPicker`、`systemShare` 与 UDMF 跨应用拖放
-- `ets/Index.ets`：全屏 `XComponent` 托管页面，响应透明背景与毛玻璃材质、UDMF 拖放提取、`@StorageProp('nativeViewSlots')` 原生子视图定位裁剪覆盖容器以及 `@StorageProp('textEditMenu')` 浮动编辑菜单。
+- `ets/Index.ets`：全屏 `XComponent` 托管页面，响应透明背景与毛玻璃材质、UDMF 拖放提取、`@StorageProp('nativeViewSlots')` 原生子视图定位裁剪覆盖容器以及 `@StorageProp('textEditMenu')` 浮动编辑菜单；同时在 `XComponent` 上绑定 `.focusOnTouch(true)`、`.onFocus(() => { this.syncSurfaceScreenOrigin(); awaui.notifyFocusChanged(true); })` 与 `.onBlur(() => awaui.notifyFocusChanged(false))`。在同窗混合 ArkUI 控件（例如原生 `TextInput` 与 AwAUI `XComponent` 并排）时，宿主页面必须保留这些回调，以便画布失焦时解绑 IME、切回时重新附着输入法（避免 `OH_InputMethodProxy` 处于 `IME_ERR_DETACHED`）。
 
 ## 菜单栏、托盘与系统通知
 
@@ -119,7 +119,8 @@ ArkTS → C#：`onMessageBoxResult(requestId, buttonIndex)` → `awaui_ohos_mess
 
 1. 在 `EntryAbility.ets` 中删除 `import systemShare from '@hms.collaboration.systemShare';` 及 `awaui.registerHostHandlers({...})` 中的 `share` 属性（`HostHandlers.share` 在 `index.d.ts` 中为可选字段，无需修改 `index.d.ts` 或 C++ 胶水层）；
 2. `RegisterHostHandlers` 检测到未提供 `share` 函数时会自动将 `OhosHostCallbacks.Share` 置空，C# 侧 `Platform.Share.IsSupported` 返回 `false`，`ShareAsync(...)` 返回 `false`；
-3. 按目标 OpenHarmony SDK 调整 `App/build-profile.json5` 中的 `runtimeOS`（改为 `"OpenHarmony"`）与 SDK 版本字段（以及签名配置的 `type`）。
+3. 按目标 OpenHarmony SDK 调整 `App/build-profile.json5` 中的 `runtimeOS`（改为 `"OpenHarmony"`）与 SDK 版本字段（以及签名配置的 `type`）；
+4. 按本机纯 OpenHarmony SDK 的系统能力（SysCap）定义核对 `App/entry/src/main/module.json5` 中的 `deviceTypes`：模板默认面向 HarmonyOS NEXT 使用 `["phone", "tablet", "2in1"]`，部分纯 OpenHarmony SDK（如 API 20 / 6.0 Beta）不包含 `phone` 的系统能力集合，若 `SyscapTransform` 报缺少 `phone` 定义，请将 `"phone"` 替换为 `"default"`（`["default", "tablet", "2in1"]`）；在命令行直接调用 Hvigor 构建 HAP 时，若子进程提示找不到 `java`，请确保将 JDK 的 `bin` 目录加入 `PATH`。
 
 ## 零配置 NativeAOT 交叉编译（`AwAUI.HarmonyOS.targets`）
 

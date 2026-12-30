@@ -270,6 +270,12 @@ public abstract class TextInputMethod
     /// <summary>收起软键盘。</summary>
     public virtual void Hide() { }
 
+    /// <summary>在指定锚点（窗口客户区逻辑坐标）弹出平台原生文本编辑菜单（剪切 / 复制 / 粘贴 / 全选）；不支持的平台默认空操作。</summary>
+    public virtual void ShowContextMenu(Rect anchor) { }
+
+    /// <summary>关闭平台原生文本编辑菜单；不支持或未打开时默认空操作。</summary>
+    public virtual void HideContextMenu() { }
+
     /// <summary>
     /// 平台自己把剪贴板快捷键（Ctrl/⌘ + C / X / V）变成对客户端的操作（Web：浏览器派发 copy / cut / paste 事件，
     /// 由平台经 <see cref="ITextInputClient.GetText"/> / <see cref="ITextInputClient.ReplaceRange"/> 完成）。

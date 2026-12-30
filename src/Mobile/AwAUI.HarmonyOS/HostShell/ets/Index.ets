@@ -245,6 +245,14 @@ struct Index {
         .height('100%')
         .focusable(true)
         .defaultFocus(true)
+        .focusOnTouch(true)
+        .onFocus(() => {
+          this.syncSurfaceScreenOrigin();
+          awaui.notifyFocusChanged(true);
+        })
+        .onBlur(() => {
+          awaui.notifyFocusChanged(false);
+        })
         .onAreaChange(() => {
           this.syncSurfaceScreenOrigin();
         })
@@ -315,6 +323,7 @@ struct Index {
           if (this.textEditMenu.canCut) {
             Button('剪切')
               .type(ButtonType.Normal)
+              .focusable(false)
               .fontSize(13)
               .backgroundColor(Color.Transparent)
               .fontColor('#111827')
@@ -324,6 +333,7 @@ struct Index {
           if (this.textEditMenu.canCopy) {
             Button('复制')
               .type(ButtonType.Normal)
+              .focusable(false)
               .fontSize(13)
               .backgroundColor(Color.Transparent)
               .fontColor('#111827')
@@ -333,6 +343,7 @@ struct Index {
           if (this.textEditMenu.canPaste) {
             Button('粘贴')
               .type(ButtonType.Normal)
+              .focusable(false)
               .fontSize(13)
               .backgroundColor(Color.Transparent)
               .fontColor('#111827')
@@ -342,6 +353,7 @@ struct Index {
           if (this.textEditMenu.canSelectAll) {
             Button('全选')
               .type(ButtonType.Normal)
+              .focusable(false)
               .fontSize(13)
               .backgroundColor(Color.Transparent)
               .fontColor('#111827')

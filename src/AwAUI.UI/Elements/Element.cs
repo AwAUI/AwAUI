@@ -2250,6 +2250,7 @@ public sealed class ButtonElement : Element
         if (IsDisabled == disabled) return;
         SetState(PseudoStates.Disabled, disabled);
         PropertyChanged("disabled", ElementDirtyFlags.Semantics);
+        if (disabled) Root?.FocusManager.OnElementBecameUnfocusable(this);
     }
 }
 

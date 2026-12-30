@@ -20,6 +20,7 @@ public sealed class FocusManager
     readonly UIRoot _root;
     Element? _focused;
     Element? _removedFocus;
+    Element? _disabledFocus;
     Stack<Element>? _tabStack;
 
     internal FocusManager(UIRoot root) => _root = root;
@@ -151,21 +152,81 @@ public sealed class FocusManager
         }
     }
 
-    /// <summary>提交阶段之后：报告本帧中因子树移除而被静默清除的焦点。</summary>
-    internal void FlushRemovedFocus()
+    /// <summary>
+    /// 焦点元素变得不可聚焦（例如按钮 / 输入框动态变为 Disabled）：立即清除托管焦点与焦点伪状态、
+    /// 取消未决空格激活并断开输入法客户端；若正处于帧协调期间，则把 <c>blur</c> / <c>focusout</c> /
+    /// <see cref="FocusChanged"/> 推迟到提交阶段之后派发，避免在协调中途触发用户回调。
+    /// </summary>
+    internal void OnElementBecameUnfocusable(Element element)
     {
-        var removed = _removedFocus;
-        if (removed is null) return;
-        _removedFocus = null;
-        if (_focused is not null) return; // 之后已经有了新的焦点
+        var f = _focused;
+        if (f is null || !ReferenceEquals(f, element) || f.IsFocusable) return;
+        _focused = null;
+        f.SetState(PseudoStates.Focus | PseudoStates.FocusVisible, false);
+        _root.Input.OnFocusLeaving(f);
+        UpdateFocusWithin(f, null);
+        if (_root.IsInFrame)
+        {
+            _disabledFocus = f;
+        }
+        else
+        {
+            DispatchClearedFocus(f);
+        }
+    }
+
+    void DispatchClearedFocus(Element old)
+    {
         _root.BeginDispatch();
         try
         {
-            RaiseFocusChanged(removed, null, FocusOrigin.Programmatic, removed: true);
+            FireBlur(old, _focused, FocusOrigin.Programmatic);
+            if (_focused is null) RaiseFocusChanged(old, null, FocusOrigin.Programmatic, removed: false);
         }
         finally
         {
             _root.EndDispatch();
+        }
+    }
+
+    /// <summary>提交阶段之后：报告本帧中因子树移除而被静默清除的焦点，以及因禁用而失焦的焦点事件。</summary>
+    internal void FlushRemovedFocus()
+    {
+        var removed = _removedFocus;
+        var disabled = _disabledFocus;
+        _removedFocus = null;
+        _disabledFocus = null;
+        if (removed is not null && _focused is null)
+        {
+            _root.BeginDispatch();
+            try
+            {
+                RaiseFocusChanged(removed, null, FocusOrigin.Programmatic, removed: true);
+            }
+            finally
+            {
+                _root.EndDispatch();
+            }
+            return;
+        }
+        if (disabled is not null)
+        {
+            if (disabled.IsAttached)
+            {
+                DispatchClearedFocus(disabled);
+            }
+            else if (_focused is null)
+            {
+                _root.BeginDispatch();
+                try
+                {
+                    RaiseFocusChanged(disabled, null, FocusOrigin.Programmatic, removed: true);
+                }
+                finally
+                {
+                    _root.EndDispatch();
+                }
+            }
         }
     }
 
@@ -431,6 +492,11 @@ public sealed class FocusManager
     /// <summary>焦点所在的子树被移除：静默清除焦点（不派发事件，处理器所属的组件可能已卸载）。</summary>
     internal void OnSubtreeRemoved(Element parent, Element removed)
     {
+        if (_disabledFocus is { } df && removed.IsInclusiveAncestorOf(df))
+        {
+            _disabledFocus = null;
+            _removedFocus ??= df;
+        }
         var f = _focused;
         if (f is null || !removed.IsInclusiveAncestorOf(f)) return;
         _focused = null;
