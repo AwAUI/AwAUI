@@ -253,4 +253,40 @@ public class MarkupBuildTests
         Assert.Equal("Columns", Find(root, "helper-heading").TextContent);
         Assert.Equal("Wrapped via C# Node helper", Find(root, "helper-detail").TextContent);
     }
+
+    [Fact]
+    public void Linked_awaui_files_auto_discover_markup_styles_and_ancestor_imports_in_real_build()
+    {
+        // 1. 仅通过 <Compile Include="...\LinkedBooksScreen.awaui.cs" /> 链接：
+        //    自动发现同目录 LinkedBooksScreen.awaui、伴生 LinkedBooksScreen.awaui.css 与两层祖先 _Imports.awaui
+        Assert.True(typeof(LinkedAppHost.Screens.LinkedBooksScreen).IsNotPublic);
+        Assert.Contains($".linked-books[{LinkedAppHost.Screens.LinkedBooksScreen.__StyleScope}]",
+            LinkedAppHost.Screens.LinkedBooksScreen.StyleSheetSource);
+        var root1 = new UIRoot();
+        root1.Mount(new LinkedAppHost.Screens.LinkedBooksScreen { Book = new LinkedAppHost.ScreenModels.BookEntry("Isaiah") });
+        root1.RunFrame();
+        Assert.Equal("Isaiah", Find(root1, "linked-chip").TextContent);
+        Assert.Equal("Proverbs", Find(root1, "linked-book-extra").TextContent);
+
+        // 2. 通过 <AwAUIMarkupSourceDir Include="...\StandaloneDir" RootNamespace="LinkedAppHost.Standalone" />：
+        //    自动发现子目录中的独立 .awaui（无 .awaui.cs）、推导子命名空间并继承外层 _Imports.awaui
+        var root2 = new UIRoot();
+        root2.Mount(new LinkedAppHost.Standalone.Sub.LinkedTopicScreen());
+        root2.RunFrame();
+        Assert.Equal("Topic", Find(root2, "linked-chip").TextContent);
+
+        // 3. 仅手动 <AdditionalFiles Include="...\ManualDir\LinkedManualScreen.awaui" />（未手写 _Imports.awaui）：
+        //    仍自动发现祖先目录 _Imports.awaui
+        var root3 = new UIRoot();
+        root3.Mount(new LinkedAppHost.Manual.LinkedManualScreen());
+        root3.RunFrame();
+        Assert.Equal("Manual", Find(root3, "linked-chip").TextContent);
+
+        // 4. 属性形式 <AwAUIMarkupSourceDir>...\PropDir</AwAUIMarkupSourceDir>：
+        //    同样自动纳入 .awaui 并沿目录向上继承 _Imports.awaui
+        var root4 = new UIRoot();
+        root4.Mount(new LinkedAppHost.FromProperty.PropDirScreen());
+        root4.RunFrame();
+        Assert.Equal("PropDir", Find(root4, "linked-chip").TextContent);
+    }
 }

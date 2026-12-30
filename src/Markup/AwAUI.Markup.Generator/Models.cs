@@ -127,18 +127,33 @@ internal sealed record FileInput
     public bool HoistStaticSubtrees { get; }
 
     public static FileInput Create(string path, string text, ProjectSettings settings,
-        EquatableArray<string> globalUsings = default, string? scopedCss = null, string? globalCss = null)
+        EquatableArray<string> globalUsings = default, string? scopedCss = null, string? globalCss = null,
+        string? sourceDir = null, string? sourceRootNamespace = null)
     {
-        string normalized = path.Replace('\\', '/');
-        // 项目目录之外的文件（链接文件）只取文件名；两种分隔符都认（在类 Unix 系统上 Path.GetFileName 不把 \ 当分隔符）
+        string normalized = GlobalImports.CanonicalizePath(path);
+        // 项目目录之外的文件（链接文件）默认只取文件名；若通过 AwAUIMarkupSourceDir 引入则按源目录计算相对路径与子命名空间
         string relative = normalized.Substring(normalized.LastIndexOf('/') + 1);
-        if (settings.ProjectDir is { Length: > 0 } dir)
+        string effectiveRoot = settings.RootNamespace;
+        bool matchedSourceDir = false;
+        if (!string.IsNullOrWhiteSpace(sourceDir))
         {
-            string d = dir.Replace('\\', '/');
+            string sd = GlobalImports.CanonicalizePath(sourceDir!);
+            if (!sd.EndsWith("/", StringComparison.Ordinal)) sd += "/";
+            if (normalized.StartsWith(sd, StringComparison.OrdinalIgnoreCase))
+            {
+                relative = normalized.Substring(sd.Length);
+                matchedSourceDir = true;
+                if (!string.IsNullOrWhiteSpace(sourceRootNamespace))
+                    effectiveRoot = MarkupSourceGenerator.SanitizeNamespace(sourceRootNamespace!.Trim());
+            }
+        }
+        if (!matchedSourceDir && settings.ProjectDir is { Length: > 0 } dir)
+        {
+            string d = GlobalImports.CanonicalizePath(dir);
             if (!d.EndsWith("/", StringComparison.Ordinal)) d += "/";
             if (normalized.StartsWith(d, StringComparison.OrdinalIgnoreCase)) relative = normalized.Substring(d.Length);
         }
-        var ns = new StringBuilder(settings.RootNamespace);
+        var ns = new StringBuilder(effectiveRoot);
         string[] segments = relative.Split('/');
         for (int i = 0; i < segments.Length - 1; i++)
         {

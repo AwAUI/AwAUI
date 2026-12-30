@@ -47,5 +47,7 @@
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="AwAUITailwind" />
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="AwAUIGlobalStylesheet" />
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="ClassName" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="AwAUIMarkupSourceDir" />
+    <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="AwAUIMarkupRootNamespace" />
   </ItemGroup>
 </Project>

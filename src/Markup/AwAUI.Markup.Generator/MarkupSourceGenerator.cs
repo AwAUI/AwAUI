@@ -59,14 +59,18 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
             .Combine(settings)
             .Combine(imports)
             .Combine(componentStyles)
+            .Combine(context.AnalyzerConfigOptionsProvider)
             .Select(static (pair, ct) =>
             {
-                var file = pair.Left.Left.Left;
-                var projectSettings = pair.Left.Left.Right;
-                var globalUsings = GlobalImports.Collect(file.Path, pair.Left.Right);
-                var (scoped, global) = ComponentStylesFor(file.Path, pair.Right);
+                var file = pair.Left.Left.Left.Left;
+                var projectSettings = pair.Left.Left.Left.Right;
+                var globalUsings = GlobalImports.Collect(file.Path, pair.Left.Left.Right);
+                var (scoped, global) = ComponentStylesFor(file.Path, pair.Left.Right);
+                var fileOptions = pair.Right.GetOptions(file);
+                fileOptions.TryGetValue("build_metadata.AdditionalFiles.AwAUIMarkupSourceDir", out var sourceDir);
+                fileOptions.TryGetValue("build_metadata.AdditionalFiles.AwAUIMarkupRootNamespace", out var sourceRootNs);
                 return FileInput.Create(file.Path, file.GetText(ct)?.ToString() ?? "", projectSettings,
-                    globalUsings, scoped, global);
+                    globalUsings, scoped, global, sourceDir, sourceRootNs);
             });
 
         var declarations = inputs.Select(static (input, ct) => Declare(input, ct));
@@ -90,7 +94,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         path.EndsWith(".awaui.css", StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(".awaui.global.css", StringComparison.OrdinalIgnoreCase);
 
-    internal static string NormalizePath(string path) => path.Replace('\\', '/');
+    internal static string NormalizePath(string path) => GlobalImports.CanonicalizePath(path);
 
     /// <summary>为 <paramref name="markupPath"/> 找到同名的作用域 / 全局样式文件内容。</summary>
     internal static (string? Scoped, string? Global) ComponentStylesFor(

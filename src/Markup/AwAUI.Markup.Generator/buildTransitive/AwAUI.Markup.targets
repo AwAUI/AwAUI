@@ -50,4 +50,123 @@
     <None Update="**/*.awaui.css" DependentUpon="%(Filename)" />
     <None Update="**/*.awaui.global.css" DependentUpon="$([System.String]::Copy('%(Filename)').Replace('.global', ''))" />
   </ItemGroup>
+  <!--
+    跨项目链接 .awaui 与 _Imports.awaui 自动发现（Issue #307）：
+    1. 支持 <AwAUIMarkupSourceDir>dir1;dir2</AwAUIMarkupSourceDir> 属性或 <AwAUIMarkupSourceDir Include="dir" RootNamespace="..." /> 项，
+       自动纳入该目录下的 **/*.awaui、**/*.awaui.css、**/*.awaui.global.css（排除 bin/obj）并传递源目录元数据以保留子命名空间；
+    2. 对经 <Compile Include="...\*.cs" /> 链接进来的 *.awaui.cs，自动纳入同目录对应的 *.awaui；
+    3. 对全部 *.awaui（含手动 <AdditionalFiles Include="..\Other\*.awaui" />），自动补齐同目录伴生样式（*.awaui.css / *.awaui.global.css）
+       并沿每个 .awaui 的磁盘目录向上发现 _Imports.awaui 加入 AdditionalFiles（满足 Roslyn 增量缓存与 RS1035 约束）。
+    设置 EnableAwAUILinkedMarkupDiscovery=false 可关闭此自动发现。
+  -->
+  <PropertyGroup>
+    <EnableAwAUILinkedMarkupDiscovery Condition="'$(EnableAwAUILinkedMarkupDiscovery)' == ''">true</EnableAwAUILinkedMarkupDiscovery>
+  </PropertyGroup>
+  <Target Name="_AwAUICollectLinkedMarkupFiles"
+          BeforeTargets="GenerateMSBuildEditorConfigFileCore;CoreCompile"
+          Condition="'$(EnableAwAUILinkedMarkupDiscovery)' == 'true'">
+    <ItemGroup>
+      <_AwAUIMarkupSourceDirItem Include="$(AwAUIMarkupSourceDir)" Condition="'$(AwAUIMarkupSourceDir)' != ''" />
+      <_AwAUIMarkupSourceDirItem Include="@(AwAUIMarkupSourceDir)" Condition="'@(AwAUIMarkupSourceDir)' != ''" />
+    </ItemGroup>
+    <ItemGroup Condition="'@(_AwAUIMarkupSourceDirItem)' != ''">
+      <_AwAUISourceDirDiscovered Include="$([MSBuild]::EnsureTrailingSlash('%(_AwAUIMarkupSourceDirItem.FullPath)'))**/*.awaui;$([MSBuild]::EnsureTrailingSlash('%(_AwAUIMarkupSourceDirItem.FullPath)'))**/*.awaui.css;$([MSBuild]::EnsureTrailingSlash('%(_AwAUIMarkupSourceDirItem.FullPath)'))**/*.awaui.global.css"
+                                 Exclude="$([MSBuild]::EnsureTrailingSlash('%(_AwAUIMarkupSourceDirItem.FullPath)'))**/bin/**;$([MSBuild]::EnsureTrailingSlash('%(_AwAUIMarkupSourceDirItem.FullPath)'))**/obj/**"
+                                 AwAUIMarkupSourceDir="%(_AwAUIMarkupSourceDirItem.FullPath)"
+                                 AwAUIMarkupRootNamespace="%(_AwAUIMarkupSourceDirItem.RootNamespace)" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <_AwAUIExistingAdditionalFull Include="@(AdditionalFiles->'%(FullPath)')" />
+    </ItemGroup>
+    <ItemGroup Condition="'@(_AwAUISourceDirDiscovered)' != ''">
+      <_AwAUISourceDirFull Include="@(_AwAUISourceDirDiscovered->'%(FullPath)')"
+                           AwAUIMarkupSourceDir="%(AwAUIMarkupSourceDir)"
+                           AwAUIMarkupRootNamespace="%(AwAUIMarkupRootNamespace)" />
+    </ItemGroup>
+    <ItemGroup Condition="'@(_AwAUISourceDirFull)' != ''">
+      <AdditionalFiles Include="@(_AwAUISourceDirFull)" Exclude="@(_AwAUIExistingAdditionalFull)" />
+      <_AwAUIExistingAdditionalFull Include="@(_AwAUISourceDirFull)" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <_AwAUILinkedCodeBehind Include="@(Compile)"
+                              Condition="$([System.String]::Copy('%(Compile.FullPath)').EndsWith('.awaui.cs', System.StringComparison.OrdinalIgnoreCase))" />
+      <_AwAUILinkedFromCompile Include="@(_AwAUILinkedCodeBehind->'%(RootDir)%(Directory)%(Filename)')" />
+    </ItemGroup>
+    <ItemGroup Condition="'@(_AwAUILinkedFromCompile)' != ''">
+      <_AwAUILinkedExisting Include="%(_AwAUILinkedFromCompile.Identity)" Condition="Exists('%(_AwAUILinkedFromCompile.Identity)')" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_AwAUILinkedExisting)" Condition="'@(_AwAUILinkedExisting)' != ''">
+      <Output TaskParameter="Filtered" ItemName="_AwAUILinkedUnique" />
+    </RemoveDuplicates>
+    <ItemGroup Condition="'@(_AwAUILinkedUnique)' != ''">
+      <AdditionalFiles Include="@(_AwAUILinkedUnique)" Exclude="@(_AwAUIExistingAdditionalFull)" />
+      <_AwAUIExistingAdditionalFull Include="@(_AwAUILinkedUnique)" />
+    </ItemGroup>
+
+    <ItemGroup>
+      <_AwAUIAllMarkup Include="@(AdditionalFiles)"
+                       Condition="'%(AdditionalFiles.Extension)' == '.awaui' and !$([System.String]::Copy('%(AdditionalFiles.Filename)%(AdditionalFiles.Extension)').Equals('_Imports.awaui', System.StringComparison.OrdinalIgnoreCase))" />
+      <_AwAUISiblingCssCandidate Include="@(_AwAUIAllMarkup->'%(FullPath).css');@(_AwAUIAllMarkup->'%(FullPath).global.css')" />
+    </ItemGroup>
+    <ItemGroup Condition="'@(_AwAUISiblingCssCandidate)' != ''">
+      <_AwAUISiblingCssExisting Include="%(_AwAUISiblingCssCandidate.Identity)" Condition="Exists('%(_AwAUISiblingCssCandidate.Identity)')" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_AwAUISiblingCssExisting)" Condition="'@(_AwAUISiblingCssExisting)' != ''">
+      <Output TaskParameter="Filtered" ItemName="_AwAUISiblingCssUnique" />
+    </RemoveDuplicates>
+    <ItemGroup Condition="'@(_AwAUISiblingCssUnique)' != ''">
+      <AdditionalFiles Include="@(_AwAUISiblingCssUnique)" Exclude="@(_AwAUIExistingAdditionalFull)" />
+      <_AwAUIExistingAdditionalFull Include="@(_AwAUISiblingCssUnique)" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'@(_AwAUIAllMarkup)' != ''">
+      <_AwAUIImportDir1 Include="$([MSBuild]::GetDirectoryNameOfFileAbove('%(_AwAUIAllMarkup.RootDir)%(_AwAUIAllMarkup.Directory)', '_Imports.awaui'))" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_AwAUIImportDir1)" Condition="'@(_AwAUIImportDir1)' != ''">
+      <Output TaskParameter="Filtered" ItemName="_AwAUIImportDir1Unique" />
+    </RemoveDuplicates>
+    <ItemGroup Condition="'@(_AwAUIImportDir1Unique)' != ''">
+      <_AwAUIImportParent1 Include="$([System.IO.Path]::GetDirectoryName('%(_AwAUIImportDir1Unique.Identity)'))"
+                           Condition="'%(_AwAUIImportDir1Unique.Identity)' != ''" />
+    </ItemGroup>
+    <ItemGroup Condition="'@(_AwAUIImportParent1)' != ''">
+      <_AwAUIImportDir2 Include="$([MSBuild]::GetDirectoryNameOfFileAbove('%(_AwAUIImportParent1.Identity)', '_Imports.awaui'))"
+                        Condition="'%(_AwAUIImportParent1.Identity)' != ''" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_AwAUIImportDir2)" Condition="'@(_AwAUIImportDir2)' != ''">
+      <Output TaskParameter="Filtered" ItemName="_AwAUIImportDir2Unique" />
+    </RemoveDuplicates>
+    <ItemGroup Condition="'@(_AwAUIImportDir2Unique)' != ''">
+      <_AwAUIImportParent2 Include="$([System.IO.Path]::GetDirectoryName('%(_AwAUIImportDir2Unique.Identity)'))"
+                           Condition="'%(_AwAUIImportDir2Unique.Identity)' != ''" />
+    </ItemGroup>
+    <ItemGroup Condition="'@(_AwAUIImportParent2)' != ''">
+      <_AwAUIImportDir3 Include="$([MSBuild]::GetDirectoryNameOfFileAbove('%(_AwAUIImportParent2.Identity)', '_Imports.awaui'))"
+                        Condition="'%(_AwAUIImportParent2.Identity)' != ''" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_AwAUIImportDir3)" Condition="'@(_AwAUIImportDir3)' != ''">
+      <Output TaskParameter="Filtered" ItemName="_AwAUIImportDir3Unique" />
+    </RemoveDuplicates>
+    <ItemGroup Condition="'@(_AwAUIImportDir3Unique)' != ''">
+      <_AwAUIImportParent3 Include="$([System.IO.Path]::GetDirectoryName('%(_AwAUIImportDir3Unique.Identity)'))"
+                           Condition="'%(_AwAUIImportDir3Unique.Identity)' != ''" />
+    </ItemGroup>
+    <ItemGroup Condition="'@(_AwAUIImportParent3)' != ''">
+      <_AwAUIImportDir4 Include="$([MSBuild]::GetDirectoryNameOfFileAbove('%(_AwAUIImportParent3.Identity)', '_Imports.awaui'))"
+                        Condition="'%(_AwAUIImportParent3.Identity)' != ''" />
+    </ItemGroup>
+    <ItemGroup>
+      <_AwAUIAllImportDirs Include="@(_AwAUIImportDir1Unique);@(_AwAUIImportDir2Unique);@(_AwAUIImportDir3Unique);@(_AwAUIImportDir4)" />
+      <_AwAUIImportFiles Include="$([System.IO.Path]::Combine('%(_AwAUIAllImportDirs.Identity)', '_Imports.awaui'))"
+                         Condition="'%(_AwAUIAllImportDirs.Identity)' != ''" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_AwAUIImportFiles)" Condition="'@(_AwAUIImportFiles)' != ''">
+      <Output TaskParameter="Filtered" ItemName="_AwAUIImportFilesUnique" />
+    </RemoveDuplicates>
+    <ItemGroup Condition="'@(_AwAUIImportFilesUnique)' != ''">
+      <AdditionalFiles Include="@(_AwAUIImportFilesUnique)" Exclude="@(_AwAUIExistingAdditionalFull)" />
+    </ItemGroup>
+  </Target>
 </Project>

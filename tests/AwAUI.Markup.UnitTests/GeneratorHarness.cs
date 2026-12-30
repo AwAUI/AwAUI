@@ -120,6 +120,20 @@ sealed class GeneratorHarness
         return this;
     }
 
+    /// <summary>以完整路径加入带 MSBuild 元数据的附加文件（模拟经 <c>AwAUIMarkupSourceDir</c> 纳入的跨项目链接文件）。</summary>
+    public GeneratorHarness AdditionalFileAt(string fullPath, string text, params (string Name, string Value)[] metadata)
+    {
+        var file = new InMemoryAdditionalText(fullPath, text);
+        _markup.Add(file);
+        if (metadata.Length > 0)
+        {
+            var values = new Dictionary<string, string>();
+            foreach (var (name, value) in metadata) values["build_metadata.AdditionalFiles." + name] = value;
+            _fileOptions[file.Path] = values;
+        }
+        return this;
+    }
+
     /// <summary>加入带 MSBuild 元数据的附加文件（如 Tailwind 入口样式表：<c>AwAUITailwind=Stylesheet</c>）。</summary>
     public GeneratorHarness AdditionalFile(string relativePath, string text, params (string Name, string Value)[] metadata)
     {

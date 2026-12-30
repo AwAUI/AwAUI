@@ -1,0 +1,5 @@
+@namespace LinkedAppHost.Screens
+<div class="linked-books">
+    <LinkedChip Label="@Book.Name" />
+    <text class="linked-book-extra">@(new BookEntry("Proverbs").Name)</text>
+</div>

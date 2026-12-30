@@ -1,0 +1,4 @@
+@namespace LinkedAppHost.FromProperty
+<div class="linked-prop-dir">
+    <LinkedChip Label="PropDir" />
+</div>

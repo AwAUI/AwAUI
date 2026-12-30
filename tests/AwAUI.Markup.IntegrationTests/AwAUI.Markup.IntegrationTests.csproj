@@ -12,11 +12,19 @@
     <!-- 与 .awaui 混用的手写 C# 组件由 C# 胶水生成器处理 -->
     <ProjectReference Include="../../src/tools/AwAUI.Generators/AwAUI.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
+  <PropertyGroup>
+    <!-- Issue #307：验证属性形式的 AwAUIMarkupSourceDir -->
+    <AwAUIMarkupSourceDir>../AwAUI.Markup.IntegrationTests.LinkedFixtures/PropDir</AwAUIMarkupSourceDir>
+  </PropertyGroup>
   <ItemGroup>
-    <!-- Tailwind 构建期接入（design/23）：入口样式表；它只扫描 Tailwind/ 目录（source(none) + @source） -->
     <AwAUITailwindStylesheet Include="Tailwind/app.css" />
     <!-- 项目级共享样式（Blazor 的 wwwroot/app.css 对应物）：模块初始化时自动登记，所有组件共用 -->
     <AwAUIGlobalStylesheet Include="Styles/global.css" />
+    <!-- Issue #307：跨项目链接 .awaui.cs、AwAUIMarkupSourceDir 与手动 AdditionalFiles（均不手写 _Imports.awaui 或 .awaui.css） -->
+    <Compile Include="../AwAUI.Markup.IntegrationTests.LinkedFixtures/SharedModels.cs" Link="LinkedFixtures/SharedModels.cs" />
+    <Compile Include="../AwAUI.Markup.IntegrationTests.LinkedFixtures/Screens/LinkedBooksScreen.awaui.cs" Link="LinkedFixtures/LinkedBooksScreen.awaui.cs" />
+    <AwAUIMarkupSourceDir Include="../AwAUI.Markup.IntegrationTests.LinkedFixtures/StandaloneDir" RootNamespace="LinkedAppHost.Standalone" />
+    <AdditionalFiles Include="../AwAUI.Markup.IntegrationTests.LinkedFixtures/ManualDir/LinkedManualScreen.awaui" />
   </ItemGroup>
   <Import Project="$(RepoRoot)src/Markup/AwAUI.Markup.Generator/buildTransitive/AwAUI.Markup.targets" />
 </Project>

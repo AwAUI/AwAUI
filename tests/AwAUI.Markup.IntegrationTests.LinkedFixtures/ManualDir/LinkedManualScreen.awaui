@@ -1,0 +1,4 @@
+@namespace LinkedAppHost.Manual
+<div class="linked-manual">
+    <LinkedChip Label="Manual" />
+</div>
