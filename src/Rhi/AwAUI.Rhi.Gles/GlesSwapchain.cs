@@ -6,6 +6,79 @@ using AwAUI.Rhi.Gles.Interop;
 namespace AwAUI.Rhi.Gles;
 
 /// <summary>
+/// 最近一次 GLES 窗口呈现的诊断快照：记录交换链逻辑像素尺寸、缓存的 EGL 查询尺寸、
+/// 实际生效的默认帧缓冲呈现区域（左下角原点）以及提交给 <c>glBlitFramebuffer</c> 的精确源/目的坐标。
+/// </summary>
+public readonly struct GlesPresentationInfo
+{
+    public GlesPresentationInfo(
+        PixelSize swapchainSize,
+        PixelSize queriedEglSurfaceSize,
+        PixelRect presentationRect,
+        bool usedDirectFramebuffer,
+        int blitSourceX0 = 0,
+        int blitSourceY0 = 0,
+        int blitSourceX1 = 0,
+        int blitSourceY1 = 0,
+        int blitDestinationX0 = 0,
+        int blitDestinationY0 = 0,
+        int blitDestinationX1 = 0,
+        int blitDestinationY1 = 0)
+    {
+        SwapchainSize = swapchainSize;
+        QueriedEglSurfaceSize = queriedEglSurfaceSize;
+        PresentationRect = presentationRect;
+        UsedDirectFramebuffer = usedDirectFramebuffer;
+        BlitSourceX0 = blitSourceX0;
+        BlitSourceY0 = blitSourceY0;
+        BlitSourceX1 = blitSourceX1;
+        BlitSourceY1 = blitSourceY1;
+        BlitDestinationX0 = blitDestinationX0;
+        BlitDestinationY0 = blitDestinationY0;
+        BlitDestinationX1 = blitDestinationX1;
+        BlitDestinationY1 = blitDestinationY1;
+    }
+
+    internal static GlesPresentationInfo Direct(PixelSize swapchainSize, PixelSize queriedEglSurfaceSize, PixelRect presentationRect) =>
+        new(swapchainSize, queriedEglSurfaceSize, presentationRect, usedDirectFramebuffer: true);
+
+    internal static GlesPresentationInfo Blit(
+        PixelSize swapchainSize,
+        PixelSize queriedEglSurfaceSize,
+        PixelRect presentationRect,
+        GlBlitRect source,
+        GlBlitRect destination) =>
+        new(swapchainSize, queriedEglSurfaceSize, presentationRect, usedDirectFramebuffer: false,
+            source.X0, source.Y0, source.X1, source.Y1,
+            destination.X0, destination.Y0, destination.X1, destination.Y1);
+
+    /// <summary>交换链逻辑目标像素尺寸。</summary>
+    public PixelSize SwapchainSize { get; }
+
+    /// <summary>最近一次 <c>eglQuerySurface(EGL_WIDTH / EGL_HEIGHT)</c> 返回的尺寸；未查询或失败时为空。</summary>
+    public PixelSize QueriedEglSurfaceSize { get; }
+
+    /// <summary>默认帧缓冲（FBO 0，左下角原点）中实际使用的有效呈现矩形。</summary>
+    public PixelRect PresentationRect { get; }
+
+    /// <summary>本帧是否直接渲染到默认帧缓冲（FBO 0）；为 false 表示走离屏纹理 + <c>glBlitFramebuffer</c> 呈现。</summary>
+    public bool UsedDirectFramebuffer { get; }
+
+    public int BlitSourceX0 { get; }
+    public int BlitSourceY0 { get; }
+    public int BlitSourceX1 { get; }
+    public int BlitSourceY1 { get; }
+    public int BlitDestinationX0 { get; }
+    public int BlitDestinationY0 { get; }
+    public int BlitDestinationX1 { get; }
+    public int BlitDestinationY1 { get; }
+
+    public override string ToString() => UsedDirectFramebuffer
+        ? $"direct swapchain={SwapchainSize} egl={QueriedEglSurfaceSize} region={PresentationRect}"
+        : $"blit swapchain={SwapchainSize} egl={QueriedEglSurfaceSize} region={PresentationRect} src=({BlitSourceX0},{BlitSourceY0})->({BlitSourceX1},{BlitSourceY1}) dst=({BlitDestinationX0},{BlitDestinationY0})->({BlitDestinationX1},{BlitDestinationY1})";
+}
+
+/// <summary>
 /// EGL 窗口表面的交换链。每帧先渲染到一张 RGBA8 离屏纹理（FBO），提交时把这张纹理
 /// <c>glBlitFramebuffer</c> 到窗口的默认帧缓冲（上下翻转）并 <c>eglSwapBuffers</c>。
 /// 与 Metal 的 CAMetalLayer 交换链语义相同：取得的纹理只在本帧有效、内容未定义（每帧完整重画）。
@@ -35,6 +108,7 @@ public sealed class GlesSwapchain : GpuSwapchain
     bool _surfaceSizeVerified;
     PixelSize _recreatedForSize;
     GlesTexture? _texture;
+    GlesPresentationInfo? _lastPresentation;
     int _swapInterval = 1;
     int? _appliedSwapInterval;
 
@@ -214,8 +288,19 @@ public sealed class GlesSwapchain : GpuSwapchain
     /// <summary>本帧取得、尚未呈现的纹理；呈现前为 null。</summary>
     internal GlesTexture? CurrentTexture => _texture;
 
+    /// <summary>最近一次查询到的 EGL 窗口表面像素尺寸（<c>EGL_WIDTH / EGL_HEIGHT</c>）；未查询时为空。</summary>
+    public PixelSize QueriedEglSurfaceSize => _cachedEglSurfaceSize;
+
+    /// <summary>宿主通过 <see cref="NativeSurface.PresentationRegion"/> 声明的有效呈现区域；未声明时为 null。</summary>
+    public SurfacePresentationRegion? PresentationRegion => _surface.PresentationRegion;
+
+    /// <summary>最近一次呈现的诊断信息（缓存 EGL 尺寸、有效区域与实际 blit 矩形）；尚未呈现时为 null。</summary>
+    public GlesPresentationInfo? LastPresentation => _lastPresentation;
+
     /// <summary>最近一次查询到的 EGL 窗口表面像素尺寸（尺寸不匹配回退 blit 时使用）。</summary>
     internal PixelSize CachedEglSurfaceSize => _cachedEglSurfaceSize;
+
+    internal void RecordPresentation(in GlesPresentationInfo info) => _lastPresentation = info;
 
     /// <summary>
     /// 诊断：为 true 时每次呈现都读回窗口默认帧缓冲的内容（上屏 blit 之后、<c>eglSwapBuffers</c> 之前），
@@ -267,9 +352,9 @@ public sealed class GlesSwapchain : GpuSwapchain
         SyncNativeWindowSurface();
         if (_size.IsEmpty || _eglSurface == IntPtr.Zero) return null;
 
-        // 默认帧缓冲直出：只要 EGLSurface 实际尺寸与逻辑目标一致（绝大多数稳态帧），直接渲染到 FBO 0，
+        // 默认帧缓冲直出：只要 EGLSurface 实际尺寸与逻辑目标一致且宿主未指定子区域/偏移，直接渲染到 FBO 0，
         // 彻底省去每帧离屏 FBO 分配、全屏 glBlitFramebuffer 与两次 eglMakeCurrent 上下文切换。
-        bool useDirect = _cachedEglSurfaceSize.IsEmpty || _cachedEglSurfaceSize == _size;
+        bool useDirect = GlesCoordinates.CanUseDirectFramebuffer(_size, _cachedEglSurfaceSize, _surface.PresentationRegion);
         if (useDirect)
         {
             _device.MakeWindowCurrent(_eglSurface);

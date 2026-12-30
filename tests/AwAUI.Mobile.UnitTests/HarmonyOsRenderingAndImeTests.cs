@@ -993,4 +993,113 @@ public class HarmonyOsRenderingAndImeTests
         Assert.Equal(expectedW, screenRect.Width, precision: 3);
         Assert.Equal(expectedH, screenRect.Height, precision: 3);
     }
+
+    sealed class RecordingResizeRenderBackend : RenderBackend
+    {
+        public RecordingResizeTarget? LastTarget { get; private set; }
+        public override string Name => "RecordingOhosGpu";
+        public override BackendCapabilities Capabilities => BackendCapabilities.Gpu;
+        public override RenderTarget CreateRenderTarget(NativeSurface surface) =>
+            LastTarget = new RecordingResizeTarget(surface.Size, surface.Scale);
+        public override RenderTarget CreateOffscreenTarget(PixelSize size, double scale) =>
+            new RecordingResizeTarget(size, scale);
+    }
+
+    sealed class RecordingResizeTarget : RenderTarget
+    {
+        PixelSize _size;
+        double _scale;
+        public RecordingResizeTarget(PixelSize size, double scale) { _size = size; _scale = scale; }
+        public override PixelSize PixelSize => _size;
+        public override double Scale => _scale;
+        public List<(PixelSize Size, double Scale)> Resizes { get; } = new();
+        public override void Resize(PixelSize size, double scale)
+        {
+            _size = size;
+            _scale = scale;
+            Resizes.Add((size, scale));
+        }
+        public override void Render(DisplayList content, in RenderOptions options) { }
+        public override void ReadPixels(PixelRect rect, Span<byte> destination, PixelFormat format) { }
+    }
+
+    [Theory]
+    [InlineData(2560, 1440, 1.0)]  // #318 典型横向 2560x1440 @ 1x
+    [InlineData(2560, 2560, 1.0)]  // 真实方形窗口 2560x2560 @ 1x
+    [InlineData(1715, 964, 1.5)]   // 分数缩放横向 1715x964 @ 1.5x
+    [InlineData(1440, 2560, 2.0)]  // 竖屏 1440x2560 @ 2x
+    [InlineData(1080, 2400, 2.75)] // 分数缩放竖屏 1080x2400 @ 2.75x（避免 float 往返多出 1px）
+    public void Issue318_ohos_surface_updates_exact_size_and_presentation_region_before_host_resize(
+        int widthPx,
+        int heightPx,
+        double density)
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge, initialPixelWidth: 1080, initialPixelHeight: 2340, initialDensity: 3.0);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+        using var backend = new RecordingResizeRenderBackend();
+        using var host = new UIHost(window, backend, new AwAUI.Text.Testing.TestTextEngine());
+
+        // OnSurfaceCreated：先更新 Surface.Size 与 PresentationRegion 再触发 OnResized，UIHost 拿到精确物理像素尺寸
+        window.NotifySurfaceCreated(new IntPtr(0x1111), widthPx, heightPx, density);
+        Assert.Equal(new PixelSize(widthPx, heightPx), window.Surface.Size);
+        Assert.Equal(new PixelSize(widthPx, heightPx), backend.LastTarget!.PixelSize);
+        Assert.Equal(
+            new SurfacePresentationRegion(new PixelRect(0, 0, widthPx, heightPx), SurfaceOrigin.BottomLeft, clampToSurface: true),
+            window.Surface.PresentationRegion);
+
+        // 旋转横竖屏（宽高互换）：Surface.Size、PresentationRegion 与 UIHost 渲染目标同步更新为精确物理尺寸
+        window.NotifySurfaceChanged(heightPx, widthPx, density);
+        Assert.Equal(new PixelSize(heightPx, widthPx), window.Surface.Size);
+        Assert.Equal(new PixelSize(heightPx, widthPx), backend.LastTarget.PixelSize);
+        Assert.Equal(
+            new SurfacePresentationRegion(new PixelRect(0, 0, heightPx, widthPx), SurfaceOrigin.BottomLeft, clampToSurface: true),
+            window.Surface.PresentationRegion);
+    }
+
+    [Fact]
+    public void Issue318_ohos_window_allows_host_presentation_region_override_and_raises_releasing_before_detach()
+    {
+        var bridge = new TestHostBridge();
+        using var platform = new OhosPlatform(bridge, initialPixelWidth: 2560, initialPixelHeight: 1440, initialDensity: 1.0);
+        var window = (OhosWindow)platform.CreateWindow(new WindowOptions());
+
+        IntPtr handle1 = new(0x2222);
+        window.NotifySurfaceCreated(handle1, 2560, 1440, 1.0);
+        Assert.Null(window.PresentationRegionOverride);
+        Assert.Equal(
+            new SurfacePresentationRegion(new PixelRect(0, 0, 2560, 1440), SurfaceOrigin.BottomLeft, clampToSurface: true),
+            window.Surface.PresentationRegion);
+
+        // 宿主显式覆盖有效呈现区域与原点（例如 TopLeft 子区域），并触发补帧请求
+        window.NotifyVSync(1_000_000);
+        int vsyncBefore = bridge.VSyncRequestCount;
+        var customRegion = new SurfacePresentationRegion(new PixelRect(16, 24, 1280, 720), SurfaceOrigin.TopLeft, clampToSurface: false);
+        window.SetPresentationRegion(customRegion);
+        Assert.Equal(customRegion, window.PresentationRegionOverride);
+        Assert.Equal(customRegion, window.Surface.PresentationRegion);
+        Assert.Equal(vsyncBefore + 1, bridge.VSyncRequestCount);
+
+        // 传 null 恢复默认（跟随 XComponent 物理尺寸）
+        window.SetPresentationRegion(null);
+        Assert.Null(window.PresentationRegionOverride);
+        Assert.Equal(
+            new SurfacePresentationRegion(new PixelRect(0, 0, 2560, 1440), SurfaceOrigin.BottomLeft, clampToSurface: true),
+            window.Surface.PresentationRegion);
+
+        // 销毁原生表面时必须在释放 OhNativeWindow 之前触发 NativeSurface.Releasing
+        IntPtr handleObservedDuringReleasing = IntPtr.Zero;
+        int releasingCount = 0;
+        var ohosSurface = window.Surface.GetFeature<IOhosWindowSurface>()!;
+        window.Surface.Releasing += () =>
+        {
+            releasingCount++;
+            handleObservedDuringReleasing = ohosSurface.OhNativeWindow;
+        };
+
+        window.NotifySurfaceDestroyed();
+        Assert.Equal(1, releasingCount);
+        Assert.Equal(handle1, handleObservedDuringReleasing);
+        Assert.Equal(IntPtr.Zero, ohosSurface.OhNativeWindow);
+    }
 }

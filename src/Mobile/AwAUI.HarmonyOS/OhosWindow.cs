@@ -190,6 +190,23 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
         _frameClock.SetExpectedFrameRateRange(range);
     }
 
+    /// <summary>
+    /// 宿主显式指定的有效呈现区域（设备像素）；为 <c>null</c> 时默认跟随当前 <c>XComponent</c> 物理像素区域
+    /// <c>(0, 0, Width, Height)</c>（左下角原点，钳制到查询得到的底层表面边界）。
+    /// </summary>
+    public SurfacePresentationRegion? PresentationRegionOverride => _surface.PresentationRegionOverride;
+
+    /// <summary>
+    /// 覆盖本窗口的有效呈现区域（供宿主在底层 EGL 表面采用独立分配尺寸或自定义裁剪区域/原点时显式配置）；
+    /// 传 <c>null</c> 恢复跟随 <c>XComponent</c> 物理像素尺寸的默认策略。
+    /// </summary>
+    public void SetPresentationRegion(SurfacePresentationRegion? region)
+    {
+        if (_disposed) return;
+        if (_surface.SetPresentationRegionOverride(region))
+            RequestFrame();
+    }
+
     internal OhosSurface OhosSurfaceInternal => _surface;
 
     public bool PrefersDark => _platform.Appearance.PrefersDark;
@@ -433,8 +450,9 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
     public void NotifySurfaceCreated(IntPtr ohNativeWindow, int pixelWidth, int pixelHeight, double density)
     {
         if (_disposed) return;
-        UpdateSizeAndDensity(pixelWidth, pixelHeight, density, raiseResize: true);
+        // 先更新原生窗口与表面物理像素尺寸，再触发 OnResized，确保 UIHost.OnResized 读取到精确的 Surface.Size（避免分数 DPI 往返误差）。
         _surface.AttachNativeWindow(ohNativeWindow, pixelWidth, pixelHeight);
+        UpdateSizeAndDensity(pixelWidth, pixelHeight, density, raiseResize: true);
         (Events as IWindowLifecycleEvents)?.OnSurfaceRestored();
         RequestFrame();
     }
@@ -443,8 +461,9 @@ public sealed class OhosWindow : WindowImpl, IAppearancePreference, IReducedMoti
     public void NotifySurfaceChanged(int pixelWidth, int pixelHeight, double density)
     {
         if (_disposed) return;
-        UpdateSizeAndDensity(pixelWidth, pixelHeight, density, raiseResize: true);
+        // 先更新表面物理像素尺寸，再触发 OnResized，保证交换链尺寸与 XComponent 物理像素严格一致。
         _surface.Resize(pixelWidth, pixelHeight);
+        UpdateSizeAndDensity(pixelWidth, pixelHeight, density, raiseResize: true);
         RequestFrame();
     }
 
@@ -804,6 +823,7 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
     int _configuredHeight;
     int _pixelWidth;
     int _pixelHeight;
+    SurfacePresentationRegion? _presentationRegionOverride;
     byte[]? _shadowPixels;
     int _shadowWidth;
     int _shadowHeight;
@@ -828,13 +848,63 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
 
     public override double Scale => _window.RenderScale;
 
+    public SurfacePresentationRegion? PresentationRegionOverride
+    {
+        get { lock (_lock) return _presentationRegionOverride; }
+    }
+
+    public bool SetPresentationRegionOverride(SurfacePresentationRegion? region)
+    {
+        lock (_lock)
+        {
+            if (_disposed || _presentationRegionOverride == region) return false;
+            _presentationRegionOverride = region;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 鸿蒙 <c>XComponent</c> 默认以自身物理像素区域 <c>(0, 0, Width, Height)</c>（GL 左下角原点、钳制到查询得到的底层表面边界）
+    /// 作为有效呈现区域：当驱动（如部分 OpenHarmony Mesa 实现）对横向窗口持续返回方形 <c>EGL_WIDTH × EGL_HEIGHT</c>（#318）时，
+    /// 呈现阶段仍以窗口实际可见区域为基准对齐并裁剪；底层尺寸与窗口一致时则继续零拷贝直出 FBO 0。
+    /// 宿主亦可通过 <see cref="OhosWindow.SetPresentationRegion"/> 显式覆盖有效区域与坐标原点。
+    /// </summary>
+    public override SurfacePresentationRegion? PresentationRegion
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_presentationRegionOverride.HasValue)
+                    return _presentationRegionOverride.Value;
+                return _pixelWidth > 0 && _pixelHeight > 0
+                    ? new SurfacePresentationRegion(new PixelRect(0, 0, _pixelWidth, _pixelHeight), SurfaceOrigin.BottomLeft, clampToSurface: true)
+                    : null;
+            }
+        }
+    }
+
     public override T? GetFeature<T>() where T : class => this as T;
 
     public void AttachNativeWindow(IntPtr nativeWindow, int pixelWidth, int pixelHeight)
     {
+        bool hadDifferentWindow;
         lock (_lock)
         {
             if (_disposed) return;
+            hadDifferentWindow = _nativeWindow != IntPtr.Zero && _nativeWindow != nativeWindow;
+        }
+        if (hadDifferentWindow)
+            OnReleasing();
+
+        lock (_lock)
+        {
+            if (_disposed) return;
+            if (_nativeWindow == nativeWindow)
+            {
+                UpdateDimensionsLocked(pixelWidth, pixelHeight);
+                return;
+            }
             ReleaseNativeWindowLocked();
             UpdateDimensionsLocked(pixelWidth, pixelHeight);
             _nativeWindow = nativeWindow;
@@ -857,6 +927,10 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
 
     public void DetachNativeWindow()
     {
+        bool hadNativeWindow;
+        lock (_lock) hadNativeWindow = _nativeWindow != IntPtr.Zero;
+        if (hadNativeWindow)
+            OnReleasing();
         lock (_lock) ReleaseNativeWindowLocked();
     }
 
@@ -1151,6 +1225,14 @@ internal sealed class OhosSurface : NativeSurface, IFramebufferSurface, IOhosWin
 
     public void Dispose()
     {
+        bool hadNativeWindow;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            hadNativeWindow = _nativeWindow != IntPtr.Zero;
+        }
+        if (hadNativeWindow)
+            OnReleasing();
         lock (_lock)
         {
             if (_disposed) return;
