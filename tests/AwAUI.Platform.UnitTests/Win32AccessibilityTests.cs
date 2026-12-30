@@ -363,6 +363,31 @@ public class Win32AccessibilityTests
     }
 
     [Fact]
+    public void Focused_grid_row_reports_keyboard_focus_and_raises_focus_diff_when_moving()
+    {
+        var map = new Win32AccessibilityIdMap();
+        var first = Win32AccessibilityIndex.Build(Snapshot(1, "root",
+            Node("root", "root", childIds: new[] { "grid" }),
+            Node("grid", "grid", parent: "root", childIds: new[] { "row0", "row1" }),
+            Node("row0", "row", parent: "grid", name: "Alice 30", states: new[] { "focused", "selected" }),
+            Node("row1", "row", parent: "grid", name: "Bob 25")), map);
+        var second = Win32AccessibilityIndex.Build(Snapshot(2, "root",
+            Node("root", "root", childIds: new[] { "grid" }),
+            Node("grid", "grid", parent: "root", childIds: new[] { "row0", "row1" }),
+            Node("row0", "row", parent: "grid", name: "Alice 30"),
+            Node("row1", "row", parent: "grid", name: "Bob 25", states: new[] { "focused", "selected" })), map);
+
+        var row0 = first.Entries[first.EntryId("row0")].Node;
+        Assert.True(Win32AccessibilityMapping.HasKeyboardFocus(row0));
+        Assert.True(Win32AccessibilityMapping.IsKeyboardFocusable(row0));
+        Assert.Equal("Alice 30", Win32AccessibilityMapping.Name(row0));
+
+        var diff = Win32AccessibilityDiff.Compute(first, second);
+        Assert.True(diff.FocusChanged);
+        Assert.Equal(second.EntryId("row1"), diff.FocusedNodeId);
+    }
+
+    [Fact]
     public void Diff_reports_property_changes_focus_and_live_region()
     {
         var map = new Win32AccessibilityIdMap();

@@ -249,6 +249,61 @@ public class AccessibilitySemanticsTests
     }
 
     [Fact]
+    public void Active_descendant_transfers_accessibility_focus_and_grid_roles_derive_names_from_content()
+    {
+        var active = new State<string>("row-0");
+        var root = Mount(new Lambda
+        {
+            Render = () => new Div
+            {
+                Id = "grid",
+                Role = Role.Grid,
+                TabIndex = 0,
+                Attributes = { ["aria-activedescendant"] = active.Value },
+                Children =
+                {
+                    new Div
+                    {
+                        Id = "row-0",
+                        Role = Role.Row,
+                        Children =
+                        {
+                            new Div { Id = "c0", Role = Role.Cell, Children = { new Text("Alice") } },
+                            new Div { Id = "c1", Role = Role.Cell, Children = { new Text("30") } },
+                        },
+                    },
+                    new Div
+                    {
+                        Id = "row-1",
+                        Role = Role.Row,
+                        Children =
+                        {
+                            new Div { Id = "c2", Role = Role.Cell, Children = { new Text("Bob") } },
+                        },
+                    },
+                },
+            },
+        });
+        var tree = Tree(root);
+        Assert.Equal("Alice", tree.FindById("c0")!.Name);
+        Assert.Equal("30", tree.FindById("c1")!.Name);
+        Assert.Equal("Alice 30", tree.FindById("row-0")!.Name);
+
+        root.RootElement.ById("grid").Focus();
+        Assert.False(tree.FindById("grid")!.State.HasFlag(AccessibilityState.Focused));
+        Assert.True(tree.FindById("row-0")!.State.HasFlag(AccessibilityState.Focused));
+
+        tree.ClearEvents();
+        active.Value = "row-1";
+        root.RunFrame();
+        var focusEvent = Assert.Single(tree.RecentEvents.OfType<FocusChangedAccessibilityEvent>());
+        Assert.Equal("row-0", focusEvent.PreviousNodeId);
+        Assert.Equal("row-1", focusEvent.NodeId);
+        Assert.False(tree.FindById("row-0")!.State.HasFlag(AccessibilityState.Focused));
+        Assert.True(tree.FindById("row-1")!.State.HasFlag(AccessibilityState.Focused));
+    }
+
+    [Fact]
     public void Selectable_static_text_exposes_text_pattern_selection()
     {
         var harness = new PipelineHarness(new Div

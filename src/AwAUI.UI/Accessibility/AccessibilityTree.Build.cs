@@ -14,6 +14,7 @@ public sealed partial class AccessibilityTree
         with(StringComparer.Ordinal),
         "button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox",
         "menuitemradio", "option", "heading", "tooltip", "text", "statictext", "paragraph",
+        "cell", "gridcell", "columnheader", "rowheader", "row",
     ];
 
     /// <summary>
@@ -54,9 +55,31 @@ public sealed partial class AccessibilityTree
             _byId[fallback.Id] = fallback;
             _rootNode = fallback;
         }
+        ResolveActiveDescendantFocus();
         _selectionVersion = _root.Selection.SelectionVersion;
         _dirty = false;
         PublishDiffEvents();
+    }
+
+    /// <summary>
+    /// W3C Core-AAM 1.2 §5.8.2：当获得焦点的复合容器通过 <c>aria-activedescendant</c> 指向某个已挂载且可见、启用的后代节点时，
+    /// 将语义树中的 <see cref="AccessibilityState.Focused"/> 转移到该活动后代，使 UIA / AT-SPI2 / NSAccessibility 等平台桥
+    /// 与 <see cref="FocusChangedAccessibilityEvent"/> 能够向屏幕阅读器报告当前活动项（#321）。
+    /// </summary>
+    void ResolveActiveDescendantFocus()
+    {
+        for (int i = 0; i < _nodes.Count; i++)
+        {
+            var node = _nodes[i];
+            if ((node.State & AccessibilityState.Focused) == 0) continue;
+            if (node.ActiveDescendant is not { Length: > 0 } activeId) return;
+            if (!_byId.TryGetValue(activeId, out var target) || ReferenceEquals(target, node)) return;
+            if ((target.State & (AccessibilityState.Hidden | AccessibilityState.Disabled)) != 0) return;
+            if (!node.Element.IsInclusiveAncestorOf(target.Element)) return;
+            node.State &= ~AccessibilityState.Focused;
+            target.State |= AccessibilityState.Focused;
+            return;
+        }
     }
 
     void CollectElementIds(Element root)

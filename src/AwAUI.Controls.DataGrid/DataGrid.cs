@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Threading;
 using AwAUI.Controls.Primitives;
 using AwAUI.UI;
 using UIText = AwAUI.UI.Text;
@@ -66,6 +67,11 @@ public sealed partial class DataGrid : Control
     bool _isVirtualized = true;
     bool _recycleRows;
     int _overscan = 2;
+    static long s_nextGridId;
+    readonly string _a11yPrefix = "aw-dg-" + Interlocked.Increment(ref s_nextGridId).ToString(CultureInfo.InvariantCulture) + "-r";
+    int _cachedActiveRowIndex = -1;
+    string? _cachedActiveRowId;
+    Func<object?, string?>? _rowAriaLabel;
     readonly VirtualizerSlotPool _rowSlotPool = new();
     readonly Action<PointerEvent> _cellClickHandler;
     readonly List<string> _columnCellStyles = new();
@@ -198,6 +204,7 @@ public sealed partial class DataGrid : Control
         RecycleRows = o.RecycleRows;
         Overscan = o.Overscan;
         RowKey = o.RowKey;
+        RowAriaLabel = o.RowAriaLabel;
         IsSelectionControlled = o.IsSelectionControlled;
         if (o._hasRequestedSelectionItem) SelectedItem = o._requestedSelectionItem;
         else if (o._hasRequestedSelectionIndex) SelectedIndex = o._requestedSelectionIndex;
@@ -354,6 +361,21 @@ public sealed partial class DataGrid : Control
         }
     }
 
+    /// <summary>
+    /// Optional selector producing the accessible name (<c>aria-label</c>) for each data row.
+    /// When null, assistive technologies derive the row's accessible name from its visible cell text.
+    /// </summary>
+    public Func<object?, string?>? RowAriaLabel
+    {
+        get => _rowAriaLabel;
+        set
+        {
+            if (ReferenceEquals(_rowAriaLabel, value)) return;
+            _rowAriaLabel = value;
+            Invalidate();
+        }
+    }
+
     /// <summary>The number of displayed rows after sorting.</summary>
     public int RowCount => _displayItems.Count;
 
@@ -488,6 +510,7 @@ public sealed partial class DataGrid : Control
             _cachedHeader = null;
         }
 
+        bool currentRowRealized = false;
         if (IsVirtualized)
         {
             if (_recycleRows)
@@ -507,11 +530,13 @@ public sealed partial class DataGrid : Control
             foreach (var item in rows)
             {
                 if (item.Index < 0 || item.Index >= RowCount) continue;
+                if (item.Index == _currentRow) currentRowRealized = true;
                 extent.Children.Add(BuildRowComponent(item.Index, item.Start));
             }
         }
         else
         {
+            currentRowRealized = _currentRow >= 0 && _currentRow < RowCount;
             for (int i = 0; i < RowCount; i++)
                 extent.Children.Add(BuildRowComponent(i, headerHeight + i * rowHeight));
         }
@@ -530,6 +555,7 @@ public sealed partial class DataGrid : Control
         grid.Attributes["aria-multiselectable"] = SelectionMode == SelectionMode.Single ? null : "true";
         grid.Attributes["aria-readonly"] = IsReadOnly ? "true" : null;
         grid.Attributes["aria-disabled"] = IsEnabled ? null : "true";
+        grid.Attributes["aria-activedescendant"] = currentRowRealized ? RowElementId(_currentRow) : null;
         grid.Attributes["data-gridlines"] = GridLines == DataGridGridLines.None ? null : GridLines.ToString().ToLowerInvariant();
         grid.Attributes["data-headers"] = HeadersVisibility.ToString().ToLowerInvariant();
 
@@ -587,6 +613,7 @@ public sealed partial class DataGrid : Control
         foreach (var w in _columnWidths) _rowInputs.Add(w);
         foreach (var o in _columnOffsets) _rowInputs.Add(o);
         foreach (var c in _columns) _rowInputRefs.Add(c);
+        _rowInputRefs.Add(_rowAriaLabel);
         bool changed = !Same(_rowInputs, _builtRowInputs) || !SameRefs(_rowInputRefs, _builtRowInputRefs);
         _builtRowInputs.Clear();
         _builtRowInputs.AddRange(_rowInputs);
@@ -729,9 +756,11 @@ public sealed partial class DataGrid : Control
         var div = new Div
         {
             Key = _recycleRows && IsVirtualized ? null : Node.BoxKey(row.RowIndex),
+            Id = row.IsCurrentRow ? RowElementId(row.RowIndex) : null,
             Class = "aw-datagrid-row",
             Style = string.Concat("top:", Pixels(row.Top), _rowStyleSuffix),
             Role = Role.Row,
+            AriaLabel = _rowAriaLabel?.Invoke(row.Item),
             Attributes = rowAttrs,
         };
 
@@ -770,6 +799,14 @@ public sealed partial class DataGrid : Control
             div.Children.Add(cellDiv);
         }
         return div;
+    }
+
+    string RowElementId(int rowIndex)
+    {
+        if (_cachedActiveRowIndex == rowIndex && _cachedActiveRowId is not null)
+            return _cachedActiveRowId;
+        _cachedActiveRowIndex = rowIndex;
+        return _cachedActiveRowId = _a11yPrefix + rowIndex.ToString(CultureInfo.InvariantCulture);
     }
 
     void EnsureRowStyleSuffix(double totalWidth, double rowHeight)
@@ -1208,6 +1245,8 @@ public sealed partial class DataGrid : Control
         _cachedRowStyleWidth = double.NaN;
         _cachedRowStyleHeight = double.NaN;
         _rowStyleSuffix = "";
+        _cachedActiveRowIndex = -1;
+        _cachedActiveRowId = null;
         ResetItemLookup();
         for (int i = 0; i < _columns.Count; i++)
         {
