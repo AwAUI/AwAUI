@@ -1,5 +1,6 @@
 using AwAUI.Controls.UnitTests.Integration;
 using AwAUI.Platform;
+using AwAUI.UI;
 
 namespace AwAUI.Controls.DataGrid.UnitTests;
 
@@ -192,6 +193,33 @@ public class DataGridEditingTests
         Assert.False(grid.IsEditing);
         Assert.Equal(0, grid.CurrentRowIndex);
         Assert.Equal(1, grid.CurrentColumnIndex);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Tab_visits_every_cell_and_then_leaves_the_grid(bool shift)
+    {
+        var (grid, _) = Create();
+        var h = new UIHarness(() => new Div
+        {
+            Children = { new Button { Id = "before", Children = ["Before"] }, grid, new Button { Id = "after", Children = ["After"] } },
+        });
+        h.Root.FocusManager.Focus(h.ById(shift ? "after" : "before"));
+        h.Tab(shift);
+        Assert.Same(GridTest.GridRoot(h), h.Focused);
+        h.Key(shift ? PhysicalKey.End : PhysicalKey.Home, shift ? "End" : "Home", Shortcuts.PrimaryModifier);
+
+        for (int i = 1; i < 6; i++)
+        {
+            h.Tab(shift);
+            int cell = shift ? 5 - i : i;
+            Assert.Same(GridTest.GridRoot(h), h.Focused);
+            Assert.Equal((cell / 3, cell % 3), (grid.CurrentRowIndex, grid.CurrentColumnIndex));
+        }
+
+        h.Tab(shift);
+        Assert.Equal(shift ? "before" : "after", h.Focused?.Id);
     }
 
     [Fact]
