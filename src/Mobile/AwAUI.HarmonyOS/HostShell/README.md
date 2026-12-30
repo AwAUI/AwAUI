@@ -119,7 +119,8 @@ ArkTS → C#：`onMessageBoxResult(requestId, buttonIndex)` → `awaui_ohos_mess
 
 1. 在 `EntryAbility.ets` 中删除 `import systemShare from '@hms.collaboration.systemShare';` 及 `awaui.registerHostHandlers({...})` 中的 `share` 属性（`HostHandlers.share` 在 `index.d.ts` 中为可选字段，无需修改 `index.d.ts` 或 C++ 胶水层）；
 2. `RegisterHostHandlers` 检测到未提供 `share` 函数时会自动将 `OhosHostCallbacks.Share` 置空，C# 侧 `Platform.Share.IsSupported` 返回 `false`，`ShareAsync(...)` 返回 `false`；
-3. 按目标 OpenHarmony SDK 调整 `App/build-profile.json5` 中的 `runtimeOS`（改为 `"OpenHarmony"`）与 SDK 版本字段（以及签名配置的 `type`）。
+3. 按目标 OpenHarmony SDK 调整 `App/build-profile.json5` 中的 `runtimeOS`（改为 `"OpenHarmony"`）与 SDK 版本字段（以及签名配置的 `type`）；
+4. 按本机纯 OpenHarmony SDK 的系统能力（SysCap）定义核对 `App/entry/src/main/module.json5` 中的 `deviceTypes`：模板默认面向 HarmonyOS NEXT 使用 `["phone", "tablet", "2in1"]`，部分纯 OpenHarmony SDK（如 API 20 / 6.0 Beta）不包含 `phone` 的系统能力集合，若 `SyscapTransform` 报缺少 `phone` 定义，请将 `"phone"` 替换为 `"default"`（`["default", "tablet", "2in1"]`）；在命令行直接调用 Hvigor 构建 HAP 时，若子进程提示找不到 `java`，请确保将 JDK 的 `bin` 目录加入 `PATH`。
 
 ## 零配置 NativeAOT 交叉编译（`AwAUI.HarmonyOS.targets`）
 
