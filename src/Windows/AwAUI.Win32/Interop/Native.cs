@@ -55,6 +55,7 @@ internal static unsafe class User32
     public static extern IntPtr CreateIconIndirect(ICONINFO* iconInfo);
     [DllImport(Lib, ExactSpelling = true)] public static extern int DestroyIcon(IntPtr icon);
     [DllImport(Lib, ExactSpelling = true)] public static extern int IsIconic(IntPtr hwnd);
+    [DllImport(Lib, ExactSpelling = true)] public static extern int IsWindowVisible(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetForegroundWindow();
     [DllImport(Lib, ExactSpelling = true)] public static extern int SetForegroundWindow(IntPtr hwnd);
     [DllImport(Lib, ExactSpelling = true)] public static extern IntPtr GetActiveWindow();
@@ -344,6 +345,7 @@ internal static class Const
     public const uint SWP_FRAMECHANGED = 0x0020;
     public const uint SWP_SHOWWINDOW = 0x0040;
     public const uint SWP_HIDEWINDOW = 0x0080;
+    public const uint SWP_NOOWNERZORDER = 0x0200;
 
     // DWM 窗口圆角偏好、沉浸式暗色、边框/标题栏颜色与系统背景材质（Windows 10 1903+ / Windows 11 Build 22000+ / 22621+）
     public const uint DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;

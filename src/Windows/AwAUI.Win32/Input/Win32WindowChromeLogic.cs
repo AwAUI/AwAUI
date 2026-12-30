@@ -99,6 +99,85 @@ internal static class Win32WindowChromeLogic
     public static uint ResolveDisplayAffinity(bool excludeFromCapture) =>
         excludeFromCapture ? WdaExcludeFromCapture : WdaNone;
 
+    /// <summary>
+    /// 判定 Win32 <c>SetWindowDisplayAffinity</c> 生效后，修复 DWM 客户区原点错位（#315）的客户区尺寸轻推时机。
+    /// 窗口可见、非最小化且不处于绘制/尺寸/拖拽重入时立即同步轻推；处于 <c>WM_PAINT</c> / <c>WM_SIZE</c> 重入时投递到当前消息之后；
+    /// 处于隐藏、最小化、空客户区或交互式移动/缩放模态循环中时挂起，待重新可见/还原/结束拖拽后再触发。
+    /// </summary>
+    public static Win32DisplayAffinityNudgeAction ResolveDisplayAffinityNudgeAction(
+        bool isClosed,
+        bool hasHandle,
+        bool isVisible,
+        bool isWindowVisible,
+        bool isMinimized,
+        bool hasNonEmptyClientArea,
+        bool isInPaint,
+        bool isInSizeMessage,
+        bool isInInteractiveResize)
+    {
+        if (isClosed || !hasHandle)
+            return Win32DisplayAffinityNudgeAction.None;
+        if (!isVisible || !isWindowVisible || isMinimized || !hasNonEmptyClientArea || isInInteractiveResize)
+            return Win32DisplayAffinityNudgeAction.DeferUntilVisible;
+        if (isInPaint || isInSizeMessage)
+            return Win32DisplayAffinityNudgeAction.PostNow;
+        return Win32DisplayAffinityNudgeAction.NudgeNow;
+    }
+
+    /// <summary>
+    /// 计算 Win32 <c>SetWindowDisplayAffinity</c> 后用于触发 DWM 重算客户区原点的临时窗口尺寸候选（#315）：
+    /// 常规窗口缩短 1 物理像素高度即可改变客户区尺寸（若客户区仅 1px 高则增高 1px）；
+    /// 最大化窗口的外框位于工作区之外，单缩短 1px 仍可能被裁剪回原工作区而无法改变客户区尺寸，
+    /// 因此主候选须越过底部外框厚度（<paramref name="bottomFrameInset"/> + 1），备用候选改推宽度或反方向。
+    /// 返回 <c>HasPrimary == false</c> 表示当前窗口/客户区尺寸无效。
+    /// </summary>
+    public static (bool HasPrimary, int PrimaryWidth, int PrimaryHeight, bool HasFallback, int FallbackWidth, int FallbackHeight)
+        ComputeDisplayAffinityNudgeCandidates(
+            int windowWidth,
+            int windowHeight,
+            int clientWidth,
+            int clientHeight,
+            int rightFrameInset,
+            int bottomFrameInset,
+            bool isMaximized)
+    {
+        if (windowWidth <= 0 || windowHeight <= 0 || clientWidth <= 0 || clientHeight <= 0)
+            return (false, windowWidth, windowHeight, false, windowWidth, windowHeight);
+
+        int safeRightInset = Math.Max(0, rightFrameInset);
+        int safeBottomInset = Math.Max(0, bottomFrameInset);
+
+        if (isMaximized)
+        {
+            int shrinkY = safeBottomInset + 1;
+            int shrinkX = safeRightInset + 1;
+
+            bool canShrinkY = shrinkY < clientHeight && windowHeight > shrinkY;
+            bool canShrinkX = shrinkX < clientWidth && windowWidth > shrinkX;
+
+            if (canShrinkY)
+            {
+                int primaryH = windowHeight - shrinkY;
+                if (canShrinkX)
+                    return (true, windowWidth, primaryH, true, windowWidth - shrinkX, windowHeight);
+                return (true, windowWidth, primaryH, true, windowWidth, windowHeight + 1);
+            }
+
+            if (canShrinkX)
+                return (true, windowWidth - shrinkX, windowHeight, true, windowWidth, windowHeight + 1);
+
+            if (clientHeight > 1 && windowHeight > 1)
+                return (true, windowWidth, windowHeight - 1, true, windowWidth, windowHeight + 1);
+
+            return (true, windowWidth, windowHeight + 1, true, windowWidth + 1, windowHeight);
+        }
+
+        if (clientHeight > 1 && windowHeight > 1)
+            return (true, windowWidth, windowHeight - 1, true, windowWidth, windowHeight + 1);
+
+        return (true, windowWidth, windowHeight + 1, true, windowWidth + 1, windowHeight);
+    }
+
     /// <summary>将跨平台 <see cref="WindowBackdrop"/> 映射到 Windows 11 <c>DWMWA_SYSTEMBACKDROP_TYPE</c> 值。</summary>
     public static int ResolveSystemBackdropType(WindowBackdrop backdrop) => backdrop switch
     {
@@ -472,4 +551,16 @@ internal enum Win32BackdropMechanism
     SystemBackdropType = 1,
     /// <summary>Windows 11 21H2（Build 22000–22620）兼容 <c>DWMWA_MICA_EFFECT (1029)</c>。</summary>
     LegacyMicaEffect = 2,
+}
+
+/// <summary>Win32 <c>SetWindowDisplayAffinity</c> 切换后修复 DWM 客户区原点错位（#315）的轻推时机。</summary>
+internal enum Win32DisplayAffinityNudgeAction
+{
+    None = 0,
+    /// <summary>立即同步轻推客户区尺寸并还原。</summary>
+    NudgeNow = 1,
+    /// <summary>当前位于 WM_PAINT / WM_SIZE 重入中，投递到当前消息之后执行。</summary>
+    PostNow = 2,
+    /// <summary>当前隐藏、最小化、空客户区或交互式移动/缩放中，挂起至重新可见/还原/结束拖拽后执行。</summary>
+    DeferUntilVisible = 3,
 }
