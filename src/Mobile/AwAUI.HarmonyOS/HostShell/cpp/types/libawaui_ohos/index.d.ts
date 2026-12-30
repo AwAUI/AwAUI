@@ -65,6 +65,7 @@ export interface HostHandlers {
   getClipboard: () => void;
   launchUri: (uri: string) => void;
   exitApplication: () => void;
+  /** 三个选择器在返回前同步调用 beginFilePicker，完成时调用 onFilePickerResult。 */
   openFiles: (title: string, filters: string, allowMultiple: boolean) => void;
   saveFile: (title: string, suggestedName: string, filters: string) => void;
   openFolder: (title: string) => void;
@@ -136,3 +137,8 @@ export const onNotificationActivated: (nativeId: number, id: string, action: str
 export const onNotificationDismissed: (nativeId: number, reason: number) => boolean;
 export const onMessageBoxResult: (requestId: number, buttonIndex: number) => boolean;
 export const onClipboardText: (text: string | null) => boolean;
+
+/** 同步领取当前选择请求的编号，无请求时为 0。 */
+export const beginFilePicker: () => number;
+/** 路径为 JSON 字符串数组，取消传空数组，失败传非零错误码。 */
+export const onFilePickerResult: (requestId: number, pathsJson: string, errorCode: number) => boolean;

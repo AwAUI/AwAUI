@@ -110,8 +110,12 @@ ArkTS → C#：`onMessageBoxResult(requestId, buttonIndex)` → `awaui_ohos_mess
 宿主 5 秒内没有回传时 C# 侧按 `null` 结束（兼容没有实现回传的旧宿主）。鸿蒙 API 12 起读取系统剪贴板需要受限权限
 `ohos.permission.READ_PASTEBOARD`（模板没有声明），没有权限时 `getData` 被拒绝，读取结果为 `null`；写入不需要权限。
 
-文件 / 目录选择器（`OpenFiles` / `SaveFile` / `OpenFolder`）目前只把结果写入 `AppStorage`，没有回传 C# 的通道，
-`OhosHostCallbacksBridge` 因此不调用它们，`StorageProvider` 的选择器返回空结果。
+文件和目录选择器复用回调表中的 `OpenFiles`、`SaveFile`、`OpenFolder`。自定义宿主在回调内同步调用
+`awaui.beginFilePicker()` 领取请求号，再调用系统选择器。选中后用 `fileUri.FileUri` 取得本地路径，
+通过 `awaui.onFilePickerResult(id, JSON.stringify(paths), 0)` 返回。取消时传空数组，失败时传非零错误码。
+同一时间只能打开一个选择器。更新已有宿主时一并更新 ArkTS、NAPI 和托管库，避免漏掉结果回调。
+
+选择器授予的文件访问权限有时限。需要跨进程使用文件时，请遵守系统授权规则，单独保存路径不能延长授权。
 
 ## 纯 OpenHarmony 宿主（移除 HMS 系统分享）
 

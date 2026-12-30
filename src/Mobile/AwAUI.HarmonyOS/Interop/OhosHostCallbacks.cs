@@ -103,12 +103,9 @@ public unsafe struct OhosNativeViewSlotLayoutNative
 /// 把 <see cref="OhosHostBridge"/> 映射到 HostShell 的 <see cref="OhosHostCallbacks"/> 函数指针表：
 /// 消息框、剪贴板、分享、链接拉起、触觉反馈、系统栏、软键盘、文本编辑菜单、窗口装饰、原生子视图、
 /// 跨应用拖放、菜单栏 / 托盘与系统通知。宿主没有提供的回调按「不支持」处理（返回 false / null / 空操作）。
-/// <para>
-/// 文件 / 目录选择器暂不经此桥：HostShell 的 <c>DocumentViewPicker</c> 只把结果写入 ArkTS <c>AppStorage</c>，
-/// 没有回传 C# 的通道，因此这里不调用 <see cref="OhosHostCallbacks.OpenFiles"/> 等字段，选择器返回空结果。
-/// </para>
+/// 文件和目录选择器通过 ArkTS 领取请求号并异步返回路径。
 /// </summary>
-public sealed unsafe class OhosHostCallbacksBridge : OhosHostBridge
+public sealed unsafe partial class OhosHostCallbacksBridge : OhosHostBridge
 {
     // 最近一次发起剪贴板读取的桥：awaui_ohos_clipboard_text_result 不带请求 ID，结果交给它
     static OhosHostCallbacksBridge? s_clipboardReader;

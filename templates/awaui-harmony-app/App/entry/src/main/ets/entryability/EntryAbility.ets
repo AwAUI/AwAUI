@@ -11,6 +11,8 @@ import pasteboard from '@ohos.pasteboard';
 import vibrator from '@ohos.vibrator';
 import pointer from '@ohos.multimodalInput.pointer';
 import picker from '@ohos.file.picker';
+import fileUri from '@ohos.file.fileuri';
+import type { BusinessError } from '@ohos.base';
 import systemShare from '@hms.collaboration.systemShare';
 import uniformTypeDescriptor from '@ohos.data.uniformTypeDescriptor';
 import unifiedDataChannel from '@ohos.data.unifiedDataChannel';
@@ -302,6 +304,10 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    if (this.pickerRequest !== 0) {
+      awaui.onFilePickerResult(this.pickerRequest, '[]', 0);
+      this.pickerRequest = 0;
+    }
     if (this.dismissSubscriber) {
       try {
         commonEventManager.unsubscribe(this.dismissSubscriber);
@@ -595,6 +601,38 @@ export default class EntryAbility extends UIAbility {
     awaui.notifyConfigChanged(prefersDark, fontScale, false, false);
   }
 
+  private pickerRequest: number = 0;
+
+  private async pickDocuments(kind: string, filters: string, multiple: boolean, suggestedName: string = ''): Promise<void> {
+    const id = awaui.beginFilePicker();
+    if (id === 0) { return; }
+    this.pickerRequest = id;
+    try {
+      const dialog = new picker.DocumentViewPicker(this.context);
+      let uris: string[];
+      if (kind === 'save') {
+        const options = new picker.DocumentSaveOptions();
+        if (suggestedName) { options.newFileNames = [suggestedName]; }
+        if (filters) { options.fileSuffixChoices = filters.split(';'); }
+        uris = await dialog.save(options);
+      } else {
+        const options = new picker.DocumentSelectOptions();
+        options.maxSelectNumber = multiple ? 100 : 1;
+        if (kind === 'folder') { options.selectMode = picker.DocumentSelectMode.FOLDER; }
+        if (filters) { options.fileSuffixFilters = filters.split(';'); }
+        uris = await dialog.select(options);
+      }
+      // 系统返回文件 URI。托管文件流和目录枚举需要本次授权对应的本地路径。
+      const paths = uris.map((uri: string) => new fileUri.FileUri(uri).path);
+      awaui.onFilePickerResult(id, JSON.stringify(paths), 0);
+    } catch (error) {
+      const code = (error as BusinessError).code;
+      awaui.onFilePickerResult(id, '[]', code || -1);
+    } finally {
+      if (this.pickerRequest === id) { this.pickerRequest = 0; }
+    }
+  }
+
   private registerHostCallbacks(): void {
     awaui.registerHostHandlers({
       showKeyboard: (keyboardType: number, enterKeyType: number, x: number, y: number, w: number, h: number) => {
@@ -819,49 +857,13 @@ export default class EntryAbility extends UIAbility {
         }
       },
       openFiles: (_title: string, filters: string, allowMultiple: boolean) => {
-        try {
-          const documentPicker = new picker.DocumentViewPicker(this.context);
-          const selectOptions = new picker.DocumentSelectOptions();
-          selectOptions.maxSelectNumber = allowMultiple ? 100 : 1;
-          if (filters && filters.length > 0) {
-            selectOptions.fileSuffixFilters = filters.split(';').filter((item: string) => item.length > 0);
-          }
-          documentPicker.select(selectOptions).then((uris: Array<string>) => {
-            AppStorage.setOrCreate('awaui_lastPickedFiles', uris);
-          }).catch(() => {
-          });
-        } catch {
-        }
+        this.pickDocuments('open', filters, allowMultiple);
       },
       saveFile: (_title: string, suggestedName: string, filters: string) => {
-        try {
-          const documentPicker = new picker.DocumentViewPicker(this.context);
-          const saveOptions = new picker.DocumentSaveOptions();
-          if (suggestedName && suggestedName.length > 0) {
-            saveOptions.newFileNames = [suggestedName];
-          }
-          if (filters && filters.length > 0) {
-            saveOptions.fileSuffixChoices = filters.split(';').filter((item: string) => item.length > 0);
-          }
-          documentPicker.save(saveOptions).then((uris: Array<string>) => {
-            AppStorage.setOrCreate('awaui_lastSavedFiles', uris);
-          }).catch(() => {
-          });
-        } catch {
-        }
+        this.pickDocuments('save', filters, false, suggestedName);
       },
       openFolder: (_title: string) => {
-        try {
-          const documentPicker = new picker.DocumentViewPicker(this.context);
-          const selectOptions = new picker.DocumentSelectOptions();
-          selectOptions.selectMode = picker.DocumentSelectMode.FOLDER;
-          selectOptions.maxSelectNumber = 1;
-          documentPicker.select(selectOptions).then((uris: Array<string>) => {
-            AppStorage.setOrCreate('awaui_lastPickedFolder', uris.length > 0 ? uris[0] : '');
-          }).catch(() => {
-          });
-        } catch {
-        }
+        this.pickDocuments('folder', '', false);
       },
       share: (title: string, text: string, uri: string, filePath: string) => {
         try {

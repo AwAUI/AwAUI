@@ -304,6 +304,8 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
         _trayIconProvider.DisposeAll();
         _notifications.Dispose();
         _dialogs.CompleteAllAsDismissed();
+        if (_hostBridge is Interop.OhosHostCallbacksBridge callbacks)
+            Interop.OhosFilePicker.Cancel(callbacks);
     }
 }
 
@@ -549,6 +551,15 @@ internal sealed class OhosStorageProvider : StorageProvider
     readonly OhosHostBridge _hostBridge;
 
     public OhosStorageProvider(OhosHostBridge hostBridge) => _hostBridge = hostBridge;
+
+    public override FilePickerCapabilities Capabilities => _hostBridge switch
+    {
+        Interop.OhosHostCallbacksBridge callbacks => callbacks.PickerCapabilities,
+        DefaultOhosHostBridge => FilePickerCapabilities.None,
+        _ => base.Capabilities,
+    };
+
+    public override bool IsSupported => Capabilities != FilePickerCapabilities.None;
 
     public override Task<IReadOnlyList<StorageFile>> OpenFilesAsync(FilePickerOptions options) =>
         _hostBridge.OpenFilesAsync(options ?? new FilePickerOptions());
