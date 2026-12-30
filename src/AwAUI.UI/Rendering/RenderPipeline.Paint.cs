@@ -200,30 +200,112 @@ public sealed partial class RenderPipeline
     int _recordedUnits;
     int _reusedUnits;
 
+    readonly List<HitClip> _materializeClipList = new(4);
+    readonly List<int> _materializeClipSrcIdx = new(4);
+    readonly List<HitRadii> _materializeRadiiList = new(4);
+    readonly List<int> _materializeRadiiSrcIdx = new(4);
+
     /// <summary>
     /// 一个录制单元的命中表快照。只在以下条件下缓存：录制期间没有发生「只有遍历才会产生的副作用」
     /// （替换内容可见性、背景滤镜读取范围、滚动条快路径候选），且所有条目的坐标空间与裁剪上下文都等于单元开始录制时的值。
     /// 表格以单元的 <see cref="DisplayList"/> 实例为键：缓存列表重录后键随之换新，失效条件与 DisplayList 缓存完全一致。
+    /// 底层数组保留在实例上供下次物化复用，避免滚动虚拟化时每帧重复分配 <see cref="HitEntry"/>[] / <see cref="HitClip"/>[] / <see cref="HitRadii"/>[]。
     /// </summary>
     internal sealed class UnitHitCache
     {
-        public UnitHitCache(DisplayList forList, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial, Point origin = default, bool hasInnerClip = false, bool isComplete = false)
-            => Set(forList, entries, startClip, startClipShape, nestedUnits, layeringSerial, origin, hasInnerClip, isComplete);
+        HitEntry[]? _entries;
+        HitClip[]? _localClips;
+        HitRadii[]? _localRadii;
+        HitMonotonicRange[]? _monotonicRanges;
+        HitMonotonicRun[]? _monotonicRuns;
+
+        public UnitHitCache(DisplayList forList, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial)
+            => SetMetadata(forList, startClip, startClipShape, nestedUnits, layeringSerial);
 
         /// <summary>
-        /// 改写快照（每个 <see cref="RenderBox"/> 复用一个实例，重录时不再分配）。<paramref name="entries"/> 为 null 表示
-        /// 录制时只留下元数据、不复制命中表：单元第一次被复用时才把遍历产生的条目物化进来（见 <see cref="MaterializeHits"/>）。
-        /// 每帧都重录的单元因此不再为永远不会重放的快照分配数组。
+        /// 改写元数据（每个 <see cref="RenderBox"/> 复用一个实例与底层数组，重录时不再分配）：
+        /// 录制时只留下元数据、不复制命中表；单元第一次被复用时才把遍历产生的条目物化进来（见 <see cref="MaterializeHits"/>）。
         /// </summary>
-        public void Set(DisplayList forList, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial,
-            Point origin = default, bool hasInnerClip = false, bool isComplete = false,
-            HitMonotonicRange[]? monotonicRanges = null, HitMonotonicRun[]? monotonicRuns = null,
-            HitClip[]? localClips = null, HitRadii[]? localRadii = null)
+        public void SetMetadata(DisplayList forList, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial)
         {
+            DropEntries();
             ForList = forList;
-            Entries = entries;
-            LocalClips = localClips;
-            LocalRadii = localRadii;
+            StartClip = startClip;
+            StartClipShape = startClipShape;
+            NestedUnits = nestedUnits;
+            LayeringSerial = layeringSerial;
+            Origin = default;
+            HasInnerClip = false;
+            IsComplete = false;
+        }
+
+        /// <summary>丢弃已物化的条目（保留元数据与底层数组，清空托管引用避免保留已卸载元素）：下次复用时遍历一次，再按当时的坐标重新物化。</summary>
+        public void DropEntries()
+        {
+            if (EntryCount > 0 && _entries is not null)
+                Array.Clear(_entries, 0, EntryCount);
+            HasEntries = false;
+            EntryCount = 0;
+            LocalClipCount = 0;
+            LocalRadiiCount = 0;
+            MonotonicRangeCount = 0;
+            MonotonicRunCount = 0;
+        }
+
+        /// <summary>使元数据失效但保留实例与底层数组，供下次录制复用。</summary>
+        public void Invalidate()
+        {
+            DropEntries();
+            ForList = null!;
+        }
+
+        public HitEntry[] RentEntriesBuffer(int count)
+        {
+            if (_entries is null || _entries.Length < count)
+                _entries = new HitEntry[count];
+            else if (count < EntryCount)
+                Array.Clear(_entries, count, EntryCount - count);
+            return _entries;
+        }
+
+        public HitClip[] RentLocalClipsBuffer(int count)
+        {
+            if (_localClips is null || _localClips.Length < count)
+                _localClips = new HitClip[count];
+            return _localClips;
+        }
+
+        public HitRadii[] RentLocalRadiiBuffer(int count)
+        {
+            if (_localRadii is null || _localRadii.Length < count)
+                _localRadii = new HitRadii[count];
+            return _localRadii;
+        }
+
+        public HitMonotonicRange[] RentMonotonicRangesBuffer(int count)
+        {
+            if (_monotonicRanges is null || _monotonicRanges.Length < count)
+                _monotonicRanges = new HitMonotonicRange[count];
+            return _monotonicRanges;
+        }
+
+        public HitMonotonicRun[] RentMonotonicRunsBuffer(int count)
+        {
+            if (_monotonicRuns is null || _monotonicRuns.Length < count)
+                _monotonicRuns = new HitMonotonicRun[count];
+            return _monotonicRuns;
+        }
+
+        public void CommitEntries(int entryCount, int localClipCount, int localRadiiCount, int monotonicRangeCount, int monotonicRunCount,
+            Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial,
+            Point origin, bool hasInnerClip, bool isComplete)
+        {
+            HasEntries = true;
+            EntryCount = entryCount;
+            LocalClipCount = localClipCount;
+            LocalRadiiCount = localRadiiCount;
+            MonotonicRangeCount = monotonicRangeCount;
+            MonotonicRunCount = monotonicRunCount;
             StartClip = startClip;
             StartClipShape = startClipShape;
             NestedUnits = nestedUnits;
@@ -231,29 +313,25 @@ public sealed partial class RenderPipeline
             Origin = origin;
             HasInnerClip = hasInnerClip;
             IsComplete = isComplete;
-            MonotonicRanges = monotonicRanges;
-            MonotonicRuns = monotonicRuns;
-        }
-
-        /// <summary>丢弃已物化的条目（保留元数据）：下次复用时遍历一次，再按当时的坐标重新物化。</summary>
-        public void DropEntries()
-        {
-            Entries = null;
-            LocalClips = null;
-            LocalRadii = null;
-            MonotonicRanges = null;
-            MonotonicRuns = null;
         }
 
         /// <summary>快照所属的录制结果：只有 <see cref="RenderBox.Cache"/> 仍是这份列表时快照才有效。</summary>
         public DisplayList ForList { get; private set; } = null!;
 
-        /// <summary>命中表条目的快照；null 表示尚未物化（第一次复用时填充）。</summary>
-        public HitEntry[]? Entries { get; private set; }
-        public HitClip[]? LocalClips { get; private set; }
-        public HitRadii[]? LocalRadii { get; private set; }
-        public HitMonotonicRange[]? MonotonicRanges { get; private set; }
-        public HitMonotonicRun[]? MonotonicRuns { get; private set; }
+        /// <summary>是否已物化命中表条目；false 表示尚未物化（第一次复用时填充）。</summary>
+        public bool HasEntries { get; private set; }
+        public int EntryCount { get; private set; }
+        public int LocalClipCount { get; private set; }
+        public int LocalRadiiCount { get; private set; }
+        public int MonotonicRangeCount { get; private set; }
+        public int MonotonicRunCount { get; private set; }
+
+        public ReadOnlySpan<HitEntry> EntriesSpan => _entries is not null ? _entries.AsSpan(0, EntryCount) : ReadOnlySpan<HitEntry>.Empty;
+        public ReadOnlySpan<HitClip> LocalClipsSpan => _localClips is not null ? _localClips.AsSpan(0, LocalClipCount) : ReadOnlySpan<HitClip>.Empty;
+        public ReadOnlySpan<HitRadii> LocalRadiiSpan => _localRadii is not null ? _localRadii.AsSpan(0, LocalRadiiCount) : ReadOnlySpan<HitRadii>.Empty;
+        public ReadOnlySpan<HitMonotonicRange> MonotonicRangesSpan => _monotonicRanges is not null ? _monotonicRanges.AsSpan(0, MonotonicRangeCount) : ReadOnlySpan<HitMonotonicRange>.Empty;
+        public ReadOnlySpan<HitMonotonicRun> MonotonicRunsSpan => _monotonicRuns is not null ? _monotonicRuns.AsSpan(0, MonotonicRunCount) : ReadOnlySpan<HitMonotonicRun>.Empty;
+
         public Rect StartClip { get; private set; }
         public RoundRect StartClipShape { get; private set; }
 
@@ -273,10 +351,10 @@ public sealed partial class RenderPipeline
         public int NestedUnits { get; private set; }
     }
 
-    static void SetHitCache(RenderBox b, DisplayList list, HitEntry[]? entries, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial)
+    static void SetHitCache(RenderBox b, DisplayList list, Rect startClip, RoundRect startClipShape, int nestedUnits, long layeringSerial)
     {
-        if (b.HitCache is { } cache) cache.Set(list, entries, startClip, startClipShape, nestedUnits, layeringSerial);
-        else b.HitCache = new UnitHitCache(list, entries, startClip, startClipShape, nestedUnits, layeringSerial);
+        if (b.HitCache is { } cache) cache.SetMetadata(list, startClip, startClipShape, nestedUnits, layeringSerial);
+        else b.HitCache = new UnitHitCache(list, startClip, startClipShape, nestedUnits, layeringSerial);
     }
 
     /// <summary>
@@ -1696,9 +1774,9 @@ public sealed partial class RenderPipeline
         {
             // 只记录元数据：条目在单元第一次被复用时才复制进缓存（见 MaterializeHits）。
             // 每帧都重录的单元因此不会为永远不会重放的快照分配 HitEntry[]。
-            SetHitCache(b, list, null, startClip, startClipShape, _recordedUnits + _reusedUnits - unitsStart, _layeringSerial);
+            SetHitCache(b, list, startClip, startClipShape, _recordedUnits + _reusedUnits - unitsStart, _layeringSerial);
         }
-        else b.HitCache = null;
+        else b.HitCache?.Invalidate();
         b.Cache = list;
         b.CacheLocalOrigin = local;
         b.CacheAbsoluteContent = absoluteStart != _absoluteContentSerial;
@@ -1773,12 +1851,12 @@ public sealed partial class RenderPipeline
         Rect startClip, RoundRect startClipShape, bool startSpaceNull)
     {
         if (GetHitCache(b) is not { } cache) return;
-        // 纯滚动帧里已有快照的单元每帧都在平移：不要每帧重新 new HitEntry[] 制造垃圾，等停滚后再按静止位置物化；
-        // 首次物化（Entries == null）仍照常执行，让无内部裁剪的局部原点单元在下一滚动帧立即走平移重放快路径。
-        if (_scrollRepaint && cache.Entries is not null && (cache.IsComplete || !ContainsRect(_cull, b.Ink)))
+        // 纯滚动帧里已有快照的单元每帧都在平移：不要每帧重新物化制造垃圾，等停滚后再按静止位置物化；
+        // 首次物化（!HasEntries）仍照常执行，让无内部裁剪的局部原点单元在下一滚动帧立即走平移重放快路径。
+        if (_scrollRepaint && cache.HasEntries && (cache.IsComplete || !ContainsRect(_cull, b.Ink)))
             return;
         // 若缓存已物化且坐标、裁剪与层叠代数均未变化则无需重复物化；滚动平移后允许按新原点重新物化，使停滚后恢复 O(1) 重放。
-        if (cache.Entries is not null
+        if (cache.HasEntries
             && cache.Origin.X == b.Border.X && cache.Origin.Y == b.Border.Y
             && cache.LayeringSerial == _layeringSerial
             && startClip.Equals(cache.StartClip)
@@ -1810,11 +1888,15 @@ public sealed partial class RenderPipeline
         }
 
         int count = hitEnd - hitStart;
-        var entries = new HitEntry[count];
-        List<HitClip>? localClipList = null;
-        List<int>? localClipSrcIdx = null;
-        List<HitRadii>? localRadiiList = null;
-        List<int>? localRadiiSrcIdx = null;
+        var entries = count > 0 ? cache.RentEntriesBuffer(count) : null;
+        var localClipList = _materializeClipList;
+        var localClipSrcIdx = _materializeClipSrcIdx;
+        var localRadiiList = _materializeRadiiList;
+        var localRadiiSrcIdx = _materializeRadiiSrcIdx;
+        localClipList.Clear();
+        localClipSrcIdx.Clear();
+        localRadiiList.Clear();
+        localRadiiSrcIdx.Clear();
         int lastSrcClip = -1, lastDstClip = 0;
         int lastSrcRadii = 0, lastDstRadii = 0;
 
@@ -1830,8 +1912,6 @@ public sealed partial class RenderPipeline
                 }
                 else
                 {
-                    localClipList ??= new List<HitClip>(4);
-                    localClipSrcIdx ??= new List<int>(4);
                     int found = -1;
                     for (int c = 0; c < localClipSrcIdx.Count; c++)
                         if (localClipSrcIdx[c] == h.ClipIndex) { found = c; break; }
@@ -1856,8 +1936,6 @@ public sealed partial class RenderPipeline
                 }
                 else
                 {
-                    localRadiiList ??= new List<HitRadii>(4);
-                    localRadiiSrcIdx ??= new List<int>(4);
                     int found = -1;
                     for (int r = 0; r < localRadiiSrcIdx.Count; r++)
                         if (localRadiiSrcIdx[r] == h.RadiiIndex) { found = r + 1; break; }
@@ -1873,22 +1951,33 @@ public sealed partial class RenderPipeline
                 }
             }
 
-            entries[i] = new HitEntry(h.Element, h.ShapeRect, localClipIdx, localRadiiIdx, h.PointerEventsNone, h.Space, h.ScrollbarAxis);
+            entries![i] = new HitEntry(h.Element, h.ShapeRect, localClipIdx, localRadiiIdx, h.PointerEventsNone, h.Space, h.ScrollbarAxis);
         }
 
-        HitMonotonicRange[]? cachedRanges = null;
-        HitMonotonicRun[]? cachedRuns = null;
+        int localClipCount = localClipList.Count;
+        if (localClipCount > 0)
+        {
+            var dst = cache.RentLocalClipsBuffer(localClipCount);
+            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(localClipList).CopyTo(dst);
+        }
+        int localRadiiCount = localRadiiList.Count;
+        if (localRadiiCount > 0)
+        {
+            var dst = cache.RentLocalRadiiBuffer(localRadiiCount);
+            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(localRadiiList).CopyTo(dst);
+        }
+
         int rangeCount = _hitMonotonicRanges.Count - rangeStart;
+        int totalRuns = 0;
         if (rangeCount > 0)
         {
-            int totalRuns = 0;
             for (int i = 0; i < rangeCount; i++)
             {
                 var r = _hitMonotonicRanges[rangeStart + i];
                 totalRuns += r.RunEnd - r.RunStart;
             }
-            cachedRanges = new HitMonotonicRange[rangeCount];
-            cachedRuns = new HitMonotonicRun[totalRuns];
+            var cachedRanges = cache.RentMonotonicRangesBuffer(rangeCount);
+            var cachedRuns = totalRuns > 0 ? cache.RentMonotonicRunsBuffer(totalRuns) : null;
             int runDst = 0;
             for (int i = 0; i < rangeCount; i++)
             {
@@ -1897,7 +1986,7 @@ public sealed partial class RenderPipeline
                 for (int k = r.RunStart; k < r.RunEnd; k++)
                 {
                     var run = _hitRuns[k];
-                    cachedRuns[runDst++] = new HitMonotonicRun(run.HitStart - hitStart, run.HitEnd - hitStart, run.Min, run.Max);
+                    cachedRuns![runDst++] = new HitMonotonicRun(run.HitStart - hitStart, run.HitEnd - hitStart, run.Min, run.Max);
                 }
                 cachedRanges[i] = new HitMonotonicRange(r.HitStart - hitStart, r.HitEnd - hitStart, dstStart, runDst, r.Axis);
             }
@@ -1905,24 +1994,24 @@ public sealed partial class RenderPipeline
 
         // 条目是本次遍历按当前层叠结构产生的：元数据以本次为准，下次即可直接重放。
         bool isComplete = ContainsRect(_cull, b.Ink);
-        cache.Set(cache.ForList, entries, startClip, startClipShape, _recordedUnits + _reusedUnits - unitsStart, _layeringSerial,
-            new Point(b.Border.X, b.Border.Y), hasInnerClip, isComplete, cachedRanges, cachedRuns,
-            localClipList?.ToArray(), localRadiiList?.ToArray());
+        cache.CommitEntries(count, localClipCount, localRadiiCount, rangeCount, totalRuns,
+            startClip, startClipShape, _recordedUnits + _reusedUnits - unitsStart, _layeringSerial,
+            new Point(b.Border.X, b.Border.Y), hasInnerClip, isComplete);
     }
 
-    int AppendHitClips(HitClip[] localClips)
+    int AppendHitClips(ReadOnlySpan<HitClip> localClips)
     {
         int baseIdx = _hitClips.Count;
         System.Runtime.InteropServices.CollectionsMarshal.SetCount(_hitClips, baseIdx + localClips.Length);
-        localClips.AsSpan().CopyTo(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitClips).Slice(baseIdx));
+        localClips.CopyTo(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitClips).Slice(baseIdx));
         return baseIdx;
     }
 
-    int AppendHitRadii(HitRadii[] localRadii)
+    int AppendHitRadii(ReadOnlySpan<HitRadii> localRadii)
     {
         int baseIdx = _hitRadii.Count;
         System.Runtime.InteropServices.CollectionsMarshal.SetCount(_hitRadii, baseIdx + localRadii.Length);
-        localRadii.AsSpan().CopyTo(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitRadii).Slice(baseIdx));
+        localRadii.CopyTo(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hitRadii).Slice(baseIdx));
         return baseIdx;
     }
 
@@ -1935,7 +2024,8 @@ public sealed partial class RenderPipeline
     {
         if (GetHitCache(b) is not { } cache) return false;
         // 尚未物化（录制时只留下元数据）：调用方完整遍历一次，再由 MaterializeHits 填充缓存。
-        if (cache.Entries is not { } replay) return false;
+        if (!cache.HasEntries) return false;
+        var replay = cache.EntriesSpan;
         if (cache.LayeringSerial != _layeringSerial) return false;
         if (_hitSpace is not null || !_hitClip.Equals(cache.StartClip) || !_hitClipShape.Equals(cache.StartClipShape)) return false;
         float dx = b.Border.X - cache.Origin.X;
@@ -1957,8 +2047,10 @@ public sealed partial class RenderPipeline
             }
         }
         int hitBase = _hits.Count;
-        if (cache.MonotonicRanges is { } cr && cache.MonotonicRuns is { } cRuns)
+        if (cache.MonotonicRangeCount > 0)
         {
+            var cr = cache.MonotonicRangesSpan;
+            var cRuns = cache.MonotonicRunsSpan;
             if (!moved)
             {
                 int runBase = _hitRuns.Count;
@@ -1989,9 +2081,9 @@ public sealed partial class RenderPipeline
                 }
             }
         }
-        int clipBase = cache.LocalClips is { } lc ? AppendHitClips(lc) : CurrentHitClipIndex();
-        int radiiBase = cache.LocalRadii is { } lr ? AppendHitRadii(lr) : 0;
-        bool hasLocalClips = cache.LocalClips is not null;
+        bool hasLocalClips = cache.LocalClipCount > 0;
+        int clipBase = hasLocalClips ? AppendHitClips(cache.LocalClipsSpan) : CurrentHitClipIndex();
+        int radiiBase = cache.LocalRadiiCount > 0 ? AppendHitRadii(cache.LocalRadiiSpan) : 0;
         int oldCount = _hits.Count;
         System.Runtime.InteropServices.CollectionsMarshal.SetCount(_hits, oldCount + replay.Length);
         var dstSpan = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_hits).Slice(oldCount);

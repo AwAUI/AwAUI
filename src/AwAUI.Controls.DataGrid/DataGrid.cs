@@ -67,13 +67,37 @@ public sealed partial class DataGrid : Control
     bool _recycleRows;
     int _overscan = 2;
     readonly VirtualizerSlotPool _rowSlotPool = new();
+    readonly Action<PointerEvent> _cellClickHandler;
+    readonly List<string> _columnCellStyles = new();
+    readonly List<double> _cachedCellStyleOffsets = new();
+    readonly List<double> _cachedCellStyleWidths = new();
+    readonly List<AttributeMap?[]> _columnCellAttrs = new();
+    double _cachedRowStyleWidth = double.NaN;
+    double _cachedRowStyleHeight = double.NaN;
+    string _rowStyleSuffix = "";
     Div? _cachedHeader;
     readonly List<double> _headerInputs = new(), _builtHeaderInputs = new();
     readonly List<object?> _headerInputRefs = new(), _builtHeaderInputRefs = new();
 
+    protected override string GlobalStyleSheet => """
+        :where(.aw-datagrid-row) {
+            position: absolute;
+            left: 0;
+            box-sizing: border-box;
+        }
+        :where(.aw-datagrid-cell) {
+            position: absolute;
+            top: 0;
+            height: 100%;
+            box-sizing: border-box;
+            overflow: clip;
+        }
+        """;
+
     public DataGrid()
     {
         _scrollController.Scrolled += OnScrolled;
+        _cellClickHandler = HandleCellElementClick;
     }
 
     // ------------------------------------------------------------ 内容
@@ -417,6 +441,8 @@ public sealed partial class DataGrid : Control
             x += widths[i];
         }
         double totalWidth = x;
+        EnsureCellStyleCache();
+        EnsureRowStyleSuffix(totalWidth, rowHeight);
 
         ComputeVisibleColumns(viewportWidth, ref _builtColumnStart, ref _builtColumnEnd);
 
@@ -692,20 +718,22 @@ public sealed partial class DataGrid : Control
     /// <summary>Builds the row element; called from <see cref="DataGridRow.Build"/>.</summary>
     internal Node BuildRowNode(DataGridRow row)
     {
-        double rowHeight = RowHeight > 0 && !double.IsInfinity(RowHeight) ? RowHeight : DefaultRowHeight;
         bool selected = row.IsSelected;
+        var rowAttrs = new AttributeMap(4)
+        {
+            ["part"] = "row",
+            ["aria-rowindex"] = (row.RowIndex + 2).ToString(CultureInfo.InvariantCulture),
+            ["aria-selected"] = selected ? "true" : "false",
+            ["data-selected"] = selected ? "true" : "false",
+        };
         var div = new Div
         {
             Key = _recycleRows && IsVirtualized ? null : Node.BoxKey(row.RowIndex),
             Class = "aw-datagrid-row",
-            Style = "position:absolute;left:0;top:" + Pixels(row.Top) + ";width:" + Pixels(TotalWidth)
-                + ";height:" + Pixels(rowHeight) + ";box-sizing:border-box;",
+            Style = string.Concat("top:", Pixels(row.Top), _rowStyleSuffix),
+            Role = Role.Row,
+            Attributes = rowAttrs,
         };
-        div.Role = Role.Row;
-        div.Attributes["part"] = "row";
-        div.Attributes["aria-rowindex"] = (row.RowIndex + 2).ToString(CultureInfo.InvariantCulture);
-        div.Attributes["aria-selected"] = selected ? "true" : "false";
-        div.Attributes["data-selected"] = selected ? "true" : "false";
 
         if (ShowsRowHeaders)
             div.Children.Add(BuildRowHeader(row.RowIndex, RowHeaderWidth));
@@ -715,22 +743,21 @@ public sealed partial class DataGrid : Control
             bool isCurrent = row.IsCurrentRow && column == row.CurrentColumn;
             bool isEditing = column == row.EditColumn;
             bool isInvalid = isEditing && row.IsEditInvalid;
-            int rowIndex = row.RowIndex;
-            int colIndex = column;
 
             var cellDiv = new Div
             {
                 Key = Node.BoxKey(column),
                 Class = "aw-datagrid-cell",
-                Style = "position:absolute;top:0;left:" + Pixels(_columnOffsets[column]) + ";width:" + Pixels(_columnWidths[column])
-                    + ";height:100%;box-sizing:border-box;overflow:clip;",
+                Style = _columnCellStyles[column],
+                Role = Role.Cell,
+                Attributes = GetCellAttributes(column, selected, isCurrent, isEditing, isInvalid),
                 Children =
                 {
                     new DataGridCell
                     {
                         Grid = this,
-                        RowIndex = rowIndex,
-                        ColumnIndex = colIndex,
+                        RowIndex = row.RowIndex,
+                        ColumnIndex = column,
                         Column = _columns[column],
                         Item = row.Item,
                         IsEditing = isEditing,
@@ -738,21 +765,87 @@ public sealed partial class DataGrid : Control
                         Revision = row.Revision,
                     },
                 },
-                OnClick = e => HandleCellClick(rowIndex, colIndex, e),
+                OnClick = _cellClickHandler,
             };
-            cellDiv.Role = Role.Cell;
-            cellDiv.Attributes["part"] = "cell";
-            cellDiv.Attributes["role"] = "gridcell";
-            cellDiv.Attributes["aria-colindex"] = (column + 1).ToString(CultureInfo.InvariantCulture);
-            cellDiv.Attributes["aria-selected"] = selected ? "true" : "false";
-            cellDiv.Attributes["data-selected"] = selected ? "true" : "false";
-            cellDiv.Attributes["data-current"] = isCurrent ? "true" : null;
-            cellDiv.Attributes["data-editing"] = isEditing ? "true" : null;
-            cellDiv.Attributes["data-invalid"] = isInvalid ? "true" : null;
-            cellDiv.Attributes["aria-invalid"] = isInvalid ? "true" : null;
             div.Children.Add(cellDiv);
         }
         return div;
+    }
+
+    void EnsureRowStyleSuffix(double totalWidth, double rowHeight)
+    {
+        if (_cachedRowStyleWidth.Equals(totalWidth) && _cachedRowStyleHeight.Equals(rowHeight)) return;
+        _cachedRowStyleWidth = totalWidth;
+        _cachedRowStyleHeight = rowHeight;
+        _rowStyleSuffix = ";width:" + Pixels(totalWidth) + ";height:" + Pixels(rowHeight) + ";";
+    }
+
+    void EnsureCellStyleCache()
+    {
+        int count = _columns.Count;
+        bool same = _columnCellStyles.Count == count;
+        if (same)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (!_cachedCellStyleOffsets[i].Equals(_columnOffsets[i]) || !_cachedCellStyleWidths[i].Equals(_columnWidths[i]))
+                {
+                    same = false;
+                    break;
+                }
+            }
+        }
+        if (same) return;
+
+        _columnCellStyles.Clear();
+        _cachedCellStyleOffsets.Clear();
+        _cachedCellStyleWidths.Clear();
+        for (int i = 0; i < count; i++)
+        {
+            double left = _columnOffsets[i];
+            double width = _columnWidths[i];
+            _cachedCellStyleOffsets.Add(left);
+            _cachedCellStyleWidths.Add(width);
+            _columnCellStyles.Add("left:" + Pixels(left) + ";width:" + Pixels(width) + ";");
+        }
+    }
+
+    AttributeMap GetCellAttributes(int columnIndex, bool isSelected, bool isCurrent, bool isEditing, bool isInvalid)
+    {
+        while (_columnCellAttrs.Count <= columnIndex)
+            _columnCellAttrs.Add(new AttributeMap?[16]);
+        int mask = (isSelected ? 1 : 0) | (isCurrent ? 2 : 0) | (isEditing ? 4 : 0) | (isInvalid ? 8 : 0);
+        var slot = _columnCellAttrs[columnIndex];
+        if (slot[mask] is { } cached) return cached;
+
+        int capacity = 5 + (isCurrent ? 1 : 0) + (isEditing ? 1 : 0) + (isInvalid ? 2 : 0);
+        var map = new AttributeMap(capacity)
+        {
+            ["part"] = "cell",
+            ["role"] = "gridcell",
+            ["aria-colindex"] = (columnIndex + 1).ToString(CultureInfo.InvariantCulture),
+            ["aria-selected"] = isSelected ? "true" : "false",
+            ["data-selected"] = isSelected ? "true" : "false",
+        };
+        if (isCurrent) map["data-current"] = "true";
+        if (isEditing) map["data-editing"] = "true";
+        if (isInvalid)
+        {
+            map["data-invalid"] = "true";
+            map["aria-invalid"] = "true";
+        }
+        return slot[mask] = map;
+    }
+
+    void HandleCellElementClick(PointerEvent e)
+    {
+        var cellEl = e.CurrentTarget;
+        if (cellEl is null) return;
+        if (!int.TryParse(cellEl.GetAttribute("aria-colindex"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int ariaCol) || ariaCol < 1)
+            return;
+        int rowIndex = FindRowIndexFromElement(cellEl);
+        if (rowIndex < 0) return;
+        HandleCellClick(rowIndex, ariaCol - 1, e);
     }
 
     /// <summary>Builds a cell's inner content; called from <see cref="DataGridCell.Build"/>.</summary>
@@ -1108,6 +1201,13 @@ public sealed partial class DataGrid : Control
         _cachedHeader = null;
         _builtHeaderInputs.Clear();
         _builtHeaderInputRefs.Clear();
+        _columnCellStyles.Clear();
+        _cachedCellStyleOffsets.Clear();
+        _cachedCellStyleWidths.Clear();
+        _columnCellAttrs.Clear();
+        _cachedRowStyleWidth = double.NaN;
+        _cachedRowStyleHeight = double.NaN;
+        _rowStyleSuffix = "";
         ResetItemLookup();
         for (int i = 0; i < _columns.Count; i++)
         {

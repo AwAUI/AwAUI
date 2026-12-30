@@ -301,4 +301,53 @@ public class DataGridVirtualizationTests
         h.Frame();
         Assert.Equal(new[] { "A:v2", "B:v2" }, GridTest.ColumnTexts(h, 0));
     }
+
+    [Fact]
+    public void Recycled_rows_use_fast_path_styles_and_shared_click_handler_resolves_recycled_coordinates()
+    {
+        // Issue #317: static positioning/box-sizing live in GlobalStyleSheet so row/cell inline styles hit
+        // CssInlineStyle's fast path, layout remains accurate without FluentTheme, and clicking a recycled cell
+        // resolves its updated logical row/column coordinates.
+        var grid = Grid(300, columns: 5);
+        grid.RowHeight = 30;
+        grid.HeaderHeight = 20;
+        grid.Overscan = 0;
+        grid.RecycleRows = true;
+        var h = new UIHarness(() => grid);
+
+        var row0 = GridTest.Rows(h)[0];
+        string? rowStyle = row0.GetAttribute("style");
+        Assert.NotNull(rowStyle);
+        Assert.StartsWith("top:", rowStyle, StringComparison.Ordinal);
+        Assert.DoesNotContain("position:", rowStyle, StringComparison.Ordinal);
+        Assert.DoesNotContain("box-sizing:", rowStyle, StringComparison.Ordinal);
+
+        var cell0 = GridTest.RowCells(h, 0)[1];
+        string? cellStyle = cell0.GetAttribute("style");
+        Assert.NotNull(cellStyle);
+        Assert.StartsWith("left:", cellStyle, StringComparison.Ordinal);
+        Assert.DoesNotContain("position:", cellStyle, StringComparison.Ordinal);
+        Assert.DoesNotContain("box-sizing:", cellStyle, StringComparison.Ordinal);
+        Assert.Equal(100, cell0.GetBoundingClientRect().Left - row0.GetBoundingClientRect().Left, 1);
+        Assert.Equal(100, cell0.GetBoundingClientRect().Width, 1);
+
+        var scroll = GridTest.GridRoot(h).ScrollController!;
+        for (int step = 1; step <= 8; step++)
+        {
+            scroll.JumpTo(new Point(0, step * 30 * 5));
+            h.Frame();
+        }
+
+        // Click a recycled row/cell after scrolling and verify hit-testing + shared click handler pick the right row/col.
+        var visibleRows = GridTest.Rows(h);
+        var targetRow = visibleRows[1];
+        int expectedRowIndex = GridTest.RowIndex(targetRow);
+        Assert.True(expectedRowIndex >= 35);
+        var targetCell = GridTest.RowCells(h, 1)[3];
+        h.Click(targetCell);
+
+        Assert.Equal(expectedRowIndex, grid.SelectedIndex);
+        Assert.Equal(expectedRowIndex, grid.CurrentRowIndex);
+        Assert.Equal(3, grid.CurrentColumnIndex);
+    }
 }
