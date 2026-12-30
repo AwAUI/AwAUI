@@ -130,7 +130,7 @@ internal static class Win32AccessibilityMapping
     public static bool IsEnabled(AccessibilityNodeSnapshot node) => !HasState(node, "disabled");
 
     public static bool IsKeyboardFocusable(AccessibilityNodeSnapshot node) =>
-        HasAction(node, AccessibilityActionKind.Focus);
+        HasAction(node, AccessibilityActionKind.Focus) || HasState(node, "focused");
 
     public static bool HasKeyboardFocus(AccessibilityNodeSnapshot node) => HasState(node, "focused");
 

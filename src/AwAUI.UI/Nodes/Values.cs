@@ -246,7 +246,7 @@ public readonly struct StyleValue : IEquatable<StyleValue>
 public sealed class AttributeMap : IReadOnlyList<KeyValuePair<string, string>>
 {
     const int IndexThreshold = 16;
-    readonly List<KeyValuePair<string, string>> _items = new();
+    readonly List<KeyValuePair<string, string>> _items;
     Dictionary<string, int>? _index;
     // 属性名指纹的缓存（见 NameFilter）；0 表示尚未计算（非空表的指纹不为 0）
     ulong _nameFilter;
@@ -265,12 +265,15 @@ public sealed class AttributeMap : IReadOnlyList<KeyValuePair<string, string>>
         }
     }
 
-    public AttributeMap() { }
+    public AttributeMap() => _items = new();
+
+    /// <summary>按预期容量初始化，避免已知条目数时的内部列表扩容。</summary>
+    public AttributeMap(int capacity) => _items = new(capacity);
 
     /// <summary>复制。</summary>
     public AttributeMap(AttributeMap? other)
     {
-        if (other is not null) _items.AddRange(other._items);
+        _items = other is not null ? new List<KeyValuePair<string, string>>(other._items) : new();
     }
 
     public int Count => _items.Count;
@@ -348,6 +351,7 @@ public sealed class AttributeMap : IReadOnlyList<KeyValuePair<string, string>>
     /// <summary>内容相等（与顺序无关）。</summary>
     internal static bool ContentEquals(AttributeMap? a, AttributeMap? b)
     {
+        if (ReferenceEquals(a, b)) return true;
         int ca = a?.Count ?? 0, cb = b?.Count ?? 0;
         if (ca != cb) return false;
         if (ca == 0) return true;

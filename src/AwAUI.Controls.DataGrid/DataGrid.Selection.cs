@@ -49,7 +49,7 @@ public sealed partial class DataGrid
             _hasRequestedSelectionItem = true;
             // SelectedIndex and SelectedItem are two views of the same selection; the item wins when both are supplied.
             _hasRequestedSelectionIndex = false;
-            Invalidate();
+            InvalidateRowState();
         }
     }
 
@@ -67,7 +67,7 @@ public sealed partial class DataGrid
             _requestedSelectionIndex = value;
             _hasRequestedSelectionIndex = true;
             _hasRequestedSelectionItem = false;
-            Invalidate();
+            InvalidateRowState();
         }
     }
 
@@ -184,13 +184,14 @@ public sealed partial class DataGrid
         return _byValue.TryGetValue(ValueKey(item), out index) ? index : -1;
     }
 
-    void ChangeSelection(Action change)
+    bool ChangeSelection(Action change)
     {
         int beforePrimary = _selection.SelectedIndex;
-        if (GridSelection.Apply(_selection, change) is not { } delta) return;
+        if (GridSelection.Apply(_selection, change) is not { } delta) return false;
         SelectionChanged?.Invoke(new GridRows(_displayItems).Event(_selection, delta));
         if (beforePrimary != _selection.SelectedIndex) SelectedIndexChanged?.Invoke(_selection.SelectedIndex);
-        Invalidate();
+        InvalidateRowState();
+        return true;
     }
 
     // No selection or anchor: most refreshes only need to follow the current row.

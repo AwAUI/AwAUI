@@ -180,7 +180,14 @@ public abstract class ElementNode : Node
     /// <item>快捷键：<c>aria-keyshortcuts</c>。</item>
     /// </list>
     /// </summary>
-    public AttributeMap Attributes => Extras.Attributes ??= new AttributeMap();
+    public AttributeMap Attributes
+    {
+        get => Extras.Attributes ??= new AttributeMap();
+        set
+        {
+            if (_extras is not null || value is not null) Extras.Attributes = value;
+        }
+    }
 
     internal AttributeMap? AttributesOrNull => _extras?.Attributes;
 
