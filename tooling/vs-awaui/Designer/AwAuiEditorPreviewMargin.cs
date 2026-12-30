@@ -486,7 +486,7 @@ namespace AwAUI.VisualStudio.Designer
             catch { }
         }
 
-        void OnNavigateToSource(string sourcePath)
+        void OnNavigateToSource(string sourcePath, int? sourceLine, int? sourceColumn)
         {
             ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
             {
@@ -499,6 +499,21 @@ namespace AwAUI.VisualStudio.Designer
                     if (!string.IsNullOrEmpty(normalizedTarget)
                         && string.Equals(normalizedTarget, normalizedCurrent, StringComparison.OrdinalIgnoreCase))
                     {
+                        if (sourceLine.HasValue)
+                        {
+                            ITextSnapshot snap = _host.TextView.TextSnapshot;
+                            if (snap.LineCount > 0)
+                            {
+                                int clampedLine = Math.Max(0, Math.Min(sourceLine.Value, snap.LineCount - 1));
+                                ITextSnapshotLine snapLine = snap.GetLineFromLineNumber(clampedLine);
+                                int clampedCol = Math.Max(0, Math.Min(sourceColumn ?? 0, snapLine.Length));
+                                SnapshotPoint targetPt = snapLine.Start + clampedCol;
+                                _host.TextView.Caret.MoveTo(targetPt);
+                                _host.TextView.ViewScroller.EnsureSpanVisible(
+                                    new SnapshotSpan(targetPt, 0),
+                                    EnsureSpanVisibleOptions.AlwaysCenter);
+                            }
+                        }
                         _host.TextView.VisualElement.Focus();
                         return;
                     }
@@ -506,7 +521,7 @@ namespace AwAUI.VisualStudio.Designer
                     {
                         AwAuiPackage? pkg = await AwAuiPackage.EnsureLoadedAsync();
                         if (pkg is not null)
-                            VsShellUtilities.OpenDocument(pkg, full, VSConstants.LOGVIEWID_Primary, out _, out _, out _);
+                            await pkg.NavigateToFilePositionAsync(full, sourceLine, sourceColumn);
                     }
                 }
                 catch { }

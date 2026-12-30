@@ -139,6 +139,16 @@ assert.ok(pkg.contributes?.grammars?.some((g) => g.language === 'awaui' && g.sco
 assert.ok(pkg.contributes?.configuration?.properties?.['awaui.lsp.path']);
 assert.ok(pkg.contributes?.keybindings?.some((k) => k.command === 'awaui.openPreview'), 'Missing keybinding for awaui.openPreview');
 assert.ok(pkg.contributes?.keybindings?.some((k) => k.command === 'awaui.hotReloadApply'), 'Missing keybinding for awaui.hotReloadApply');
+assert.ok(pkg.contributes?.commands?.some((c) => c.command === 'awaui.toggleCodeView'), 'Missing awaui.toggleCodeView command');
+assert.ok(pkg.contributes?.commands?.some((c) => c.command === 'awaui.openGeneratedCode'), 'Missing awaui.openGeneratedCode command');
+assert.ok(pkg.contributes?.commands?.some((c) => c.command === 'awaui.openCodeBehind'), 'Missing awaui.openCodeBehind command');
+assert.ok(
+    pkg.contributes?.keybindings?.some((k) => k.command === 'awaui.toggleCodeView' && k.key === 'f7' && k.when?.includes('!isInDiffEditor')),
+    'Missing non-conflicting F7 keybinding for awaui.toggleCodeView'
+);
+assert.ok(pkg.contributes?.menus?.['editor/context']?.some((m) => m.command === 'awaui.toggleCodeView'), 'Missing editor/context menu for awaui.toggleCodeView');
+assert.ok(pkg.contributes?.configuration?.properties?.['awaui.navigation.toggleTarget'], 'Missing awaui.navigation.toggleTarget setting');
+assert.ok(pkg.contributes?.configuration?.properties?.['awaui.navigation.openBeside'], 'Missing awaui.navigation.openBeside setting');
 
 // Validate .vscodeignore order and package-lock exclusion
 const vscodeignore = fs.readFileSync(path.join(root, '.vscodeignore'), 'utf8').split(/\r?\n/).map((l) => l.trim());

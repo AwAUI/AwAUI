@@ -57,6 +57,18 @@ public sealed record LspPrepareRenameResult(LspRange Range, string Placeholder);
 
 public readonly record struct LspTextChange(LspRange? Range, string Text);
 
+public sealed record AwAuiFormatTextResult(bool Ok, bool Changed, string Formatted, string? Error = null);
+
+public sealed record AwAuiNavigationResult(
+    bool Found,
+    string? Uri = null,
+    LspRange? Range = null,
+    string? Kind = null,
+    bool IsGenerated = false,
+    string? SourceUri = null,
+    string? Label = null,
+    string? Reason = null);
+
 internal static class LspSymbolKind
 {
     public const int File = 1;

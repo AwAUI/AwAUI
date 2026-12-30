@@ -38,6 +38,10 @@
             language="AwAUI"
             implementationClass="com.awaui.rider.lang.AwAuiCommenter" />
 
+        <formattingService
+            implementation="com.awaui.rider.lang.AwAuiFormattingService"
+            order="first" />
+
         <projectViewNestingRulesProvider
             implementation="com.awaui.rider.lang.AwAuiFileNestingRulesProvider" />
 
@@ -56,9 +60,38 @@
         <notificationGroup
             id="AwAUI.HotReload"
             displayType="BALLOON" />
+
+        <notificationGroup
+            id="AwAUI.Formatting"
+            displayType="BALLOON" />
     </extensions>
 
     <actions>
+        <action
+            id="AwAUI.ToggleCodeView"
+            class="com.awaui.rider.lang.AwAuiToggleCodeViewAction"
+            text="Toggle AwAUI Markup / Generated View"
+            description="Toggle between .awaui markup and its generated C# or code-behind view while preserving caret context">
+            <add-to-group group-id="GoToCodeGroup" anchor="last" />
+            <add-to-group group-id="EditorPopupMenu" anchor="last" />
+            <keyboard-shortcut keymap="$default" first-keystroke="F7" />
+        </action>
+        <action
+            id="AwAUI.OpenGeneratedCode"
+            class="com.awaui.rider.lang.AwAuiOpenGeneratedCodeAction"
+            text="View Generated AwAUI C# Code"
+            description="Open the generated C# projection for this .awaui component at the corresponding member/line">
+            <add-to-group group-id="GoToCodeGroup" anchor="last" />
+            <add-to-group group-id="EditorPopupMenu" anchor="last" />
+        </action>
+        <action
+            id="AwAUI.OpenCodeBehind"
+            class="com.awaui.rider.lang.AwAuiOpenCodeBehindAction"
+            text="Switch to AwAUI Code-Behind (.awaui.cs)"
+            description="Navigate to the sibling .awaui.cs partial class file for this component">
+            <add-to-group group-id="GoToCodeGroup" anchor="last" />
+            <add-to-group group-id="EditorPopupMenu" anchor="last" />
+        </action>
         <action
             id="AwAUI.ApplyHotReload"
             class="com.awaui.rider.hotreload.AwAuiApplyHotReloadAction"

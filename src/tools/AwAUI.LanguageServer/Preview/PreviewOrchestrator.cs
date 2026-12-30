@@ -446,7 +446,116 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
         }
 
         string payload = System.Text.Encoding.UTF8.GetString(ms.ToArray());
-        return await SendWorkerRequestAsync(id, payload, ct).ConfigureAwait(false);
+        string reply = await SendWorkerRequestAsync(id, payload, ct).ConfigureAwait(false);
+        return EnrichInspectReplyWithSourceLocation(reply, sessionId);
+    }
+
+    string EnrichInspectReplyWithSourceLocation(string replyJson, string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(replyJson)
+            || !replyJson.Contains("\"inspectResult\"", StringComparison.Ordinal))
+        {
+            return replyJson;
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(replyJson);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return replyJson;
+            if (!root.TryGetProperty("type", out var typeEl) || !string.Equals(typeEl.GetString(), "inspectResult", StringComparison.Ordinal))
+                return replyJson;
+            if (!root.TryGetProperty("info", out var infoEl) || infoEl.ValueKind != JsonValueKind.Object)
+                return replyJson;
+            if (!infoEl.TryGetProperty("Found", out var foundEl) || foundEl.ValueKind != JsonValueKind.True)
+                return replyJson;
+            if (!infoEl.TryGetProperty("SourcePath", out var srcEl) || srcEl.ValueKind != JsonValueKind.String)
+                return replyJson;
+
+            string? sourcePath = srcEl.GetString();
+            if (string.IsNullOrWhiteSpace(sourcePath))
+                return replyJson;
+
+            string? resolvedPath = ResolveInspectSourcePath(sourcePath!, sessionId);
+            if (string.IsNullOrEmpty(resolvedPath))
+                return replyJson;
+
+            string? tag = infoEl.TryGetProperty("Tag", out var tagEl) && tagEl.ValueKind == JsonValueKind.String ? tagEl.GetString() : null;
+            string? id = infoEl.TryGetProperty("Id", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
+            string? classes = infoEl.TryGetProperty("Classes", out var clsEl) && clsEl.ValueKind == JsonValueKind.String ? clsEl.GetString() : null;
+            string? textPreview = infoEl.TryGetProperty("TextPreview", out var txtEl) && txtEl.ValueKind == JsonValueKind.String ? txtEl.GetString() : null;
+            int tagOcc = infoEl.TryGetProperty("TagOccurrenceIndex", out var occEl) && occEl.TryGetInt32(out int ov) ? ov : -1;
+
+            LspPosition? loc = _languageService.TryLocateElementInMarkup(resolvedPath!, tag, id, classes, textPreview, tagOcc);
+            if (loc is null)
+                return replyJson;
+
+            using var outMs = new MemoryStream();
+            using (var w = new Utf8JsonWriter(outMs))
+            {
+                w.WriteStartObject();
+                foreach (JsonProperty prop in root.EnumerateObject())
+                {
+                    if (!string.Equals(prop.Name, "info", StringComparison.Ordinal))
+                    {
+                        prop.WriteTo(w);
+                        continue;
+                    }
+                    w.WritePropertyName("info");
+                    w.WriteStartObject();
+                    foreach (JsonProperty ip in infoEl.EnumerateObject())
+                    {
+                        if (ip.Name is "SourceLine" or "SourceColumn") continue;
+                        ip.WriteTo(w);
+                    }
+                    w.WriteNumber("SourceLine", loc.Value.Line);
+                    w.WriteNumber("SourceColumn", loc.Value.Character);
+                    w.WriteEndObject();
+                }
+                w.WriteEndObject();
+            }
+            return System.Text.Encoding.UTF8.GetString(outMs.ToArray());
+        }
+        catch
+        {
+            return replyJson;
+        }
+    }
+
+    string? ResolveInspectSourcePath(string sourcePath, string sessionId)
+    {
+        if (Path.IsPathRooted(sourcePath))
+            return File.Exists(sourcePath) ? sourcePath : null;
+
+        if (_sessions.TryGetValue(sessionId, out SessionRecord? rec) && !string.IsNullOrWhiteSpace(rec.Uri))
+        {
+            string? sessionFile = AwAuiLanguageService.TryGetLocalPath(rec.Uri);
+            if (!string.IsNullOrEmpty(sessionFile))
+            {
+                ProjectContext? proj = _languageService.Workspace.GetOrLoadProjectForFile(sessionFile);
+                if (proj is not null && !string.IsNullOrEmpty(proj.ProjectDir))
+                {
+                    string fromProj = Path.Combine(proj.ProjectDir, sourcePath);
+                    if (File.Exists(fromProj)) return Path.GetFullPath(fromProj);
+                }
+
+                string? dir = Path.GetDirectoryName(sessionFile);
+                while (!string.IsNullOrEmpty(dir))
+                {
+                    string candidate = Path.Combine(dir!, sourcePath);
+                    if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+                    dir = Path.GetDirectoryName(dir);
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_languageService.WorkspaceRoot))
+        {
+            string fromRoot = Path.Combine(_languageService.WorkspaceRoot!, sourcePath);
+            if (File.Exists(fromRoot)) return Path.GetFullPath(fromRoot);
+        }
+
+        return null;
     }
 
     public async Task<string> ApplyLiveEditAsync(string uri, string? textOverride, CancellationToken ct, string sessionId = "default")

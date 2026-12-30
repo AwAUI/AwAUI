@@ -157,7 +157,7 @@ namespace AwAUI.VisualStudio.Designer
             });
         }
 
-        void OnNavigateToSource(string sourcePath)
+        void OnNavigateToSource(string sourcePath, int? sourceLine, int? sourceColumn)
         {
             ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
             {
@@ -171,7 +171,7 @@ namespace AwAUI.VisualStudio.Designer
                     {
                         AwAuiPackage? pkg = await AwAuiPackage.EnsureLoadedAsync();
                         if (pkg is not null)
-                            VsShellUtilities.OpenDocument(pkg, target, VSConstants.LOGVIEWID_Primary, out _, out _, out _);
+                            await pkg.NavigateToFilePositionAsync(target, sourceLine, sourceColumn);
                     }
                 }
                 catch { }

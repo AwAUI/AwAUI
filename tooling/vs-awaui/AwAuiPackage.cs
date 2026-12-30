@@ -12,6 +12,8 @@ using EnvDTE;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
+using Microsoft.VisualStudio.TextManager.Interop;
+using Newtonsoft.Json.Linq;
 
 namespace AwAUI.VisualStudio
 {
@@ -39,6 +41,9 @@ namespace AwAUI.VisualStudio
         public const int OpenPreviewFromEditorCommandId = 0x0101;
         public const int ApplyHotReloadCommandId = 0x0102;
         public const int CopyHotReloadEnvCommandId = 0x0103;
+        public const int ToggleCodeViewCommandId = 0x0104;
+        public const int OpenGeneratedCodeCommandId = 0x0105;
+        public const int OpenCodeBehindCommandId = 0x0106;
 
         public static AwAuiPackage? Current { get; private set; }
 
@@ -108,6 +113,163 @@ namespace AwAUI.VisualStudio
 
                 mcs.AddCommand(new MenuCommand((_, _) => _ = _hotReloadMonitor.ApplyActiveDocumentAsync(), new CommandID(CommandSetGuid, ApplyHotReloadCommandId)));
                 mcs.AddCommand(new MenuCommand((_, _) => _ = _hotReloadMonitor.CopyDebugEnvVarsToClipboardAsync(), new CommandID(CommandSetGuid, CopyHotReloadEnvCommandId)));
+
+                var toggleViewCmd = new OleMenuCommand(
+                    (_, _) => _ = ToggleCodeViewAsync(dte, "auto"),
+                    new CommandID(CommandSetGuid, ToggleCodeViewCommandId));
+                toggleViewCmd.BeforeQueryStatus += (sender, _) =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    if (sender is OleMenuCommand cmd)
+                    {
+                        string? activePath = dte?.ActiveDocument?.FullName;
+                        bool supported = IsAwAuiNavigationFile(activePath);
+                        cmd.Visible = supported;
+                        cmd.Enabled = supported;
+                    }
+                };
+                mcs.AddCommand(toggleViewCmd);
+
+                var openGenCmd = new OleMenuCommand(
+                    (_, _) => _ = ToggleCodeViewAsync(dte, "generated"),
+                    new CommandID(CommandSetGuid, OpenGeneratedCodeCommandId));
+                openGenCmd.BeforeQueryStatus += (sender, _) =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    if (sender is OleMenuCommand cmd)
+                    {
+                        string? activePath = dte?.ActiveDocument?.FullName;
+                        bool supported = AwAuiPreviewFileHelper.IsAwAuiFile(activePath) || IsAwAuiCodeBehindFile(activePath);
+                        cmd.Visible = supported;
+                        cmd.Enabled = supported;
+                    }
+                };
+                mcs.AddCommand(openGenCmd);
+
+                var openCbCmd = new OleMenuCommand(
+                    (_, _) => _ = ToggleCodeViewAsync(dte, "codeBehind"),
+                    new CommandID(CommandSetGuid, OpenCodeBehindCommandId));
+                openCbCmd.BeforeQueryStatus += (sender, _) =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    if (sender is OleMenuCommand cmd)
+                    {
+                        string? activePath = dte?.ActiveDocument?.FullName;
+                        bool supported = HasSiblingCodeBehindFile(activePath) || IsAwAuiGeneratedFile(activePath);
+                        cmd.Visible = supported;
+                        cmd.Enabled = supported;
+                    }
+                };
+                mcs.AddCommand(openCbCmd);
+            }
+        }
+
+        static bool IsAwAuiCodeBehindFile(string? filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath) || !filePath!.EndsWith(".awaui.cs", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return File.Exists(filePath.Substring(0, filePath.Length - 3));
+        }
+
+        static bool HasSiblingCodeBehindFile(string? filePath) =>
+            AwAuiPreviewFileHelper.IsAwAuiFile(filePath) && File.Exists(filePath + ".cs");
+
+        static bool IsAwAuiGeneratedFile(string? filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) return false;
+            if (filePath!.EndsWith(".awaui.g.cs", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!filePath.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)) return false;
+            string? liveText = AwAuiBuildSyncService.TryGetOpenBufferText(filePath);
+            if (!string.IsNullOrEmpty(liveText))
+            {
+                string head = liveText!.Length > 4096 ? liveText.Substring(0, 4096) : liveText;
+                return head.IndexOf(".awaui\"", StringComparison.OrdinalIgnoreCase) >= 0
+                    || (head.IndexOf("ComponentSource(", StringComparison.Ordinal) >= 0
+                        && head.IndexOf(".awaui", StringComparison.OrdinalIgnoreCase) >= 0);
+            }
+            return false;
+        }
+
+        static bool IsAwAuiNavigationFile(string? filePath) =>
+            AwAuiPreviewFileHelper.IsAwAuiFile(filePath)
+            || IsAwAuiCodeBehindFile(filePath)
+            || IsAwAuiGeneratedFile(filePath);
+
+        public async Task ToggleCodeViewAsync(DTE? dte, string target)
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            string? activePath = dte?.ActiveDocument?.FullName;
+            if (string.IsNullOrWhiteSpace(activePath) || !IsAwAuiNavigationFile(activePath))
+                return;
+
+            int line = 0;
+            int col = 0;
+            if (dte?.ActiveDocument?.Selection is TextSelection sel && sel.ActivePoint is not null)
+            {
+                line = Math.Max(0, sel.ActivePoint.Line - 1);
+                col = Math.Max(0, sel.ActivePoint.LineCharOffset - 1);
+            }
+
+            string? liveText = AwAuiBuildSyncService.TryGetOpenBufferText(activePath!);
+            JObject? reply;
+            try
+            {
+                reply = await AwAuiRpcService.Instance
+                    .ToggleViewAsync(activePath!, line, col, liveText, target, DisposalToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                AwAuiOutputLog.Warn("Nav", $"ToggleCodeViewAsync failed: {ex.Message}");
+                return;
+            }
+
+            if (reply?["found"]?.Value<bool>() != true)
+                return;
+
+            string? uriStr = reply["uri"]?.ToString();
+            if (string.IsNullOrWhiteSpace(uriStr))
+                return;
+
+            string targetPath = Uri.TryCreate(uriStr, UriKind.Absolute, out Uri? parsedUri) && parsedUri.IsFile
+                ? parsedUri.LocalPath
+                : uriStr!;
+            if (!File.Exists(targetPath))
+                return;
+
+            int? targetLine = reply["range"]?["start"]?["line"]?.Value<int?>();
+            int? targetCol = reply["range"]?["start"]?["character"]?.Value<int?>();
+            await NavigateToFilePositionAsync(targetPath, targetLine, targetCol);
+        }
+
+        public async Task NavigateToFilePositionAsync(string filePath, int? line, int? column)
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+                return;
+
+            VsShellUtilities.OpenDocument(this, filePath, VSConstants.LOGVIEWID_Primary, out _, out _, out IVsWindowFrame? frame);
+            if (frame is null)
+                return;
+
+            ErrorHandler.ThrowOnFailure(frame.Show());
+            if (line.HasValue)
+            {
+                IVsTextView? textView = VsShellUtilities.GetTextView(frame);
+                if (textView is not null)
+                {
+                    int targetLine = Math.Max(0, line.Value);
+                    int targetCol = Math.Max(0, column ?? 0);
+                    if (ErrorHandler.Succeeded(textView.GetBuffer(out IVsTextLines lines)) && lines is not null)
+                    {
+                        if (ErrorHandler.Succeeded(lines.GetLineCount(out int lineCount)) && lineCount > 0)
+                            targetLine = Math.Min(targetLine, lineCount - 1);
+                        if (ErrorHandler.Succeeded(lines.GetLengthOfLine(targetLine, out int lineLen)))
+                            targetCol = Math.Min(targetCol, Math.Max(0, lineLen));
+                    }
+                    textView.SetCaretPos(targetLine, targetCol);
+                    textView.CenterLines(targetLine, 1);
+                }
             }
         }
 

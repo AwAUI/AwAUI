@@ -112,6 +112,8 @@ class AwAuiPreviewFileEditor(
     @Volatile private var inspectMode = false
     @Volatile private var inspectRect: Rectangle? = null
     @Volatile private var lastSourcePath: String? = null
+    @Volatile private var lastSourceLine: Int? = null
+    @Volatile private var lastSourceColumn: Int? = null
     @Volatile private var moveInFlight = false
     @Volatile private var activeVariantId: String? = null
     private var pendingLiveUpdate: ScheduledFuture<*>? = null
@@ -160,7 +162,7 @@ class AwAuiPreviewFileEditor(
                     requestFocusInWindow()
                     val sourcePath = lastSourcePath
                     if (inspectMode && sourcePath != null) {
-                        jumpToSource(sourcePath)
+                        jumpToSource(sourcePath, lastSourceLine, lastSourceColumn)
                         return
                     }
                     sendCommand(mapOf("cmd" to "pointer", "kind" to "down", "x" to e.x, "y" to e.y, "button" to (e.button - 1), "buttons" to 1))
@@ -176,6 +178,8 @@ class AwAuiPreviewFileEditor(
                     if (inspectMode) {
                         inspectRect = null
                         lastSourcePath = null
+                        lastSourceLine = null
+                        lastSourceColumn = null
                         repaint()
                     } else {
                         sendCommand(mapOf("cmd" to "pointer", "kind" to "leave", "x" to e.x, "y" to e.y, "button" to -1, "buttons" to 0))
@@ -398,15 +402,20 @@ class AwAuiPreviewFileEditor(
                 val h = info.get("Height")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
                 inspectRect = Rectangle(x, y, w, h)
                 lastSourcePath = info.get("SourcePath")?.takeIf { !it.isJsonNull }?.asString
+                lastSourceLine = info.get("SourceLine")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt
+                lastSourceColumn = info.get("SourceColumn")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asInt
                 val tag = info.get("Tag")?.takeIf { !it.isJsonNull }?.asString ?: ""
                 val componentName = info.get("ComponentName")?.takeIf { !it.isJsonNull }?.asString ?: ""
+                val lineSuffix = lastSourceLine?.let { ":${it + 1}" } ?: ""
                 SwingUtilities.invokeLater {
-                    statusLabel.text = if (componentName.isNotEmpty()) "<$tag> $componentName" else "<$tag>"
+                    statusLabel.text = if (componentName.isNotEmpty()) "<$tag> $componentName$lineSuffix" else "<$tag>$lineSuffix"
                     canvasPanel.repaint()
                 }
             } else {
                 inspectRect = null
                 lastSourcePath = null
+                lastSourceLine = null
+                lastSourceColumn = null
                 SwingUtilities.invokeLater {
                     canvasPanel.repaint()
                 }
@@ -467,13 +476,18 @@ class AwAuiPreviewFileEditor(
         }
     }
 
-    private fun jumpToSource(sourcePath: String) {
+    private fun jumpToSource(sourcePath: String, sourceLine: Int? = null, sourceColumn: Int? = null) {
         ApplicationManager.getApplication().executeOnPooledThread {
             val resolved = resolveSourceFile(sourcePath) ?: return@executeOnPooledThread
             val vf = LocalFileSystem.getInstance().findFileByNioFile(resolved.toPath()) ?: return@executeOnPooledThread
             ApplicationManager.getApplication().invokeLater {
                 if (!project.isDisposed) {
-                    OpenFileDescriptor(project, vf).navigate(true)
+                    val descriptor = if (sourceLine != null) {
+                        OpenFileDescriptor(project, vf, sourceLine.coerceAtLeast(0), (sourceColumn ?: 0).coerceAtLeast(0))
+                    } else {
+                        OpenFileDescriptor(project, vf)
+                    }
+                    descriptor.navigate(true)
                 }
             }
         }

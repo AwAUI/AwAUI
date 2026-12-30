@@ -1254,7 +1254,7 @@ public static class CSharpEmitter
                             "), global::System.Globalization.CultureInfo.InvariantCulture).ToLowerInvariant();", a.Span.Start);
                     }
                     else
-                        AttrLine(a, key + StringValue(value) + ";");
+                        EmitStringConcat(a, key, value, ";");
                     break;
                 }
                 case RuntimeAttrKind.String:
@@ -1361,7 +1361,7 @@ public static class CSharpEmitter
             }
             else
             {
-                AttrLine(a, $"{target} = {StringValue(value)};");
+                EmitStringConcat(a, target + " = ", value, ";");
             }
         }
 
@@ -1379,7 +1379,57 @@ public static class CSharpEmitter
                 Mapped(prefix, code, offset, ")).Text;");
             }
             else
-                AttrLine(a, prefix + StringValue(value) + ")).Text;");
+                EmitStringConcat(a, prefix, value, ")).Text;");
+        }
+
+        void EmitStringConcat(AttributeSyntax a, string prefix, AttributeValueSyntax value, string suffix)
+        {
+            if (_sourceMappings == null || value.Parts.Count == 0)
+            {
+                AttrLine(a, prefix + StringValue(value) + suffix);
+                return;
+            }
+
+            var sb = new StringBuilder();
+            var exprMaps = new List<(TextSpan AwauiSpan, int RelStart, int Length)>();
+            sb.Append(prefix);
+            int partIndex = 0;
+            if (value.Parts[0] is ExpressionSyntax)
+            {
+                sb.Append("\"\"");
+                partIndex++;
+            }
+            foreach (var p in value.Parts)
+            {
+                if (partIndex > 0) sb.Append(" + ");
+                if (p is AttributeLiteralSyntax l)
+                {
+                    sb.Append(Literal(l.Value));
+                }
+                else if (p is ExpressionSyntax e)
+                {
+                    var (code, offset) = ExpressionToken(e);
+                    sb.Append('(');
+                    int relStart = sb.Length;
+                    sb.Append(code);
+                    if (offset >= 0 && code.Length > 0)
+                        exprMaps.Add((new TextSpan(offset, code.Length), relStart, code.Length));
+                    sb.Append(')');
+                }
+                partIndex++;
+            }
+            sb.Append(suffix);
+
+            Map(a.Span.Start);
+            int lineStart = _sb.Length;
+            Line(sb.ToString());
+            int contentStart = lineStart + _indent * 4;
+            for (int i = 0; i < exprMaps.Count; i++)
+            {
+                var m = exprMaps[i];
+                Record(m.AwauiSpan, contentStart + m.RelStart, m.Length, SourceMappingKind.AttributeValueExpression);
+            }
+            Hidden();
         }
 
         // ------------------------------------------------------------ 组件

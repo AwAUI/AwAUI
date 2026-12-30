@@ -75,7 +75,8 @@ public sealed record PreviewInspectResult(
     double PaddingRight = 0,
     double PaddingBottom = 0,
     double PaddingLeft = 0,
-    string? TextPreview = null);
+    string? TextPreview = null,
+    int TagOccurrenceIndex = -1);
 
 /// <summary>Hierarchical visual tree node exported to IDE Document Outline panels (e.g. Visual Studio Ctrl+Alt+T).</summary>
 public sealed record PreviewVisualNode(
@@ -622,12 +623,13 @@ public sealed class PreviewSession : IDisposable
             Children: children);
     }
 
-    static PreviewInspectResult BuildInspectResult(Element hit)
+    PreviewInspectResult BuildInspectResult(Element hit)
     {
         Rect rect = hit.GetBoundingClientRect();
         Component? owner = hit.Owner;
         string? compName = owner?.GetType().Name;
         string? srcPath = owner?.GetType().GetCustomAttribute<ComponentSourceAttribute>()?.Path;
+        int tagOccurrenceIndex = ComputeOwnerTagOccurrenceIndex(_host.Root.RootElement, hit, owner);
         string classes = hit.Classes.Count > 0 ? string.Join(" ", hit.Classes) : string.Empty;
         var cs = hit.ComputedStyle;
         float basis = rect.Width > 0 ? rect.Width : 0f;
@@ -668,7 +670,37 @@ public sealed class PreviewSession : IDisposable
             PaddingRight: pRight,
             PaddingBottom: pBottom,
             PaddingLeft: pLeft,
-            TextPreview: textPreview);
+            TextPreview: textPreview,
+            TagOccurrenceIndex: tagOccurrenceIndex);
+    }
+
+    static int ComputeOwnerTagOccurrenceIndex(Element? root, Element target, Component? owner)
+    {
+        if (root is null || owner is null || string.IsNullOrEmpty(target.Tag))
+            return -1;
+        int count = 0;
+        bool found = false;
+        void Walk(Element current)
+        {
+            if (found) return;
+            if (ReferenceEquals(current, target))
+            {
+                found = true;
+                return;
+            }
+            if (ReferenceEquals(current.Owner, owner)
+                && string.Equals(current.Tag, target.Tag, StringComparison.OrdinalIgnoreCase))
+            {
+                count++;
+            }
+            foreach (Element child in current.Children)
+            {
+                Walk(child);
+                if (found) return;
+            }
+        }
+        Walk(root);
+        return found ? count : -1;
     }
 
     Node ApplyAssemblyPreviewHost(Assembly asm, Node rootNode)

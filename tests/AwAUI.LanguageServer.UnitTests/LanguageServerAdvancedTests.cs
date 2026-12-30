@@ -1266,6 +1266,369 @@ public class LanguageServerAdvancedTests
         Assert.Contains(decoded, t => t.Type == 14 && t.Text == "12px");
     }
 
+    [Fact]
+    public async Task AwAuiFormatDocumentRpc_FormatsUnsavedBuffersRespectsIndentAndRejectsSyntaxErrors()
+    {
+        var clientToServer = new Pipe();
+        var serverToClient = new Pipe();
+
+        using var serverTransport = new JsonRpcTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream());
+        using var clientTransport = new JsonRpcTransport(serverToClient.Reader.AsStream(), clientToServer.Writer.AsStream());
+
+        var server = new LanguageServer(serverTransport);
+        Task<int> serverTask = server.RunAsync();
+
+        static async Task SendAsync(JsonRpcTransport transport, string json)
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            await transport.WriteMessageAsync(w => doc.RootElement.WriteTo(w));
+        }
+
+        await SendAsync(clientTransport, """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}""");
+        using (JsonDocument? initResp = await clientTransport.ReadMessageAsync())
+        {
+            Assert.NotNull(initResp);
+            Assert.True(initResp!.RootElement.GetProperty("result").GetProperty("capabilities").GetProperty("documentFormattingProvider").GetBoolean());
+        }
+
+        // 1. Format unsaved document directly without didOpen (Rider AsyncDocumentFormattingService path)
+        await SendAsync(clientTransport, """{"jsonrpc":"2.0","id":2,"method":"awaui/formatDocument","params":{"uri":"file:///RiderFormat.awaui","text":"<div class=\"card\"><text>Hi</text></div>","tabSize":2,"insertSpaces":true}}""");
+        using (JsonDocument? fmtResp = await clientTransport.ReadMessageAsync())
+        {
+            Assert.NotNull(fmtResp);
+            JsonElement res = fmtResp!.RootElement.GetProperty("result");
+            Assert.True(res.GetProperty("ok").GetBoolean());
+            Assert.True(res.GetProperty("changed").GetBoolean());
+            Assert.Equal("<div class=\"card\">\n  <text>Hi</text>\n</div>\n", res.GetProperty("formatted").GetString());
+        }
+
+        // 2. Tabs + CRLF preservation + already-formatted idempotency
+        await SendAsync(clientTransport, """{"jsonrpc":"2.0","id":3,"method":"awaui/formatDocument","params":{"uri":"file:///RiderTabs.awaui","text":"<div>\r\n\t<text>Hi</text>\r\n</div>\r\n","tabSize":4,"insertSpaces":false}}""");
+        using (JsonDocument? tabResp = await clientTransport.ReadMessageAsync())
+        {
+            Assert.NotNull(tabResp);
+            JsonElement res = tabResp!.RootElement.GetProperty("result");
+            Assert.True(res.GetProperty("ok").GetBoolean());
+            Assert.False(res.GetProperty("changed").GetBoolean());
+        }
+
+        // 3. Syntax error returns ok=false without corrupting source text
+        const string broken = "<div><text>Unclosed";
+        await SendAsync(clientTransport, JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 4,
+            method = "awaui/formatDocument",
+            @params = new { uri = "file:///Broken.awaui", text = broken, tabSize = 4, insertSpaces = true },
+        }));
+        using (JsonDocument? errResp = await clientTransport.ReadMessageAsync())
+        {
+            Assert.NotNull(errResp);
+            JsonElement res = errResp!.RootElement.GetProperty("result");
+            Assert.False(res.GetProperty("ok").GetBoolean());
+            Assert.False(res.GetProperty("changed").GetBoolean());
+            Assert.Equal(broken, res.GetProperty("formatted").GetString());
+            Assert.False(string.IsNullOrWhiteSpace(res.GetProperty("error").GetString()));
+        }
+
+        await SendAsync(clientTransport, """{"jsonrpc":"2.0","id":5,"method":"shutdown","params":null}""");
+        using (JsonDocument? _ = await clientTransport.ReadMessageAsync()) { }
+        await SendAsync(clientTransport, """{"jsonrpc":"2.0","method":"exit","params":null}""");
+        await clientToServer.Writer.CompleteAsync();
+
+        Assert.Equal(0, await serverTask);
+    }
+
+    [Fact]
+    public void RiderPluginManifest_RegistersNativeAwAuiFormattingService()
+    {
+        string? repoRoot = FindRepoRoot();
+        if (repoRoot is null) return;
+
+        string pluginXmlPath = Path.Combine(repoRoot, "tooling", "rider-awaui", "src", "main", "resources", "META-INF", "plugin.xml");
+        string formattingKtPath = Path.Combine(repoRoot, "tooling", "rider-awaui", "src", "main", "kotlin", "com", "awaui", "rider", "lang", "AwAuiFormattingService.kt");
+
+        Assert.True(File.Exists(pluginXmlPath));
+        Assert.True(File.Exists(formattingKtPath));
+
+        string pluginXml = File.ReadAllText(pluginXmlPath);
+        Assert.Contains("com.awaui.rider.lang.AwAuiFormattingService", pluginXml, StringComparison.Ordinal);
+        Assert.Contains("<formattingService", pluginXml, StringComparison.Ordinal);
+        Assert.Contains("id=\"AwAUI.Formatting\"", pluginXml, StringComparison.Ordinal);
+
+        string kt = File.ReadAllText(formattingKtPath);
+        Assert.Contains("AsyncDocumentFormattingService", kt, StringComparison.Ordinal);
+        Assert.Contains("awaui/formatDocument", kt, StringComparison.Ordinal);
+        Assert.Contains("getIndentOptionsByFile", kt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ToggleView_PreservesContextAcrossMarkupGeneratedCodeAndCodeBehind_AndHandlesLineDirectiveFallback()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "awaui-nav-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string csprojPath = Path.Combine(tempDir, "NavDemo.csproj");
+            string awauiPath = Path.Combine(tempDir, "Counter.awaui");
+            string codeBehindPath = Path.Combine(tempDir, "Counter.awaui.cs");
+
+            File.WriteAllText(csprojPath, """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net11.0</TargetFramework>
+                    <RootNamespace>NavDemo</RootNamespace>
+                  </PropertyGroup>
+                </Project>
+                """);
+
+            string awauiText = string.Join("\n", new[]
+            {
+                "<div class=\"card @GetCardClass()\" title=\"Clicks: @(_clicks)\">",
+                "    @if (IsPositive)",
+                "    {",
+                "        <text>Value: @(_clicks)</text>",
+                "    }",
+                "    @foreach (var item in Items)",
+                "    {",
+                "        <text @key=\"item\">@item</text>",
+                "    }",
+                "    <Button @onclick=\"Increment\">Add</Button>",
+                "    <text>@LocalNote</text>",
+                "</div>",
+                "@code {",
+                "    private string LocalNote => \"ok\";",
+                "}",
+                "<style>",
+                "    .card { padding: 8px; }",
+                "</style>",
+                "",
+            });
+
+            string codeBehindText = string.Join("\n", new[]
+            {
+                "using System.Collections.Generic;",
+                "namespace NavDemo;",
+                "public partial class Counter",
+                "{",
+                "    private int _clicks = 1;",
+                "    private bool IsPositive => _clicks > 0;",
+                "    private readonly List<string> Items = new();",
+                "    private string GetCardClass() => \"active\";",
+                "    private void Increment() => _clicks++;",
+                "}",
+                "",
+            });
+
+            File.WriteAllText(awauiPath, awauiText);
+            File.WriteAllText(codeBehindPath, codeBehindText);
+
+            var service = new AwAuiLanguageService();
+            service.SetWorkspaceRoot(tempDir);
+            string awauiUri = new Uri(awauiPath).AbsoluteUri;
+            string codeBehindUri = new Uri(codeBehindPath).AbsoluteUri;
+            service.OpenDocument(awauiUri, awauiText);
+
+            // 1. Cross-partial-class Go-to-Definition from markup constructs to Counter.awaui.cs
+            AssertDefinitionPointsTo(service, awauiUri, awauiText, "GetCardClass", codeBehindUri, expectedLine: 7);
+            AssertDefinitionPointsTo(service, awauiUri, awauiText, "_clicks", codeBehindUri, expectedLine: 4);
+            AssertDefinitionPointsTo(service, awauiUri, awauiText, "IsPositive", codeBehindUri, expectedLine: 5);
+            AssertDefinitionPointsTo(service, awauiUri, awauiText, "Items", codeBehindUri, expectedLine: 6);
+            AssertDefinitionPointsTo(service, awauiUri, awauiText, "Increment", codeBehindUri, expectedLine: 8);
+            // Same-file @code declaration navigation
+            AssertDefinitionPointsTo(service, awauiUri, awauiText, "LocalNote", awauiUri, expectedLine: 13);
+
+            // 2. F7 toggle (.awaui -> generated .awaui.g.cs) via JSON-RPC preserves context even from leading whitespace
+            var clientToServer = new Pipe();
+            var serverToClient = new Pipe();
+            using var serverTransport = new JsonRpcTransport(clientToServer.Reader.AsStream(), serverToClient.Writer.AsStream());
+            using var clientTransport = new JsonRpcTransport(serverToClient.Reader.AsStream(), clientToServer.Writer.AsStream());
+            var server = new LanguageServer(serverTransport, service);
+            Task<int> serverTask = server.RunAsync();
+
+            static async Task SendAsync(JsonRpcTransport transport, object payload)
+            {
+                string json = JsonSerializer.Serialize(payload);
+                using JsonDocument d = JsonDocument.Parse(json);
+                await transport.WriteMessageAsync(w => d.RootElement.WriteTo(w));
+            }
+
+            await SendAsync(clientTransport, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { rootUri = new Uri(tempDir).AbsoluteUri } });
+            using (JsonDocument? _ = await clientTransport.ReadMessageAsync()) { }
+
+            // Caret at column 0 of line 9 (`    <button @onclick="Increment">Add</button>`)
+            await SendAsync(clientTransport, new
+            {
+                jsonrpc = "2.0",
+                id = 2,
+                method = "awaui/navigate/toggleView",
+                @params = new { uri = awauiUri, position = new { line = 9, character = 0 }, target = "auto" },
+            });
+            string generatedUri;
+            int generatedLine;
+            int generatedCol;
+            using (JsonDocument? resp = await clientTransport.ReadMessageAsync())
+            {
+                Assert.NotNull(resp);
+                JsonElement res = resp!.RootElement.GetProperty("result");
+                Assert.True(res.GetProperty("found").GetBoolean());
+                Assert.Equal("generated", res.GetProperty("kind").GetString());
+                Assert.True(res.GetProperty("isGenerated").GetBoolean());
+                generatedUri = res.GetProperty("uri").GetString()!;
+                generatedLine = res.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32();
+                generatedCol = res.GetProperty("range").GetProperty("start").GetProperty("character").GetInt32();
+
+                string genPath = new Uri(generatedUri).LocalPath;
+                Assert.True(File.Exists(genPath), $"Expected generated file on disk: {genPath}");
+                string[] genLines = File.ReadAllLines(genPath);
+                Assert.True(generatedLine > 0 && generatedLine < genLines.Length, $"Expected context-preserving line > 0, got {generatedLine}");
+                Assert.Contains("Button", genLines[generatedLine], StringComparison.OrdinalIgnoreCase);
+            }
+
+            // 3. F7 toggle BACK (generated .awaui.g.cs -> .awaui) lands right back on line 9!
+            await SendAsync(clientTransport, new
+            {
+                jsonrpc = "2.0",
+                id = 3,
+                method = "awaui/navigate/toggleView",
+                @params = new { uri = generatedUri, position = new { line = generatedLine, character = generatedCol }, target = "auto" },
+            });
+            using (JsonDocument? backResp = await clientTransport.ReadMessageAsync())
+            {
+                Assert.NotNull(backResp);
+                JsonElement res = backResp!.RootElement.GetProperty("result");
+                Assert.True(res.GetProperty("found").GetBoolean());
+                Assert.Equal("markup", res.GetProperty("kind").GetString());
+                Assert.Equal(awauiUri, res.GetProperty("uri").GetString(), StringComparer.OrdinalIgnoreCase);
+                Assert.Equal(9, res.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
+            }
+
+            // 4. F7 from <style> block jumps to ScopedStyleSheet in generated C#
+            AwAuiNavigationResult styleToggle = service.ToggleView(awauiUri, new LspPosition(16, 6), target: "generated");
+            Assert.True(styleToggle.Found);
+            Assert.NotNull(styleToggle.Range);
+            string[] genAllLines = File.ReadAllLines(new Uri(styleToggle.Uri!).LocalPath);
+            Assert.Contains("StyleSheet", genAllLines[styleToggle.Range!.Value.Start.Line], StringComparison.Ordinal);
+
+            // 5. Code-behind toggle (.awaui with caret on `Increment` -> exact declaration in Counter.awaui.cs)
+            int incCol = awauiText.Split('\n')[9].IndexOf("Increment", StringComparison.Ordinal);
+            AwAuiNavigationResult toCodeBehind = service.ToggleView(awauiUri, new LspPosition(9, incCol + 2), target: "codeBehind");
+            Assert.True(toCodeBehind.Found);
+            Assert.Equal("codeBehind", toCodeBehind.Kind);
+            Assert.Equal(codeBehindUri, toCodeBehind.Uri, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(8, toCodeBehind.Range!.Value.Start.Line);
+
+            // 6. Reverse code-behind toggle (Counter.awaui.cs with caret on `Increment` -> line 9 in Counter.awaui)
+            int cbIncCol = codeBehindText.Split('\n')[8].IndexOf("Increment", StringComparison.Ordinal);
+            AwAuiNavigationResult fromCodeBehind = service.ToggleView(codeBehindUri, new LspPosition(8, cbIncCol + 2), target: "auto");
+            Assert.True(fromCodeBehind.Found);
+            Assert.Equal("markup", fromCodeBehind.Kind);
+            Assert.Equal(awauiUri, fromCodeBehind.Uri, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(9, fromCodeBehind.Range!.Value.Start.Line);
+
+            // 7. Post-restart / compiler-emitted obj/.../*.g.cs fallback via #line directive
+            var freshService = new AwAuiLanguageService();
+            freshService.SetWorkspaceRoot(tempDir);
+            AwAuiNavigationResult coldReverse = freshService.ToggleView(generatedUri, new LspPosition(generatedLine, generatedCol), target: "auto");
+            Assert.True(coldReverse.Found);
+            Assert.Equal(awauiUri, coldReverse.Uri, StringComparer.OrdinalIgnoreCase);
+
+            await SendAsync(clientTransport, new { jsonrpc = "2.0", id = 4, method = "shutdown", @params = (object?)null });
+            using (JsonDocument? _ = await clientTransport.ReadMessageAsync()) { }
+            await SendAsync(clientTransport, new { jsonrpc = "2.0", method = "exit", @params = (object?)null });
+            await clientToServer.Writer.CompleteAsync();
+            Assert.Equal(0, await serverTask);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void TryLocateElementInMarkup_ResolvesExactLineAndColumnForInspectToSource()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "awaui-inspect-loc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string path = Path.Combine(tempDir, "Panel.awaui");
+            string content = string.Join("\n", new[]
+            {
+                "<div class=\"panel\">",
+                "    <button class=\"btn\">First</button>",
+                "    <button id=\"save-btn\" class=\"btn primary\">Save</button>",
+                "    <button class=\"btn\">Third</button>",
+                "</div>",
+            });
+            File.WriteAllText(path, content);
+
+            var service = new AwAuiLanguageService();
+
+            // By id
+            LspPosition? byId = service.TryLocateElementInMarkup(path, tag: "button", id: "save-btn", classes: "btn primary", textPreview: "Save");
+            Assert.NotNull(byId);
+            Assert.Equal(2, byId!.Value.Line);
+
+            // Duplicate tag disambiguated by occurrence index & text
+            LspPosition? third = service.TryLocateElementInMarkup(path, tag: "button", id: null, classes: "btn", textPreview: "Third", tagOccurrenceIndex: 2);
+            Assert.NotNull(third);
+            Assert.Equal(3, third!.Value.Line);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void IdePluginManifests_WireNavigationCommandsAndF7Keybindings()
+    {
+        string? repoRoot = FindRepoRoot();
+        if (repoRoot is null) return;
+
+        // Rider plugin.xml + AwAuiNavigationActions.kt
+        string riderXml = File.ReadAllText(Path.Combine(repoRoot, "tooling", "rider-awaui", "src", "main", "resources", "META-INF", "plugin.xml"));
+        Assert.Contains("id=\"AwAUI.ToggleCodeView\"", riderXml, StringComparison.Ordinal);
+        Assert.Contains("first-keystroke=\"F7\"", riderXml, StringComparison.Ordinal);
+        Assert.Contains("id=\"AwAUI.OpenGeneratedCode\"", riderXml, StringComparison.Ordinal);
+        Assert.Contains("id=\"AwAUI.OpenCodeBehind\"", riderXml, StringComparison.Ordinal);
+
+        string riderNavKt = File.ReadAllText(Path.Combine(repoRoot, "tooling", "rider-awaui", "src", "main", "kotlin", "com", "awaui", "rider", "lang", "AwAuiNavigationActions.kt"));
+        Assert.Contains("awaui/navigate/toggleView", riderNavKt, StringComparison.Ordinal);
+        Assert.Contains("isPaused", riderNavKt, StringComparison.Ordinal);
+
+        // Visual Studio AwAuiPackage.vsct + AwAuiPackage.cs
+        string vsct = File.ReadAllText(Path.Combine(repoRoot, "tooling", "vs-awaui", "AwAuiPackage.vsct"));
+        Assert.Contains("ToggleCodeViewCommandId", vsct, StringComparison.Ordinal);
+        Assert.Contains("key1=\"VK_F7\"", vsct, StringComparison.Ordinal);
+        Assert.Contains("OpenGeneratedCodeCommandId", vsct, StringComparison.Ordinal);
+        Assert.Contains("OpenCodeBehindCommandId", vsct, StringComparison.Ordinal);
+
+        string vsPkg = File.ReadAllText(Path.Combine(repoRoot, "tooling", "vs-awaui", "AwAuiPackage.cs"));
+        Assert.Contains("ToggleCodeViewAsync", vsPkg, StringComparison.Ordinal);
+        Assert.Contains("NavigateToFilePositionAsync", vsPkg, StringComparison.Ordinal);
+    }
+
+    static void AssertDefinitionPointsTo(
+        AwAuiLanguageService service,
+        string awauiUri,
+        string awauiText,
+        string symbolName,
+        string expectedTargetUri,
+        int expectedLine)
+    {
+        int idx = awauiText.IndexOf(symbolName, StringComparison.Ordinal);
+        Assert.True(idx >= 0, $"Symbol '{symbolName}' not found in test fixture.");
+        var src = new AwAUI.Markup.Compiler.SourceText(awauiText);
+        LspPosition pos = AwAUI.LanguageServer.Workspace.SourceMapper.OffsetToPosition(src, idx + 1);
+        IReadOnlyList<LspLocation> defs = service.GetDefinitions(awauiUri, pos);
+        Assert.NotEmpty(defs);
+        Assert.Contains(defs, d =>
+            string.Equals(d.Uri, expectedTargetUri, StringComparison.OrdinalIgnoreCase)
+            && d.Range.Start.Line == expectedLine);
+    }
+
     static string? FindRepoRoot()
     {
         string? dir = AppContext.BaseDirectory;

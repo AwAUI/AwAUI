@@ -249,6 +249,32 @@ namespace AwAUI.VisualStudio.Lsp
         }
 
         // ------------------------------------------------------------------
+        // Navigation RPCs (.awaui <-> generated .awaui.g.cs <-> .awaui.cs)
+        // ------------------------------------------------------------------
+
+        public Task<JObject?> ToggleViewAsync(
+            string filePath,
+            int line,
+            int character,
+            string? textOverride = null,
+            string? target = null,
+            CancellationToken ct = default)
+        {
+            var payload = new JObject
+            {
+                ["uri"] = ToFileUri(filePath),
+                ["position"] = new JObject
+                {
+                    ["line"] = Math.Max(0, line),
+                    ["character"] = Math.Max(0, character),
+                },
+            };
+            if (textOverride is not null) payload["text"] = textOverride;
+            if (!string.IsNullOrWhiteSpace(target)) payload["target"] = target;
+            return InvokeObjectAsync("awaui/navigate/toggleView", payload, ct);
+        }
+
+        // ------------------------------------------------------------------
         // Transport
         // ------------------------------------------------------------------
 

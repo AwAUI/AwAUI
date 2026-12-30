@@ -378,11 +378,19 @@ export class AwAuiPreviewPanel implements vscode.Disposable {
 
         if (cmd === 'jumpToSource') {
             const relPath = typeof msg.sourcePath === 'string' ? msg.sourcePath : '';
+            const sourceLine = typeof msg.sourceLine === 'number' && Number.isFinite(msg.sourceLine) ? Math.max(0, Math.floor(msg.sourceLine)) : undefined;
+            const sourceCol = typeof msg.sourceColumn === 'number' && Number.isFinite(msg.sourceColumn) ? Math.max(0, Math.floor(msg.sourceColumn)) : 0;
             if (relPath) {
                 const full = this.resolveSourcePath(relPath);
                 try {
                     const targetDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(full));
-                    await vscode.window.showTextDocument(targetDoc, vscode.ViewColumn.One);
+                    const editor = await vscode.window.showTextDocument(targetDoc, vscode.ViewColumn.One);
+                    if (sourceLine !== undefined) {
+                        const clampedLine = Math.min(sourceLine, Math.max(0, targetDoc.lineCount - 1));
+                        const pos = new vscode.Position(clampedLine, sourceCol);
+                        editor.selection = new vscode.Selection(pos, pos);
+                        editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+                    }
                 } catch { /* ignore */ }
             }
             return;
@@ -605,7 +613,10 @@ export class AwAuiPreviewPanel implements vscode.Disposable {
     if (info.Display) parts.push(info.Display);
     if (mt || mr || mb || ml) parts.push('M[' + [mt, mr, mb, ml].map(Math.round).join(',') + ']');
     if (pt || pr || pb || pl) parts.push('P[' + [pt, pr, pb, pl].map(Math.round).join(',') + ']');
-    if (info.SourcePath) parts.push('(' + info.SourcePath + ')');
+    if (info.SourcePath) {
+      const loc = typeof info.SourceLine === 'number' ? info.SourcePath + ':' + (info.SourceLine + 1) : info.SourcePath;
+      parts.push('(' + loc + ')');
+    }
 
     inspectTip.style.display = 'block';
     inspectTip.textContent = parts.join(' · ');
@@ -860,7 +871,12 @@ export class AwAuiPreviewPanel implements vscode.Disposable {
     canvas.focus();
     const pt = canvasCoords(e);
     if (inspectMode && lastInspect && lastInspect.SourcePath) {
-      vscode.postMessage({ cmd: 'jumpToSource', sourcePath: lastInspect.SourcePath });
+      vscode.postMessage({
+        cmd: 'jumpToSource',
+        sourcePath: lastInspect.SourcePath,
+        sourceLine: typeof lastInspect.SourceLine === 'number' ? lastInspect.SourceLine : undefined,
+        sourceColumn: typeof lastInspect.SourceColumn === 'number' ? lastInspect.SourceColumn : undefined
+      });
       return;
     }
     pointerDown = true;

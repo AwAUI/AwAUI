@@ -19,6 +19,8 @@ namespace AwAUI.VisualStudio.Designer
         public string Classes { get; set; } = string.Empty;
         public string ComponentName { get; set; } = string.Empty;
         public string SourcePath { get; set; } = string.Empty;
+        public int? SourceLine { get; set; }
+        public int? SourceColumn { get; set; }
         public double X { get; set; }
         public double Y { get; set; }
         public double Width { get; set; }
