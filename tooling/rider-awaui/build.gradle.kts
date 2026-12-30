@@ -19,6 +19,9 @@ dependencies {
         val localRider = (findProperty("riderLocalPath") as String?)?.takeIf { it.isNotBlank() }
         if (localRider != null) {
             local(localRider)
+            // Some local Rider distributions omit the debugger API from the product classpath.
+            val debuggerApi = fileTree(localRider) { include("Contents/lib/intellij.platform.debugger.jar", "lib/intellij.platform.debugger.jar") }
+            project.dependencies.add("compileOnly", debuggerApi)
         } else {
             rider("2026.1.4", useInstaller = false)
         }
