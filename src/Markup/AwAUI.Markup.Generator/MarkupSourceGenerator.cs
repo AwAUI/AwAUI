@@ -188,6 +188,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         string className = Compiler.Analysis.MarkupValidator.ClassNameFromPath(input.Path);
         string ns = input.DefaultNamespace;
         string baseType = CSharpEmitter.DefaultBase;
+        bool hasInherits = false;
         var usings = new List<string>();
         var usingLines = new List<string>();
         var interfaces = new List<string>();
@@ -208,7 +209,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
                             usingLines.Add(d.Value);
                             if (d.Value.IndexOf('=') < 0 && !d.Value.StartsWith("static ", StringComparison.Ordinal)) usings.Add(d.Value.Trim());
                             break;
-                        case DirectiveKind.Inherits: baseType = d.Value; break;
+                        case DirectiveKind.Inherits: baseType = d.Value; hasInherits = true; break;
                         case DirectiveKind.Implements: interfaces.Add(d.Value); break;
                         case DirectiveKind.Inject:
                             if (Compiler.Analysis.MarkupValidator.TryParseInjectDirective(d.Value, out string rawType, out _, out string propName, out bool isOptional, out _, out _))
@@ -254,7 +255,7 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
         foreach (var u in usingLines)
             if (emittedProbeUsings.Add(CSharpEmitter.StripGlobalPrefix(u.Trim())))
                 sb.Append("using ").Append(u).Append(";\n");
-        sb.Append("public partial class ").Append(className);
+        sb.Append("partial class ").Append(className);
         if (typeParams.Count > 0) sb.Append('<').Append(string.Join(", ", typeParams)).Append('>');
         sb.Append(" : ").Append(baseType);
         foreach (var i in interfaces) sb.Append(", ").Append(i);
@@ -274,7 +275,8 @@ public sealed class MarkupSourceGenerator : IIncrementalGenerator
             new EquatableArray<string>(usings), explicitUsingCount,
             new EquatableArray<string>(CSharpEmitter.CollectComponentTags(analysis.NormalizedRoot)),
             new EquatableArray<string>(CSharpEmitter.CollectBindTargets(analysis.NormalizedRoot)),
-            new EquatableArray<string>(CSharpEmitter.CollectComponentRefTargets(analysis.NormalizedRoot)));
+            new EquatableArray<string>(CSharpEmitter.CollectComponentRefTargets(analysis.NormalizedRoot)),
+            hasInherits);
     }
 
     // ------------------------------------------------------------ 生成阶段

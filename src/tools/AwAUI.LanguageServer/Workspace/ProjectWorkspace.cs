@@ -826,7 +826,7 @@ public sealed class ProjectContext
             ? Path.GetRelativePath(ProjectDir, filePath).Replace('\\', '/')
             : filePath.Replace('\\', '/');
         sb.Append("[global::AwAUI.UI.ComponentSource(\"").Append(rel.Replace("\"", "\\\"")).AppendLine("\")]");
-        sb.Append("public partial class ").Append(className);
+        sb.Append("partial class ").Append(className);
         if (typeParams.Count > 0)
             sb.Append('<').Append(string.Join(", ", typeParams.Select(t => t.Name))).Append('>');
         sb.Append(" : ").Append(baseType);
@@ -945,6 +945,17 @@ public sealed class ProjectContext
             reactiveMembers.Sort(StringComparer.Ordinal);
         }
 
+        string ownSkeletonPath = filePath + ".skeleton.g.cs";
+        bool hasCodeBehind = false;
+        foreach (var sr in symbol.DeclaringSyntaxReferences)
+        {
+            if (!string.Equals(sr.SyntaxTree.FilePath, ownSkeletonPath, StringComparison.OrdinalIgnoreCase))
+            {
+                hasCodeBehind = true;
+                break;
+            }
+        }
+
         return new ComponentClassInfo(
             Array.Empty<ComponentPropDeclaration>(),
             false,
@@ -954,7 +965,8 @@ public sealed class ProjectContext
             stateTargets,
             reactiveMembers,
             alwaysRebuild: false,
-            isSealed: symbol.IsSealed);
+            isSealed: symbol.IsSealed,
+            omitAccessibility: hasCodeBehind);
     }
 
     IReadOnlyList<ComponentSymbolSummary> DiscoverComponentsLocked(CSharpCompilation comp)

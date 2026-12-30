@@ -229,4 +229,16 @@ public class MarkupBuildTests
         root.RunFrame();
         Assert.Null(host.LiveCounter);
     }
+
+    [Fact]
+    public void Internal_sealed_awaui_component_compiles_and_mounts_in_real_build()
+    {
+        Assert.True(typeof(InternalScreen).IsNotPublic);
+        Assert.True(typeof(InternalScreen).IsSealed);
+        var root = new UIRoot();
+        root.Mount(new InternalScreen { Data = new InternalBadgeData("OK", "Private API") });
+        root.RunFrame();
+        Assert.Equal("OK", Find(root, "internal-code").TextContent);
+        Assert.Equal("Private API", Find(root, "internal-label").TextContent);
+    }
 }

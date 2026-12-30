@@ -1,0 +1,4 @@
+<div class="internal-screen">
+    <text class="internal-code">@Data.Code</text>
+    <text class="internal-label">@Data.Label</text>
+</div>

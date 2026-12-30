@@ -438,11 +438,26 @@ public static class CSharpEmitter
             string sourcePath = (_options.ComponentSourcePath ?? _file).Replace('\\', '/');
             Line($"[{UI}ComponentSource({Literal(sourcePath)})]");
             foreach (var a in attributes) Mapped("", a.Value, a.ValueSpan.Start, "", record: false);
-            var header = new StringBuilder("public partial class ").Append(className);
+            var header = new StringBuilder(classInfo.OmitAccessibility ? "partial class " : "public partial class ").Append(className);
             string typeParamList = typeParams.Count > 0 ? "<" + string.Join(", ", typeParams) + ">" : "";
             header.Append(typeParamList);
-            header.Append(" : ").Append(baseType);
-            foreach (var i in interfaces) header.Append(", ").Append(i);
+            bool emitBase = hasInherits || !classInfo.OmitBaseType;
+            if (emitBase || interfaces.Count > 0)
+            {
+                header.Append(" : ");
+                bool needComma = false;
+                if (emitBase)
+                {
+                    header.Append(baseType);
+                    needComma = true;
+                }
+                foreach (var i in interfaces)
+                {
+                    if (needComma) header.Append(", ");
+                    header.Append(i);
+                    needComma = true;
+                }
+            }
             Line(header.ToString());
             foreach (var c in constraints) Line("    " + c);
             Line("{");

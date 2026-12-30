@@ -37,9 +37,23 @@ internal static class ComponentResolver
         bool nullable = options.LanguageVersion >= LanguageVersion.CSharp8;
         bool supportsHotReloadHooks = HotReloadFeatureDetection.SupportsHotReloadHooks(compilation);
 
+        var baseComponentSymbol = compilation.GetTypeByMetadataName("AwAUI.UI.Component");
+        var hasCodeBehind = new bool[files.Length];
+        var omitBaseType = new bool[files.Length];
         var trees = new SyntaxTree[files.Length];
         for (int i = 0; i < files.Length; i++)
-            trees[i] = CSharpSyntaxTree.ParseText(files[i].Skeleton, options, path: files[i].Input.Path + ".skeleton.cs", cancellationToken: ct);
+        {
+            var f = files[i];
+            var existing = compilation.GetTypeByMetadataName(f.MetadataName);
+            if (existing is not null && existing.DeclaringSyntaxReferences.Length > 0)
+            {
+                hasCodeBehind[i] = true;
+                if (!f.HasInherits && baseComponentSymbol is not null && existing.BaseType is { } bt && DerivesFromOrIs(bt, baseComponentSymbol))
+                    omitBaseType[i] = true;
+            }
+            string skeletonText = omitBaseType[i] ? StripDefaultBaseFromSkeleton(f.Skeleton) : f.Skeleton;
+            trees[i] = CSharpSyntaxTree.ParseText(skeletonText, options, path: f.Input.Path + ".skeleton.cs", cancellationToken: ct);
+        }
         var withSkeletons = compilation.AddSyntaxTrees(trees);
         var known = new Known(withSkeletons, GlobalUsingsOf(compilation));
         var awauiTypes = new HashSet<string>(StringComparer.Ordinal);
@@ -61,7 +75,7 @@ internal static class ComponentResolver
                 if (type is not null) (resolvedTagTypes ??= new Dictionary<string, INamedTypeSymbol>(StringComparer.Ordinal))[tag] = type;
                 tags.Add(new ResolvedTag(tag, type is not null ? Describe(type, known) : null));
             }
-            var classInfo = ClassInfo(f, trees[i], withSkeletons, known, awauiTypes, resolvedTagTypes, ct);
+            var classInfo = ClassInfo(f, trees[i], withSkeletons, known, awauiTypes, resolvedTagTypes, hasCodeBehind[i], omitBaseType[i], ct);
             string hint = MarkupSourceGenerator.HintName(f.Input.RelativePath);
             for (int n = 2; !hintNames.Add(hint); n++)
                 hint = MarkupSourceGenerator.HintName(f.Input.RelativePath, n);
@@ -254,8 +268,19 @@ internal static class ComponentResolver
 
     // ------------------------------------------------------------ 本组件
 
+    static string StripDefaultBaseFromSkeleton(string skeleton)
+    {
+        string needle = " : " + CSharpEmitter.DefaultBase;
+        int idx = skeleton.IndexOf(needle, StringComparison.Ordinal);
+        if (idx < 0) return skeleton;
+        int after = idx + needle.Length;
+        if (after < skeleton.Length && skeleton[after] == ',')
+            return skeleton.Substring(0, idx) + " :" + skeleton.Substring(after + 1);
+        return skeleton.Substring(0, idx) + skeleton.Substring(after);
+    }
+
     static ComponentClassInfo? ClassInfo(FileDeclaration f, SyntaxTree skeleton, Compilation c, Known known, HashSet<string> awauiTypes,
-        Dictionary<string, INamedTypeSymbol>? resolvedTagTypes, CancellationToken ct)
+        Dictionary<string, INamedTypeSymbol>? resolvedTagTypes, bool omitAccessibility, bool omitBaseType, CancellationToken ct)
     {
         var symbol = c.GetTypeByMetadataName(f.MetadataName);
         if (symbol is null || known.Component is null) return null;
@@ -325,7 +350,8 @@ internal static class ComponentResolver
         }
 
         return new ComponentClassInfo(props, baseHasGlue,
-            (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets, ReactiveMembers(symbol, known), alwaysRebuild, symbol.IsSealed, componentRefTargets);
+            (declared & 1) != 0, (declared & 2) != 0, (declared & 4) != 0, stateTargets, ReactiveMembers(symbol, known), alwaysRebuild, symbol.IsSealed, componentRefTargets,
+            omitAccessibility, omitBaseType);
     }
 
     static IPropertySymbol? FindWritablePublicProp(INamedTypeSymbol type, string propName, INamedTypeSymbol stopAt)
