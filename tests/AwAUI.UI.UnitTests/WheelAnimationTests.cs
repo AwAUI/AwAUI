@@ -98,6 +98,57 @@ public class WheelAnimationTests
         Assert.Equal(25, connection.PostScrollCalls[2].Consumed.Y, 3);
     }
 
+    static ScrollController LongWheel() => new()
+    {
+        WheelAnimation = new ScrollAnimation(TimeSpan.FromMilliseconds(600), ScrollEasing.Linear),
+        PreciseWheelAnimation = ScrollAnimation.Instant,
+    };
+
+    [Theory]
+    [InlineData(80, 102)]
+    [InlineData(120, 22)]
+    public void Precise_input_only_inherits_the_wheel_target_within_the_same_gesture(int delayMs, double expected)
+    {
+        var ctl = LongWheel();
+        var (host, window, clock) = Create(new ListApp { Controller = ctl });
+        window.WheelNotches(Inside, 1);
+        Step(host, clock, delayMs);
+        Assert.Equal(100.0 * delayMs / 600, ctl.OffsetY, 3);
+        window.TrackpadScroll(Inside, 2, 0, ScrollPhase.None);
+        Assert.Equal(expected, ctl.OffsetY, 3);
+        Settle(host, clock);
+        Assert.Equal(expected, ctl.OffsetY, 3);
+    }
+
+    [Fact]
+    public void Precise_input_checks_the_last_wheel_sample_on_each_axis()
+    {
+        var ctl = LongWheel();
+        var (host, window, clock) = Create(new ListApp { Controller = ctl }, css: ScrollSupport.Css + ".row { width: 600px; }");
+        window.WheelNotches(Inside, 1);
+        Step(host, clock, 60);
+        window.WheelNotches(Inside, 0, right: 1);
+        Step(host, clock, 60);
+        window.TrackpadScroll(Inside, 2, 2, ScrollPhase.None);
+        Assert.Equal(102, ctl.OffsetX, 3);
+        Assert.Equal(22, ctl.OffsetY, 3);
+    }
+
+    [Fact]
+    public void A_stale_wheel_target_at_the_edge_does_not_block_a_new_precise_gesture()
+    {
+        var ctl = LongWheel();
+        var (host, window, clock) = Create(new ListApp { Controller = ctl });
+        double start = ctl.MaxOffsetY - 100;
+        ctl.JumpTo(0, start);
+        host.RunFrame();
+        window.WheelNotches(Inside, 1);
+        Step(host, clock, 120);
+        Assert.Equal(start + 20, ctl.OffsetY, 3);
+        window.TrackpadScroll(Inside, 2, 0, ScrollPhase.None);
+        Assert.Equal(start + 22, ctl.OffsetY, 3);
+    }
+
     [Fact]
     public void Precise_input_cancels_a_programmatic_target_instead_of_adding_to_it()
     {

@@ -508,8 +508,8 @@ internal sealed class ScrollManager
         // 不继承程序滚动、键盘或吸附的目标，也不打断另一轴未完成的滚轮动画。
         bool wheelX = !hasPhase && c._simX is SmoothScrollSimulation { FromWheel: true };
         bool wheelY = !hasPhase && c._simY is SmoothScrollSimulation { FromWheel: true };
-        double baseX = c._preciseWheelX || wheelX ? PendingTarget(c, 0) : fromX;
-        double baseY = c._preciseWheelY || wheelY ? PendingTarget(c, 1) : fromY;
+        double baseX = c._preciseWheelX || wheelX ? PendingTarget(c, 0, now) : fromX;
+        double baseY = c._preciseWheelY || wheelY ? PendingTarget(c, 1, now) : fromY;
         if (wheelX && (baseX - c._x) * dx < 0) fromX = c._x;
         if (wheelY && (baseY - c._y) * dy < 0) fromY = c._y;
         c.CompleteAnimation();
@@ -521,7 +521,7 @@ internal sealed class ScrollManager
             : ResolvePreciseWheelAnimation(c, elapsedMs);
         double animDuration = Math.Max(0, animation.Duration.TotalSeconds);
         // 高刷新率触控板（120/240 Hz）下保留低至 1ms 的真实采样间隔，避免 8ms 下限削弱撞边速度。
-        double impactDuration = double.IsFinite(elapsedMs) && elapsedMs > 0 && elapsedMs <= 80
+        double impactDuration = double.IsFinite(elapsedMs) && elapsedMs > 0 && elapsedMs <= DesktopPhysics.PreciseWheelNewGestureMs
             ? Math.Clamp(elapsedMs, 1, 50) / 1000
             : 0.016;
         // 反向输入立即接管：不要先耗尽上一方向尚未追完的 target，否则会出现继续前冲或拉回。
@@ -600,22 +600,27 @@ internal sealed class ScrollManager
     }
 
     /// <summary>滚动容器在 <paramref name="axis"/> 方向上还能否按 <paramref name="delta"/> 的符号滚动（用户滚动）。</summary>
-    static bool CanScroll(int axes, ScrollController c, int axis, double delta)
+    static bool CanScroll(int axes, ScrollController c, int axis, double delta, double? preciseAt)
     {
         if (delta == 0 || !c._hasMetrics) return false;
         if ((axes & (axis == 0 ? RenderPipeline.UserScrollX : RenderPipeline.UserScrollY)) == 0) return false;
         double max = axis == 0 ? c.MaxOffsetX : c.MaxOffsetY;
         if (max <= 0) return false;
-        double cur = PendingTarget(c, axis);
+        double cur = PendingTarget(c, axis, preciseAt);
         return delta < 0 ? cur > 0.01 : cur < max - 0.01;
     }
 
     /// <summary>平滑动画进行中时以其目标为准（连续的滚轮格数叠加时，判断「还能不能滚」看的是目标）。</summary>
-    static double PendingTarget(ScrollController c, int axis)
+    static double PendingTarget(ScrollController c, int axis, double? preciseAt = null)
     {
         if (axis == 0 && c._preciseWheelX) return c._wheelSegmentX.Target;
         if (axis == 1 && c._preciseWheelY) return c._wheelSegmentY.Target;
         var sim = axis == 0 ? c._simX : c._simY;
+        // Retarget 只在收到该轴的增量时重置模拟起点。新手势应从当前模拟位置接管；
+        // 选择滚动容器时也用同一位置，否则尚未到达的边界会把输入交给外层。
+        if (sim is SmoothScrollSimulation { FromWheel: true } && preciseAt is { } now
+            && now > (axis == 0 ? c._simStartX : c._simStartY) + DesktopPhysics.PreciseWheelNewGestureMs / 1000)
+            return SimulatedOffset(c, axis, now);
         if (sim is SmoothScrollSimulation s) return s.Target;
         return axis == 0 ? c._x : c._y;
     }
@@ -757,7 +762,7 @@ internal sealed class ScrollManager
     /// 沿滚动链优先选择能消耗增量的容器。同时记下允许回弹的最内层容器，
     /// 只有整条链都到达边界时才使用它。普通滚轮与键盘不提供 <paramref name="edgeSource"/>。
     /// </summary>
-    ScrollController? FindScroller(Element? start, double dx, double dy, out bool blocked, ScrollSource? edgeSource = null)
+    ScrollController? FindScroller(Element? start, double dx, double dy, out bool blocked, ScrollSource? edgeSource = null, double? preciseAt = null)
     {
         blocked = false;
         int dominant = Math.Abs(dx) > Math.Abs(dy) ? 0 : 1;
@@ -769,7 +774,7 @@ internal sealed class ScrollManager
             if (axes == 0 || e.Render is not { HasBox: true }) continue;
             var c = e.ScrollController;
             // 输入给的是物理方向，RTL 容器的行内偏移方向相反。
-            if (CanScroll(axes, c, 0, c._rtl ? -dx : dx) || CanScroll(axes, c, 1, dy)) return c;
+            if (CanScroll(axes, c, 0, c._rtl ? -dx : dx, preciseAt) || CanScroll(axes, c, 1, dy, preciseAt)) return c;
             if (!HasOverflow(c, dominant)) continue;
 
             var behavior = BehaviorFor(c, dominant);
@@ -1022,6 +1027,7 @@ internal sealed class ScrollManager
             dy = vp.Height > 0 ? dy / vp.Height : 0;
         }
 
+        double? preciseAt = precise && !hasPhase ? now : null;
         ScrollController? c = null;
         if (hasPhase && _latched is { _element.IsAttached: true } latched) c = latched;
         else
@@ -1036,7 +1042,7 @@ internal sealed class ScrollManager
                 else if (Math.Abs(dy) > ratio * Math.Abs(dx)) probeX = 0;
             }
             bool allowEdge = trackpadBounce && (probeX != 0 || probeY != 0);
-            c = FindScroller(target ?? _root?.RootElement, probeX, probeY, out _, allowEdge ? ScrollSource.Wheel : null);
+            c = FindScroller(target ?? _root?.RootElement, probeX, probeY, out _, allowEdge ? ScrollSource.Wheel : null, preciseAt);
             if (hasPhase)
             {
                 _latched = c;
@@ -1073,8 +1079,8 @@ internal sealed class ScrollManager
             if (phase == ScrollPhase.Began) c._edgeSampleAt = double.NegativeInfinity;
             if (phase == ScrollPhase.Cancelled || momentum != ScrollPhase.None) c._edgeVelocity = default;
             c._motionPhysics = bounceX || bounceY ? physics : null;
-            if (!bounceX && !CanScroll(axes, c, 0, dx)) dx = 0;
-            if (!bounceY && !CanScroll(axes, c, 1, dy)) dy = 0;
+            if (!bounceX && !CanScroll(axes, c, 0, dx, preciseAt)) dx = 0;
+            if (!bounceY && !CanScroll(axes, c, 1, dy, preciseAt)) dy = 0;
             // 低频的 DirectManipulation 与无相位样本需要插值。结束包没有增量，也要完成已排队的插值。
             bool interpolate = precise && _p.SmoothScrolling && (_p.InterpolatePreciseWheel || !hasPhase || inferred
                 || c._preciseWheelX || c._preciseWheelY || c._preciseWheelOverscroll);
