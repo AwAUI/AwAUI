@@ -53,14 +53,28 @@ internal static class RoslynIntelliSense
     public static IReadOnlyList<LspCompletionItem> GetCSharpCompletions(
         ProjectedDocument doc,
         int awauiOffset,
-        string? explicitReceiverOverride = null)
+        string? explicitReceiverOverride = null,
+        bool allowBuildScopeFallback = false)
     {
         SemanticModel? model = doc.GetSemanticModel();
         if (model is null || doc.SyntaxTree is null)
             return Array.Empty<LspCompletionItem>();
 
         if (!doc.Mapper.TryAwauiToGenerated(awauiOffset, out int genOffset, out SourceMapping mapping))
-            return Array.Empty<LspCompletionItem>();
+        {
+            if (!allowBuildScopeFallback)
+                return Array.Empty<LspCompletionItem>();
+
+            MethodDeclarationSyntax? buildMethod = doc.SyntaxTree.GetRoot()
+                .DescendantNodes()
+                .OfType<MethodDeclarationSyntax>()
+                .FirstOrDefault(m => m.Identifier.ValueText == "Build" && m.Body is not null);
+            if (buildMethod?.Body is null)
+                return Array.Empty<LspCompletionItem>();
+
+            var fallbackSymbols = model.LookupSymbols(buildMethod.Body.OpenBraceToken.Span.End);
+            return FormatSymbolCompletions(fallbackSymbols, prefix: string.Empty, includeStaticOnly: false);
+        }
 
         string genText = doc.Compilation.GeneratedCode;
         RoslynSyntaxNode root = doc.SyntaxTree.GetRoot();
@@ -138,6 +152,13 @@ internal static class RoslynIntelliSense
 
         string sig = symbol.ToDisplayString(HoverFormat);
         string? xmlDoc = ProjectContext.ExtractXmlSummary(symbol.GetDocumentationCommentXml());
+        if (string.IsNullOrEmpty(xmlDoc)
+            && symbol.Locations.Any(l => l.IsInSource && ReactiveMemberProjection.IsGeneratedReactiveTree(l.SourceTree)))
+        {
+            ISymbol? sourceMember = ReactiveMemberProjection.TryFindReactiveSourceMember(symbol);
+            if (sourceMember is not null)
+                xmlDoc = ProjectContext.ExtractXmlSummary(sourceMember.GetDocumentationCommentXml());
+        }
 
         var sb = new StringBuilder();
         sb.AppendLine("```csharp");
@@ -177,7 +198,7 @@ internal static class RoslynIntelliSense
         if (symbol is null || IsSyntheticSymbol(symbol))
             return Array.Empty<LspLocation>();
 
-        return MapSymbolDeclarationLocations(doc, symbol);
+        return MapSymbolDeclarationLocations(doc, symbol, mapSyntheticReactiveToSource: true);
     }
 
     // ------------------------------------------------------------------
@@ -209,7 +230,7 @@ internal static class RoslynIntelliSense
 
         if (includeDeclaration)
         {
-            foreach (LspLocation decl in MapSymbolDeclarationLocations(doc, target))
+            foreach (LspLocation decl in MapSymbolDeclarationLocations(doc, target, mapSyntheticReactiveToSource: false))
                 AddLocation(decl);
         }
 
@@ -268,8 +289,8 @@ internal static class RoslynIntelliSense
         if (symbol is null || IsSyntheticSymbol(symbol))
             return null;
 
-        // Only rename symbols defined in source (not external metadata)
-        if (!symbol.Locations.Any(l => l.IsInSource))
+        // Only rename symbols with a real source declaration (not external metadata or synthetic reactive-only properties)
+        if (!symbol.Locations.Any(l => l.IsInSource && !ReactiveMemberProjection.IsGeneratedReactiveTree(l.SourceTree)))
             return null;
 
         if (!doc.Mapper.TryGeneratedToAwaui(new TextSpan(tokenSpan.Start, tokenSpan.Length), out TextSpan awauiSpan, out _))
@@ -424,7 +445,10 @@ internal static class RoslynIntelliSense
         return null;
     }
 
-    static IReadOnlyList<LspLocation> MapSymbolDeclarationLocations(ProjectedDocument doc, ISymbol symbol)
+    static IReadOnlyList<LspLocation> MapSymbolDeclarationLocations(
+        ProjectedDocument doc,
+        ISymbol symbol,
+        bool mapSyntheticReactiveToSource = false)
     {
         var locations = new List<LspLocation>();
 
@@ -444,6 +468,7 @@ internal static class RoslynIntelliSense
         foreach (Location loc in symbol.Locations)
         {
             if (!loc.IsInSource || loc.SourceTree is null) continue;
+            if (ReactiveMemberProjection.IsGeneratedReactiveTree(loc.SourceTree)) continue;
 
             if (loc.SourceTree == doc.SyntaxTree)
             {
@@ -478,6 +503,15 @@ internal static class RoslynIntelliSense
                 new LspRange(
                     new LspPosition(mapped.StartLinePosition.Line, mapped.StartLinePosition.Character),
                     new LspPosition(mapped.EndLinePosition.Line, mapped.EndLinePosition.Character))));
+        }
+
+        if (locations.Count == 0
+            && mapSyntheticReactiveToSource
+            && symbol.Locations.Any(l => l.IsInSource && ReactiveMemberProjection.IsGeneratedReactiveTree(l.SourceTree)))
+        {
+            ISymbol? sourceMember = ReactiveMemberProjection.TryFindReactiveSourceMember(symbol);
+            if (sourceMember is not null)
+                return MapSymbolDeclarationLocations(doc, sourceMember, mapSyntheticReactiveToSource: false);
         }
 
         if (locations.Count == 0)
