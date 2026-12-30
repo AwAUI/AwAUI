@@ -199,15 +199,27 @@ public class ProtocolConsistencyTests
         Assert.Equal((DomProtocol.DeviceMouse, DomProtocol.DeviceTouch, DomProtocol.DevicePen), (0, 1, 2));
     }
 
+    static IEnumerable<string> BrowserImports(string path) =>
+        Regex.Matches(RepoFile(path), @"\[JSImport\(""(\w+)"", ModuleName\)\]")
+            .Cast<Match>().Select(m => m.Groups[1].Value);
+
     [Fact]
     public void EveryJSImportIsExportedByTheGlue()
     {
         var js = Glue;
-        var cs = RepoFile("src/Browser/AwAUI.Browser/Interop/BrowserInterop.cs");
-        var imports = Regex.Matches(cs, @"\[JSImport\(""(\w+)"", ModuleName\)\]").Cast<Match>().Select(m => m.Groups[1].Value).ToList();
+        var imports = BrowserImports("src/Browser/AwAUI.Browser/Interop/BrowserInterop.cs").ToList();
         Assert.NotEmpty(imports);
         foreach (var name in imports)
             Assert.Matches(@"export (async )?function " + name + @"\(", js);
+    }
+
+    [Fact]
+    public void NetWasmBridgeCoversSharedBrowserImports()
+    {
+        // 两个 NetWasm 宿主链接同一份桥接代码；允许它额外导入宿主专用函数。
+        var shared = BrowserImports("src/Browser/AwAUI.Browser/Interop/BrowserInterop.cs");
+        var bridge = BrowserImports("samples/ShadcnGallery/ShadcnGallery.NetWasm/Bridge/BrowserInterop.cs");
+        Assert.Empty(shared.Except(bridge));
     }
 
     [Fact]
