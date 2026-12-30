@@ -98,7 +98,7 @@ const gl = {
     linkProgram: record('linkProgram'),
     getProgramParameter: () => true,
     getProgramInfoLog: () => '',
-    getUniformLocation: (program, name) => ({ kind: 'uniform', name }),
+    getUniformLocation: (program, name) => ({ kind: 'uniform', program, name }),
     createVertexArray: () => ({ kind: 'vao' }),
     deleteVertexArray: record('deleteVertexArray'),
     bindVertexArray: record('bindVertexArray'),
@@ -108,7 +108,7 @@ const canvasListeners = new Map();
 const canvas = {
     width: 0,
     height: 0,
-    getContext: (type) => (type === 'webgl2' ? gl : null),
+    getContext: (type, options) => (type === 'webgl2' && !options?.failIfMajorPerformanceCaveat ? gl : null),
     addEventListener: (name, fn) => canvasListeners.set(name, fn),
     removeEventListener: (name) => canvasListeners.delete(name),
 };
@@ -131,6 +131,8 @@ globalThis.getDotnetRuntime = () => ({
 });
 
 await glue.init();
+check('opt-in major caveat rejection leaves canvas available for software rendering',
+    glue.create(1, 'void main(){}', 'void main(){}', true, false, false, null, null, true) === 0);
 check('create returns 1', glue.create(1, 'void main(){}', 'void main(){}', true, false, false) === 1);
 check('shader sources compiled and program linked', all('createProgram').length === 1 && all('linkProgram').length === 1);
 check('max texture size', glue.maxTextureSize(1) === 4096);
@@ -188,7 +190,7 @@ const status = glue.submit(1, CMD_BASE, w.length, DATA_BASE, data.length);
 check('submit succeeds', status === 0, `status=${status}`);
 
 // 纹理
-check('two textures created', all('texStorage2D').length === 3);
+check('three textures created', all('texStorage2D').length === 3);
 check('RGBA8 and R8 storage used',
     all('texStorage2D')[0].args[2] === C.RGBA8 && all('texStorage2D')[1].args[2] === C.R8,
     JSON.stringify(all('texStorage2D').map((c) => c.args)));
@@ -284,6 +286,187 @@ check('frames after restore still execute', all('drawArraysInstanced').length ==
 glue.dispose(1);
 check('pooled buffers deleted on dispose', all('deleteBuffer').length >= 1, `${all('deleteBuffer').length}`);
 check('dispose removes the context', glue.maxTextureSize(1) === 0);
+
+// ------------------------------------------------------------------ 裁剪缓冲的别名和复用
+glue.create(1, 'vs', 'fs', true, false, false);
+const clips = new Writer();
+const setRange = (slot, id, offset, length) => clips.u8(10).u8(slot).i32(id).i32(offset).i32(length).i32(0).i32(4 * 176);
+setRange(0, 1, 0, 4 * 176);
+setRange(2, 1, 0, 4 * 176);     // 实例占位，字节数恰好可以整除 64
+setRange(2, 2, 0, 64);
+setRange(2, 2, 0, 64);          // 同一帧的下一次绑定
+setRange(2, 1, 64, 64);         // 同一个实例缓冲中的不同范围仍要上传
+setRange(2, 2, 64, 128);        // 起点相同、长度变化
+heap.set(clips.bytes(), CMD_BASE);
+calls.length = 0;
+check('clip ranges accepted', glue.submit(1, CMD_BASE, clips.length, DATA_BASE, 4 * 176) === 0);
+const rows = all('texImage2D').map(c => c.args[4]);
+check('placeholder instances never uploaded as clip shapes', rows.join() === '1,2' && all('texImage2D')[0].args[8] === null);
+const uploads = all('texSubImage2D');
+check('real clip ranges still uploaded, including subranges of the instance buffer', uploads.length === 3 &&
+    uploads.every(c => c.args[5] === 1) && uploads[2].args[8].byteOffset === DATA_BASE + 64);
+check('same clip texture reused across passes', new Set(all('bindTexture').map(c => c.args[1])).size === 1);
+glue.dispose(1);
+
+// 离屏纹理和 R8 遮罩按各边的尺寸分配。普通图片、小图和纹理上限保持原样。
+glue.create(1, 'vs', 'fs', true, false, false);
+const masks = new Writer();
+const mask = (id, width, height, format = 2, rt = 1) =>
+    masks.u8(1).i32(id).i32(width).i32(height).u8(format).u8(rt ? 3 : 1).u8(rt);
+mask(1, 576, 256);
+mask(2, 576, 256, 2, 0);
+mask(3, 576, 256, 0);
+mask(4, 1024, 256);
+mask(5, 576, 192);
+mask(6, 576, 32);
+mask(7, 192, 256);
+mask(8, 128, 256, 0, 0);
+mask(9, 2048, 2048);
+mask(10, 16, 64);
+heap.set(masks.bytes(), CMD_BASE);
+calls.length = 0;
+check('mask storage allocated', glue.submit(1, CMD_BASE, masks.length, DATA_BASE, 0) === 0);
+check('pad only eligible power-of-two edges of mask and target storage',
+    all('texStorage2D').map(c => c.args.slice(3, 5).join('x')).join() ===
+        '576x257,576x257,576x257,1025x257,576x192,576x33,192x257,128x256,2048x2048,16x64');
+glue.dispose(1);
+
+// ------------------------------------------------------------------ 纯色与完整程序切换
+const shader = '#version 300 es\n#define AWAUI_SIMPLE 0\n#define AWAUI_PAINT 1\n#define AWAUI_BLEND 1\nuniform highp sampler2D u_layer;\nvoid main(){}';
+calls.length = 0;
+check('solid variant and perspective can coexist', glue.create(1, 'vs', shader, true, false, false, 'pvs', 'pfs') === 1);
+const [full, solid, perspective] = all('linkProgram').map(c => c.args[0]);
+check('full shader is retained alongside the solid variant', full && solid && perspective &&
+    all('shaderSource').some(c => c.args[1] === shader) &&
+    all('shaderSource').some(c => c.args[1].includes('#define AWAUI_SIMPLE 1')));
+
+check('image shader is not linked on a solid-only page', all('linkProgram').length === 3);
+const kinds = [
+    [1, 256, 0, 0], [2, 1, 0, 0], [3, 0, 0, 0], [4, 0, 0, 0], [5, 0, 0, 0], [6, 0, 0, 0],
+    [7, 0, 0, 0], [0, 5, 0, 0], [1, 0, 0, 2], [8, 0, 0, 0],
+    [0, 5 | 16 | 512, 0, 0], [1, 0, 0, 0], [2, 3, 0, 0],
+    [0, 1, 0, 4], [0, 0, 0, 7], [0, 4, 0, 27], [0, 1, 0, 28], [0, 6, 0, 0], [7, 0, 8, 0], [7, 0, 9, 0],
+    [4, 0, 0, 2], [3, 0, 0, 0],
+];
+const size = kinds.length * 176;
+const mix = new Writer();
+mix.u8(5).i32(0).i32(80).i32(40).u8(0).f32(0).f32(0).f32(0).f32(0);
+mix.u8(11).u8(1).i32(0).i32(32);
+mix.u8(10).u8(0).i32(1).i32(0).i32(size).i32(32).i32(size);
+const draw = (first, count = 1) => mix.u8(12).i32(4).i32(count).i32(first);
+draw(0); draw(0, 2); draw(2, 4); draw(6); draw(7); draw(8); draw(9);
+// 同一缓冲的后续引用没有数据，范围偏移与 firstInstance 同时生效。
+mix.u8(10).u8(0).i32(1).i32(176).i32(size - 176).i32(0).i32(0);
+draw(0); draw(1);
+mix.u8(7).u8(4).u8(0);
+draw(0);
+mix.u8(7).u8(0).u8(1);
+draw(1); draw(0);
+draw(9, 2); draw(9, 3); draw(6, 2);
+draw(12); draw(13); draw(14); draw(15); draw(16); draw(11, 3); draw(17); draw(18); draw(4, 2);
+draw(19); draw(19, 2); draw(20);
+mix.u8(6);
+runtimeHeapView = heap.subarray(64);
+runtimeHeapView.set(mix.bytes(), CMD_BASE);
+new Float32Array(heap.buffer, 64 + DATA_BASE, 8).set([1, 2, 3, 4, 5, 6, 7, 8]);
+new Uint8Array(heap.buffer, 64 + DATA_BASE + 32, size).fill(0);
+new DataView(heap.buffer).setFloat32(64 + DATA_BASE + 32 + 21 * 176 + 136, 1, true);
+kinds.forEach((k, i) => new Uint32Array(heap.buffer, 64 + DATA_BASE + 32 + i * 176 + 160, 4).set(k));
+calls.length = 0;
+check('mixed shader frame on offset heap succeeds', glue.submit(1, CMD_BASE, mix.length, DATA_BASE, 32 + size) === 0);
+let current;
+const draws = [];
+for (const c of calls) {
+    if (c.name === 'useProgram') current = c.args[0];
+    if (c.name === 'drawArraysInstanced') draws.push(current);
+}
+const [gradient, filter, bitmap, paint, layer] = all('linkProgram').map(c => c.args[0]);
+check('optional shaders link only on first use', gradient && paint && filter && bitmap && layer && all('linkProgram').length === 5 &&
+    all('shaderSource').some(c => c.args[1].includes('#define AWAUI_SIMPLE 6')) &&
+    all('shaderSource').some(c => c.args[1].includes('#define AWAUI_SIMPLE 5')) &&
+    all('shaderSource').some(c => c.args[1].includes('#define AWAUI_SIMPLE 4')) &&
+    all('shaderSource').some(c => c.args[1].includes('#define AWAUI_SIMPLE 3')) &&
+    all('shaderSource').some(c => c.args[1].includes('#define AWAUI_SIMPLE 2')));
+check('a gradient without blending skips blend modes', draws[0] === solid && draws[1] === gradient);
+check('coverage, layer and shadows share the solid shader', draws[2] === solid);
+check('only isolated filter passes use the filter program',
+    draws[3] === filter && draws[21] === filter && draws[23] === full);
+check('unknown shapes, effects, blends and paints keep the full shader',
+    draws.length === 27 && [6, 18, 19, 22].every(i => draws[i] === full));
+check('image, gradient and blended batches use the narrowest compatible program',
+    draws[4] === bitmap && draws[12] === bitmap && draws[13] === gradient &&
+    [5, 14, 15, 16, 17, 20].every(i => draws[i] === paint));
+check('only a single Src layer uses the dedicated composite shader', draws[24] === layer && draws[25] === paint);
+const solidBindings = name => all('uniform1i').filter(c => c.args[0].program === solid && c.args[0].name === name).map(c => c.args[1]);
+check('mask, layer and clip samplers switch independently within one frame',
+    solidBindings('u_layer').includes(0) && solidBindings('u_layer').includes(6) &&
+    solidBindings('u_clip').includes(5) && solidBindings('u_clip').at(-1) === 2 &&
+    solidBindings('u_coverage').includes(5) && solidBindings('u_coverage').at(-1) === 0);
+check('reused buffer respects range and first instance', draws[7] === gradient && draws[8] === solid && all('bufferData').length === 1);
+check('perspective bypasses the solid shader', draws[9] === perspective && draws[10] === solid && draws[11] === gradient);
+check('switches restore the target, orientation and destination for each program',
+    [full, solid, perspective, bitmap, paint, filter, gradient, layer].every(p =>
+        all('uniform2f').some(c => c.args[0].program === p && c.args[1] === 80 && c.args[2] === 40) &&
+        all('uniform1f').some(c => c.args[0].program === p && c.args[1] === 1) &&
+        all('uniform4f').some(c => c.args[0].program === p && c.args[0].name === 'u_target' && c.args[4] === 4) &&
+        all('uniform4f').some(c => c.args[0].program === p && c.args[0].name === 'u_dst' && c.args[4] === 8)));
+calls.length = 0;
+canvasListeners.get('webglcontextlost')({ preventDefault() {} });
+canvasListeners.get('webglcontextrestored')();
+check('restore links all optional programs lazily again', all('linkProgram').length === 3 &&
+    glue.submit(1, CMD_BASE, mix.length, DATA_BASE, 32 + size) === 0 && all('linkProgram').length === 8);
+glue.dispose(1);
+check('each restored program released once', all('deleteProgram').length === 8 &&
+    all('linkProgram').every(p => all('deleteProgram').some(d => d.args[0] === p.args[0])));
+
+calls.length = 0;
+check('old shaders with only solid and bitmap variants can still render gradients',
+    glue.create(1, 'vs', shader.replace('AWAUI_PAINT', 'PREVIOUS').replace('AWAUI_BLEND', 'PREVIOUS_BLEND').replace('u_layer', 'u_previous'), true, false, false, 'pvs', 'pfs') === 1 &&
+    glue.submit(1, CMD_BASE, mix.length, DATA_BASE, 32 + size) === 0 &&
+    !all('shaderSource').some(c => c.args[1].match(/#define AWAUI_SIMPLE [3456]/)));
+glue.dispose(1);
+
+calls.length = 0;
+let linked = 0;
+const originalStatus = gl.getProgramParameter, originalError = console.error;
+try {
+    gl.getProgramParameter = () => ++linked !== 2;
+    console.error = record('linkError');
+    check('optional shader link failure preserves device', glue.create(1, 'vs', shader, true, false, false, 'pvs', 'pfs') === 1);
+} finally {
+    gl.getProgramParameter = originalStatus;
+    console.error = originalError;
+}
+const rejected = all('linkProgram')[1].args[0];
+check('rejected variant never used', glue.submit(1, CMD_BASE, mix.length, DATA_BASE, 32 + size) === 0 &&
+    all('linkError').length === 1 && all('useProgram').every(c => c.args[0] !== rejected));
+glue.dispose(1);
+
+// 本帧先创建完整、纯色和透视程序，再按需创建渐变、滤镜、位图、混合与合成程序。
+for (const [name, index] of [['gradient', 3], ['filter', 4], ['image', 5], ['blend', 6], ['layer', 7]]) {
+    calls.length = 0;
+    linked = 0;
+    try {
+        gl.getProgramParameter = () => linked++ !== index;
+        console.error = record('linkError');
+        check('failed ' + name + ' variant falls back without retrying every draw',
+            glue.create(1, 'vs', shader, true, false, false, 'pvs', 'pfs') === 1 &&
+            glue.submit(1, CMD_BASE, mix.length, DATA_BASE, 32 + size) === 0 &&
+            all('linkError').length === 1 && linked === 8 &&
+            all('useProgram').every(c => c.args[0] !== all('linkProgram')[index].args[0]));
+    } finally {
+        gl.getProgramParameter = originalStatus;
+        console.error = originalError;
+        glue.dispose(1);
+    }
+}
+
+calls.length = 0;
+check('an older shader paired with the current adapter still uses the full program',
+    glue.create(1, 'vs', shader.replace('AWAUI_SIMPLE', 'AWAUI_SOLID'), true, false, false, 'pvs', 'pfs') === 1 &&
+    glue.submit(1, CMD_BASE, mix.length, DATA_BASE, 32 + size) === 0 && all('linkProgram').length === 2);
+glue.dispose(1);
+runtimeHeapView = heap;
 
 console.log(failures === 0 ? '# all webgl checks passed' : `# ${failures} webgl check(s) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

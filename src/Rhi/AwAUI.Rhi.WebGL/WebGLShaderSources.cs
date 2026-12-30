@@ -62,6 +62,11 @@ void main()
 
     public const string FragmentSource = """
 #version 300 es
+// awaui-webgl.js 按批次选用 0（完整）、1（纯色）、2（含位图）、3（混合）、
+// 4（滤镜）、5（Src 图层合成）或 6（渐变、无混合）。
+#define AWAUI_SIMPLE 0
+#define AWAUI_BLEND (AWAUI_SIMPLE == 0 || AWAUI_SIMPLE == 3)
+#define AWAUI_PAINT (AWAUI_BLEND || AWAUI_SIMPLE == 6)
 precision highp float;
 precision highp int;
 
@@ -84,6 +89,12 @@ uniform vec4 u_dst;
 uniform vec2 u_targetSize;      // 附件的设备像素尺寸（附件的存储行 0 在左下）
 uniform float u_flipY;          // 1 = 默认帧缓冲（gl_FragCoord 是翻转的），0 = 纹理
 uniform highp sampler2D u_coverage;  // 槽位 0
+#if (AWAUI_SIMPLE >= 1 && AWAUI_SIMPLE <= 3) || AWAUI_SIMPLE == 6
+// 蒙版与离屏图层都来自逻辑槽位 0；未读的采样器保留各自的纹理格式。
+uniform highp sampler2D u_layer;
+#else
+#define u_layer u_coverage
+#endif
 uniform highp sampler2D u_lut;       // 槽位 1
 uniform highp sampler2D u_clip;      // 槽位 2
 uniform highp sampler2D u_dstTex;    // 槽位 3
@@ -248,6 +259,7 @@ float shadowShape(QuadInstance q, vec2 p)
                        : blurredRoundRect(q.shape, q.radiiX, q.radiiY, sigma, p);
 }
 
+#if AWAUI_PAINT
 // ---------------------------------------------------------------- 画刷
 
 float applySpread(float t, uint spread)
@@ -315,6 +327,9 @@ vec4 gradientColor(QuadInstance q, vec2 p, uint kind, uint spread, sampler2D lut
     return c0 + (c1 - c0) * (f - float(k));
 }
 
+#endif
+
+#if AWAUI_SIMPLE != 1
 // 位图采样（QuadPaint.Image，与软件后端 ImageShader 相同）：(u, v) = (paint0·(p,1), paint1·(p,1)) 为纹素坐标；
 // extra = 纹素下标的钳制范围 (x0, y0, x1, y1)（含两端）；mode 0 = 最近，1 = 双线性；paint1.w = 不透明度。
 // 下标先在浮点域钳制再转整数（巨大或越界的坐标也只会读到钳制范围内的纹素）。
@@ -344,6 +359,9 @@ vec4 imageColor(QuadInstance q, vec2 p, uint mode, sampler2D img)
     return c * q.paint1.w;
 }
 
+#endif
+
+#if AWAUI_BLEND
 // ---------------------------------------------------------------- 混合（W3C Compositing 1）
 
 float hardLight(float cs, float cb) { return cs <= 0.5 ? cb * 2.0 * cs : cb + (2.0 * cs - 1.0) - cb * (2.0 * cs - 1.0); }
@@ -446,6 +464,9 @@ vec4 blendModes(vec4 s, vec4 d, uint mode)
                 sa + da - sa * da);
 }
 
+#endif
+
+#if AWAUI_SIMPLE == 0 || AWAUI_SIMPLE == 4
 // ---------------------------------------------------------------- 滤镜（QuadShape.Filter，与软件后端的 FilterExecutor 逐步相同）
 
 vec4 filterRead(sampler2D t, ivec2 c, vec4 valid)
@@ -643,6 +664,7 @@ vec4 filterPass(QuadInstance q, vec2 p, ivec2 ip, sampler2D src, sampler2D src2)
     return c + q.color * (s * (1.0 - c.w));
 }
 
+#endif
 // ---------------------------------------------------------------- 片元
 
 void main()
@@ -664,48 +686,65 @@ void main()
     float fy = u_flipY != 0.0 ? u_targetSize.y - gl_FragCoord.y : gl_FragCoord.y;
     vec2 p = u_target.xy + vec2(gl_FragCoord.x, fy);
     ivec2 ip = ivec2(floor(p));
+#if AWAUI_SIMPLE == 4
+    fragColor = filterPass(q, p, ip, u_coverage, u_lut);
+#else
     uint shape = q.kinds.x;
     uint paintBits = q.kinds.y;
     float cov = 1.0;
     vec4 src;
 
+#if !AWAUI_SIMPLE
     if (shape == 7u) {
         fragColor = filterPass(q, p, ip, u_coverage, u_lut);
         return;
     }
+#endif
+#if AWAUI_SIMPLE == 5
+    src = texelFetch(u_coverage, ip + ivec2(q.tex.xy), 0);
+    cov = q.color.x;
+#else
     if (shape == 4u) {
-        src = texelFetch(u_coverage, ip + ivec2(q.tex.xy), 0);
+        src = texelFetch(u_layer, ip + ivec2(q.tex.xy), 0);
         cov = q.color.x;
     } else {
         switch (shape) {
             case 0u: cov = rectCoverage(q.shape, p); break;
-            case 1u: cov = applyAliasing(roundRectCoverage(q.shape, q.radiiX, q.radiiY, p), paintBits); break;
+            case 1u:
             case 2u: {
-                float lw = q.tex.x - q.shape.x, lh = q.tex.y - q.shape.y;
-                vec4 irx = max(q.radiiX - lw, 0.0), iry = max(q.radiiY - lh, 0.0);
                 float outer = roundRectCoverage(q.shape, q.radiiX, q.radiiY, p);
-                float inner = (q.tex.z > q.tex.x && q.tex.w > q.tex.y) ? roundRectCoverage(q.tex, irx, iry, p) : 0.0;
-                cov = applyAliasing(clamp(outer - inner, 0.0, 1.0), paintBits);
+                if (shape == 2u) {
+                    float lw = q.tex.x - q.shape.x, lh = q.tex.y - q.shape.y;
+                    vec4 irx = max(q.radiiX - lw, 0.0), iry = max(q.radiiY - lh, 0.0);
+                    float inner = (q.tex.z > q.tex.x && q.tex.w > q.tex.y) ? roundRectCoverage(q.tex, irx, iry, p) : 0.0;
+                    outer = clamp(outer - inner, 0.0, 1.0);
+                }
+                cov = applyAliasing(outer, paintBits);
                 break;
             }
             case 3u: cov = texelFetch(u_coverage, ip + ivec2(q.tex.xy), 0).r; break;
-            case 5u: {
-                // 外阴影：被盒子完全盖住的像素不必求模糊
-                float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
-                cov = box >= 1.0 ? 0.0 : shadowShape(q, p) * (1.0 - box);
-                break;
-            }
             default: {
+                // 内、外阴影共用一次模糊调用，减少驱动展开的代码。完全遮挡时跳过。
+                bool outside = shape == 5u;
                 float box = roundRectCoverage(q.paint0, q.paint1, q.tex, p);
-                cov = box <= 0.0 ? 0.0 : (1.0 - shadowShape(q, p)) * box;
+                if (outside ? box >= 1.0 : box <= 0.0) cov = 0.0;
+                else {
+                    float shadow = shadowShape(q, p);
+                    cov = outside ? shadow * (1.0 - box) : (1.0 - shadow) * box;
+                }
                 break;
             }
         }
+        src = q.color;
+#if AWAUI_SIMPLE != 1
         uint paint = paintBits & 15u;
-        if (paint == 0u) src = q.color;
-        else if (paint == 5u) src = imageColor(q, p, (paintBits >> 4) & 15u, u_lut);
-        else src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, u_lut);
+        if (paint == 5u) src = imageColor(q, p, (paintBits >> 4) & 15u, u_lut);
+#if AWAUI_PAINT
+        else if (paint != 0u) src = gradientColor(q, p, paint, (paintBits >> 4) & 15u, u_lut);
+#endif
+#endif
     }
+#endif
     if (q.clip.z != 0.0) cov *= texelFetch(u_clip, ip + ivec2(q.clip.xy), 0).r;
     if (q.clip.w != 0.0) {
         int idx = int(q.clip.w) - 1;
@@ -717,6 +756,12 @@ void main()
         cov *= cFlags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
     }
 
+#if AWAUI_SIMPLE == 5
+    vec4 d = texelFetch(u_dstTex, ip - ivec2(u_dst.xy), 0);
+    fragColor = d + (src - d) * cov;
+#elif !AWAUI_BLEND
+    fragColor = src * cov;
+#else
     uint blend = q.kinds.w;
     if (blend == 0u) {
         fragColor = src * cov;
@@ -725,6 +770,8 @@ void main()
     vec4 d = texelFetch(u_dstTex, ip - ivec2(u_dst.xy), 0);
     vec4 r = blendModes(src, d, blend - 1u);
     fragColor = d + (r - d) * cov;
+#endif
+#endif
 }
 """;
 

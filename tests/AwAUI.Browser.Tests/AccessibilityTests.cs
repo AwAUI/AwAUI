@@ -48,6 +48,165 @@ public class AccessibilityTests
     // ------------------------------------------------------------ 编码
 
     [Fact]
+    public void NativePagingActionsDoNotForceFullBrowserSnapshots()
+    {
+        var region = Node("scroller", "region");
+        region.Actions = [AccessibilityActionKind.Focus, AccessibilityActionKind.ScrollForward];
+        var item = Node("row", "button", parent: "scroller");
+        item.Bounds = new Rect(0, 100, 40, 24);
+        var model = Snapshot(region, item);
+        var cache = BrowserAriaCache.Capture(model)!;
+        region.Actions = [AccessibilityActionKind.ScrollBackward, AccessibilityActionKind.Focus];
+        Assert.Equal("", cache.EncodeChanges(model));
+        item.Bounds = new Rect(0, 40, 40, 24);
+        var patch = Obj(ParseJson(cache.EncodeChanges(model)!));
+        Assert.Single(Arr(patch["bounds"]));
+
+        // A newly allowed, revoked or substituted browser action still needs a full update.
+        region.Actions = [AccessibilityActionKind.ScrollBackward];
+        Assert.Null(cache.EncodeChanges(model));
+        region.Actions = [AccessibilityActionKind.Invoke, AccessibilityActionKind.ScrollBackward];
+        Assert.Null(cache.EncodeChanges(model));
+        region.Actions = [AccessibilityActionKind.Focus, AccessibilityActionKind.ScrollIntoView];
+        Assert.Null(cache.EncodeChanges(model));
+    }
+
+    [Fact]
+    public void VersionChangesAreFreeAndScrollOnlySendsNewBounds()
+    {
+        var header = Node("header", "heading", "Title");
+        var button = Node("quote\"id", "button", "Submit");
+        button.Bounds = new Rect(10, 120, 80, 32);
+        var model = Snapshot(header, button);
+        var cache = BrowserAriaCache.Capture(model)!;
+        model.Version++;
+        Assert.Equal("", cache.EncodeChanges(model));
+        Assert.Equal("", cache.EncodeChanges(model, supportsPatches: false));
+        button.Bounds = new Rect(10, -4.25f, 80, 32);
+        Assert.Null(cache.EncodeChanges(model, supportsPatches: false));
+        var changes = cache.EncodeChanges(model)!;
+        var patch = Obj(ParseJson(changes));
+        Assert.False(patch.ContainsKey("n"));
+        var pair = Arr(Assert.Single(Arr(patch["bounds"])));
+        Assert.Equal(button.Id, Str(pair[0]));
+        Assert.Equal(new List<object?> { 10.0, -4.25, 80.0, 32.0 }, Arr(pair[1]));
+        Assert.Equal(changes, cache.EncodeChanges(model)); // failed send can retry
+        cache.CommitChanges(model);
+        Assert.Equal("", cache.EncodeChanges(model));
+    }
+
+    [Fact]
+    public void NestedAriaNodesMoveOnlyOnceWhenTheirGroupScrolls()
+    {
+        var group = Node("group", "group");
+        group.ChildIds = new[] { "item" };
+        group.Bounds = new Rect(12, 125, 279, 666);
+        var item = Node("item", "button", "Getting started", parent: "group");
+        item.Bounds = new Rect(24, 171, 247, 32);
+        var model = Snapshot(group, item);
+        var cache = BrowserAriaCache.Capture(model)!;
+        var full = Obj(ParseJson(cache.EncodeFull(model.Version)));
+        Assert.Equal(new List<object?> { 12.0, 46.0, 247.0, 32.0 }, Arr(FindNode(full, "item")["b"]));
+        Assert.Equal(171f, item.Bounds.Y); // the platform snapshot stays in canvas coordinates
+
+        group.Bounds = group.Bounds.Offset(0, -20);
+        item.Bounds = item.Bounds.Offset(0, -20);
+        var patch = Obj(ParseJson(cache.EncodeChanges(model)!));
+        Assert.Equal("group", Str(Arr(Assert.Single(Arr(patch["bounds"])))[0]));
+        cache.CommitChanges(model);
+        Assert.Equal("", cache.EncodeChanges(model));
+
+        // Moving only the parent must compensate a stationary child.
+        group.Bounds = group.Bounds.Offset(0, -10);
+        var changed = Arr(Obj(ParseJson(cache.EncodeChanges(model)!))["bounds"]);
+        Assert.Equal(2, changed.Count);
+        Assert.Equal(56.0, Num(Arr(Arr(changed[1])[1])[1]));
+    }
+
+    [Fact]
+    public void AriaCacheRequiresFullModelOnFocusActionOrStructureChanges()
+    {
+        var parent = Node("list", "listbox");
+        var options = new[] { "a", "b" };
+        parent.ChildIds = options;
+        var a = Node("a", "option", "First", parent: "list");
+        var b = Node("b", "option", "Second", parent: "list");
+        var actions = new[] { AccessibilityActionKind.Invoke };
+        a.Actions = actions;
+        var model = Snapshot(parent, a, b);
+        var cache = BrowserAriaCache.Capture(model)!;
+        Assert.Null(cache.EncodeChanges(Snapshot(parent, b, a)));
+        Assert.Null(cache.EncodeChanges(Snapshot(parent, a)));
+        Assert.Null(BrowserAriaCache.Capture(Snapshot(a, a)));
+        actions[0] = AccessibilityActionKind.Focus;
+        Assert.Null(cache.EncodeChanges(model));
+        actions[0] = AccessibilityActionKind.Invoke;
+        b.States = new[] { "focused" };
+        Assert.Null(cache.EncodeChanges(model));
+        b.States = Array.Empty<string>();
+        b.Name = "New name";
+        Assert.NotNull(cache.EncodeChanges(model));
+        b.Name = "Second";
+        Assert.Equal("", cache.EncodeChanges(model));
+        Array.Reverse(options);
+        Assert.Null(cache.EncodeChanges(model));
+    }
+
+    [Fact]
+    public void LocalEditsDoNotResendTheGridOrAlterTheCommittedModelBeforeSuccess()
+    {
+        var parent = Node("grid", "grid");
+        parent.ChildIds = ["a", "b"];
+        var a = Node("a", "gridcell", "First", "1", "grid", "focused");
+        var b = Node("b", "gridcell", "Second", "2", "grid");
+        var model = Snapshot(parent, a, b);
+        var cache = BrowserAriaCache.Capture(model)!;
+        var old = cache.EncodeFull(model.Version);
+        b.Name = "A \"quote\"";
+        b.Description = "Line 1\nLine 2";
+        b.Value = "";
+        string[] state = ["selected"];
+        b.States = state;
+        a.Bounds = new Rect(5, 7, 60, 24);
+        Assert.Null(cache.EncodeChanges(model, supportsPatches: false));
+        var changes = cache.EncodeChanges(model);
+        Assert.NotNull(changes);
+        var patch = Obj(ParseJson(changes));
+        Assert.False(patch.ContainsKey("n"));
+        Assert.False(patch.ContainsKey("bounds")); // older clients must reject the entire mixed patch
+        var item = Arr(Assert.Single(Arr(patch["edits"])));
+        Assert.Equal(new List<object?> { "b", b.Name, b.Description, null, true }, item);
+        Assert.Equal("a", Str(Arr(Assert.Single(Arr(patch["moves"])))[0]));
+        Assert.Equal(old, cache.EncodeFull(model.Version));
+        Assert.Equal(changes, cache.EncodeChanges(model));
+        cache.CommitChanges(model);
+        Assert.Equal("", cache.EncodeChanges(model));
+        Assert.Equal(BrowserAriaCodec.Encode(model), cache.EncodeFull(model.Version));
+        state[0] = "focused";
+        Assert.Null(cache.EncodeChanges(model));
+        b.States = [];
+        var clear = Obj(ParseJson(cache.EncodeChanges(model)!));
+        Assert.Equal(false, Arr(Assert.Single(Arr(clear["edits"])))[4]);
+    }
+
+    [Theory]
+    [InlineData("password")]
+    [InlineData("readonly")]
+    [InlineData("hidden")]
+    [InlineData("disabled")]
+    [InlineData("busy")]
+    [InlineData("focused")]
+    public void LocalEditsCannotHideOtherStateChanges(string state)
+    {
+        var cell = Node("a", "gridcell", "Old");
+        var model = Snapshot(cell);
+        var cache = BrowserAriaCache.Capture(model)!;
+        cell.States = ["selected", state];
+        cell.Name = "New";
+        Assert.Null(cache.EncodeChanges(model));
+    }
+
+    [Fact]
     public void EncodesCoreFieldsAndNesting()
     {
         var root = Node("root", "root");

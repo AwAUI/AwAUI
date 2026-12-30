@@ -349,6 +349,7 @@ public sealed class SmoothScrollSimulation : Simulation
 {
     readonly double _from, _to, _duration;
     readonly ScrollEasing _easing;
+    internal bool FromWheel { get; init; }
 
     public SmoothScrollSimulation(double from, double to, TimeSpan duration, ScrollEasing easing = ScrollEasing.EaseOut)
     {

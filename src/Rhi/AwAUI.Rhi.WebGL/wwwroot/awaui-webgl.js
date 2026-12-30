@@ -41,6 +41,10 @@ const contexts = new Map(); // canvasHandle → state
 
 export async function init() {
     runtime = globalThis.getDotnetRuntime(0);
+    runtime.awauiLifetime?.addEventListener('abort', () => {
+        for (const handle of contexts.keys()) dispose(handle);
+        runtime = cb = null;
+    }, { once: true });
     try {
         const exports = await runtime.getAssemblyExports('AwAUI.Rhi.WebGL');
         cb = exports.AwAUI.Rhi.WebGL.Interop.WebGLCallbacks;
@@ -70,7 +74,7 @@ function resolveCanvas(handle) {
 // ------------------------------------------------------------------ 上下文与固定管线
 
 export function create(canvasHandle, vertexSource, fragmentSource, alpha, antialias, preserveDrawingBuffer,
-    perspectiveVertexSource = null, perspectiveFragmentSource = null) {
+    perspectiveVertexSource = null, perspectiveFragmentSource = null, failIfMajorPerformanceCaveat = false) {
     const existing = contexts.get(canvasHandle);
     if (existing) return existing.lost ? 0 : 1;
     const canvas = resolveCanvas(canvasHandle);
@@ -84,6 +88,9 @@ export function create(canvasHandle, vertexSource, fragmentSource, alpha, antial
             depth: false,
             stencil: false,
             preserveDrawingBuffer: !!preserveDrawingBuffer,
+            // Hosts with a software renderer may prefer it to emulated WebGL.
+            // This has to be decided before the canvas is bound to a GL context.
+            failIfMajorPerformanceCaveat,
             powerPreference: 'high-performance',
         });
     } catch {
@@ -94,7 +101,7 @@ export function create(canvasHandle, vertexSource, fragmentSource, alpha, antial
     const abort = new AbortController();
     const state = {
         handle: canvasHandle, canvas, gl, abort, lost: false,
-        program: null, vao: null, loc: null, vaoConfigured: false,
+        fullLoc: null, solidLoc: null, variants: [], loc: null, vao: null, vaoConfigured: false,
         perspectiveProgram: null, perspectiveVao: null, perspectiveLoc: null, pVaoConfigured: false,
         activePipeline: PIPELINE_QUAD,
         blendMode: -1,
@@ -102,10 +109,11 @@ export function create(canvasHandle, vertexSource, fragmentSource, alpha, antial
         lastUniformTarget: new Float32Array(4), hasUniformTarget: false,
         lastUniformDst: new Float32Array(4), hasUniformDst: false,
         boundTex: [-1, -1, -1, -1, -1],
+        maskFallback: null, layerFallback: null, quadBits: 0,
         activeTexSlot: -1,
         boundBuffer: null, boundOffset: -1, boundAttribPipeline: -1,
         textures: new Map(), buffers: new Map(), vboPool: [], vboUsed: 0, instance: null,
-        clipTexture: null, clipCapacity: 0, emptyClip: null, passHeight: 0, passTarget: 0,
+        clipTexture: null, clipCapacity: 0, passHeight: 0, passTarget: 0,
         targetWidth: 0, targetHeight: 0,
     };
     if (!initPrograms(state, vertexSource, fragmentSource, perspectiveVertexSource, perspectiveFragmentSource)) return 0;
@@ -129,8 +137,11 @@ export function dispose(canvasHandle) {
     s.textures.clear();
     destroyPooledBuffers(s, true);
     if (s.clipTexture) { s.gl.deleteTexture(s.clipTexture); s.clipTexture = null; s.clipCapacity = 0; }
-    if (s.emptyClip) { s.gl.deleteTexture(s.emptyClip); s.emptyClip = null; }
-    if (s.program) { s.gl.deleteProgram(s.program); s.program = null; }
+    if (s.maskFallback) s.gl.deleteTexture(s.maskFallback);
+    if (s.layerFallback) s.gl.deleteTexture(s.layerFallback);
+    if (s.fullLoc) s.gl.deleteProgram(s.fullLoc.program);
+    if (s.solidLoc) s.gl.deleteProgram(s.solidLoc.program);
+    for (const loc of s.variants) if (loc) s.gl.deleteProgram(loc.program);
     if (s.vao) { s.gl.deleteVertexArray(s.vao); s.vao = null; }
     if (s.perspectiveProgram) { s.gl.deleteProgram(s.perspectiveProgram); s.perspectiveProgram = null; }
     if (s.perspectiveVao) { s.gl.deleteVertexArray(s.perspectiveVao); s.perspectiveVao = null; }
@@ -155,11 +166,11 @@ function markLost(s) {
     destroyPooledBuffers(s, false);
     s.clipTexture = null;
     s.clipCapacity = 0;
-    s.emptyClip = null;
-    s.program = null;
+    s.maskFallback = s.layerFallback = null;
+    s.fullLoc = s.solidLoc = s.loc = null;
+    s.variants.length = 0;
     s.vao = null;
     s.vaoConfigured = false;
-    s.loc = null;
     s.perspectiveProgram = null;
     s.perspectiveVao = null;
     s.pVaoConfigured = false;
@@ -178,7 +189,9 @@ function restore(s) {
     s.gl = gl;
     s.textures.clear();
     destroyPooledBuffers(s, false);
-    s.program = null;
+    s.maskFallback = s.layerFallback = null;
+    s.fullLoc = s.solidLoc = s.loc = null;
+    s.variants.length = 0;
     s.vao = null;
     s.vaoConfigured = false;
     s.perspectiveProgram = null;
@@ -226,6 +239,106 @@ function linkProgram(gl, vertexSource, fragmentSource) {
     return program;
 }
 
+function quadUniforms(gl, program) {
+    gl.useProgram(program);
+    const loc = {
+        program,
+        coverage: gl.getUniformLocation(program, 'u_coverage'),
+        layer: gl.getUniformLocation(program, 'u_layer'),
+        clip: gl.getUniformLocation(program, 'u_clip'),
+        samplers: -1,
+        target: gl.getUniformLocation(program, 'u_target'),
+        dst: gl.getUniformLocation(program, 'u_dst'),
+        targetSize: gl.getUniformLocation(program, 'u_targetSize'),
+        flipY: gl.getUniformLocation(program, 'u_flipY'),
+    };
+    // 纹理槽位固定：覆盖率 0、查找表 1、裁剪蒙版 2、目标拷贝 3、裁剪形状数组 4
+    gl.uniform1i(loc.coverage, 0);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_lut'), 1);
+    gl.uniform1i(loc.clip, 2);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_dstTex'), 3);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_clips'), 4);
+    return loc;
+}
+
+function bindQuadProgram(s, loc) {
+    const gl = s.gl;
+    s.loc = loc;
+    gl.useProgram(loc.program);
+    gl.bindVertexArray(s.vao);
+    if (loc.targetSize) gl.uniform2f(loc.targetSize, s.targetWidth, s.targetHeight);
+    if (loc.flipY) gl.uniform1f(loc.flipY, s.passTarget === 0 ? 1 : 0);
+    if (s.hasUniformTarget && loc.target) gl.uniform4f(loc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
+    if (s.hasUniformDst && loc.dst) gl.uniform4f(loc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
+}
+
+// 逻辑槽位 0 交替承载 R8 蒙版和 RGBA 图层。部分驱动会在 draw 时按采样器的
+// 纹理格式和尺寸类别同步编译。拆分着色器中的读取，未使用的采样器始终指向
+// 相同格式的非 2 次幂纹理。实际数据仍绑定在槽位 0 / 2，混合批次也不拆 draw。
+const MASK_UNIT = 5, LAYER_UNIT = 6;
+const USE_MASK = 1, USE_LAYER = 2, USE_CLIP = 4;
+
+function createSamplerFallback(gl, unit, format) {
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, 3, 3);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+}
+
+function bindQuadSamplers(gl, loc, bits) {
+    const changed = loc.samplers < 0 ? -1 : loc.samplers ^ bits;
+    if (changed & USE_MASK) gl.uniform1i(loc.coverage, bits & USE_MASK ? 0 : MASK_UNIT);
+    if (changed & USE_LAYER) gl.uniform1i(loc.layer, bits & USE_LAYER ? 0 : LAYER_UNIT);
+    if (changed & USE_CLIP) gl.uniform1i(loc.clip, bits & USE_CLIP ? 2 : MASK_UNIT);
+    loc.samplers = bits;
+}
+
+// GpuQuadInstance 最后 16 字节为 kinds。只检查当前 draw 使用的实例。
+// 滤镜单独绘制，普通图元无须编译滤镜循环。混合批次和未知类型仍有完整程序兜底。
+function selectQuadProgram(s, data, offset, count) {
+    const end = offset + count * INSTANCE_STRIDE;
+    if (!data || offset < 0 || end > data.byteLength) return s.fullLoc;
+    let kind = 1, bits = 0;
+    for (let pos = offset + 160; pos < end; pos += INSTANCE_STRIDE) {
+        const shape = data.getUint32(pos, true);
+        if (shape === 3) bits |= USE_MASK;
+        if (shape === 4) bits |= USE_LAYER;
+        // clip.z 在实例内偏移 136。clip.w 引用裁剪形状表，不读取蒙版。
+        if (!(bits & USE_CLIP) && data.getFloat32(pos - 24, true) !== 0) bits |= USE_CLIP;
+        if (shape > 6) {
+            if (shape === 7 && count === 1 && data.getUint32(pos + 8, true) <= 8)
+                return quadVariant(s, 4);
+            return s.fullLoc;
+        }
+        const brush = data.getUint32(pos + 4, true) & 15;
+        const blend = data.getUint32(pos + 12, true);
+        if (brush === 0 && blend === 0) continue;
+        if (brush > 5 || blend > 27) return s.fullLoc;
+        // 单独合成 Src 图层只需要原图、目标与覆盖率。
+        if (blend === 2 && count === 1 && shape === 4) return quadVariant(s, 5);
+        if (blend !== 0) kind = 3;
+        else if (brush !== 5 && kind !== 3) kind = 6;
+        else if (kind === 1) kind = 2;
+    }
+    s.quadBits = bits;
+    return kind === 1 ? s.solidLoc : quadVariant(s, kind);
+}
+
+// 不为纯色页面预编译其他变体。记录链接失败，避免逐批重试。
+function quadVariant(s, kind) {
+    if (s.variants[kind] === undefined) {
+        const fragment = s.sources.fragment.replace('#define AWAUI_SIMPLE 0', '#define AWAUI_SIMPLE ' + kind);
+        const program = linkProgram(s.gl, s.sources.vertex, fragment);
+        s.variants[kind] = program ? quadUniforms(s.gl, program) : null;
+    }
+    return s.variants[kind] ?? s.fullLoc;
+}
+
 function initPrograms(s, vertexSource, fragmentSource, perspectiveVertexSource, perspectiveFragmentSource) {
     if (!s.sources) {
         s.sources = {
@@ -238,22 +351,18 @@ function initPrograms(s, vertexSource, fragmentSource, perspectiveVertexSource, 
     const gl = s.gl;
     const program = linkProgram(gl, vertexSource, fragmentSource);
     if (!program) return false;
-    s.program = program;
     s.vao = gl.createVertexArray();
     gl.bindVertexArray(s.vao);
-    gl.useProgram(program);
-    s.loc = {
-        target: gl.getUniformLocation(program, 'u_target'),
-        dst: gl.getUniformLocation(program, 'u_dst'),
-        targetSize: gl.getUniformLocation(program, 'u_targetSize'),
-        flipY: gl.getUniformLocation(program, 'u_flipY'),
-    };
-    // 纹理槽位固定：覆盖率 0、查找表 1、裁剪蒙版 2、目标拷贝 3、裁剪形状数组 4
-    gl.uniform1i(gl.getUniformLocation(program, 'u_coverage'), 0);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_lut'), 1);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_clip'), 2);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_dstTex'), 3);
-    gl.uniform1i(gl.getUniformLocation(program, 'u_clips'), 4);
+    s.fullLoc = quadUniforms(gl, program);
+    // 旧版宿主没有变体标记。快速程序不可用时仍能使用完整着色器。
+    if (!fragmentSource.includes('#define AWAUI_PAINT')) s.variants[3] = s.variants[4] = null;
+    if (!fragmentSource.includes('#define AWAUI_BLEND')) s.variants[5] = s.variants[6] = null;
+    const solidSource = fragmentSource.replace('#define AWAUI_SIMPLE 0', '#define AWAUI_SIMPLE 1');
+    if (solidSource !== fragmentSource) {
+        const solid = linkProgram(gl, vertexSource, solidSource);
+        if (solid) s.solidLoc = quadUniforms(gl, solid);
+    }
+    s.loc = s.solidLoc ?? s.fullLoc;
 
     if (perspectiveVertexSource && perspectiveFragmentSource) {
         const pProg = linkProgram(gl, perspectiveVertexSource, perspectiveFragmentSource);
@@ -271,9 +380,15 @@ function initPrograms(s, vertexSource, fragmentSource, perspectiveVertexSource, 
         gl.uniform1i(gl.getUniformLocation(pProg, 'u_clip'), 2);
         gl.uniform1i(gl.getUniformLocation(pProg, 'u_dstTex'), 3);
         gl.uniform1i(gl.getUniformLocation(pProg, 'u_clips'), 4);
-        gl.useProgram(program);
+        gl.useProgram(s.loc.program);
     }
 
+    if (s.solidLoc?.layer && fragmentSource.includes('sampler2D u_layer;')) {
+        s.maskFallback = createSamplerFallback(gl, MASK_UNIT, gl.R8);
+        s.layerFallback = createSamplerFallback(gl, LAYER_UNIT, gl.RGBA8);
+        gl.activeTexture(gl.TEXTURE0);
+        s.activeTexSlot = 0;
+    }
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
     gl.disable(gl.SCISSOR_TEST);
@@ -305,7 +420,12 @@ function createTexture(s, id, w, h, format, usage, hasFbo) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     const internalFmt = format === FORMAT_R8 ? gl.R8
         : (format === FORMAT_RGBA16F && gl.RGBA16F ? gl.RGBA16F : gl.RGBA8);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, internalFmt, w, h);
+    // 离屏与蒙版纹理按整数坐标采样。仅在存储侧补齐 2 次幂的边，
+    // 视口、拷贝与回读仍用逻辑尺寸。小于 WebGL2 的最小纹理上限才扩展。
+    const pad = (hasFbo || format === FORMAT_R8) && w >= 32 && h >= 32;
+    const pw = pad && w < 2048 && (w & (w - 1)) === 0 ? w + 1 : w;
+    const ph = pad && h < 2048 && (h & (h - 1)) === 0 ? h + 1 : h;
+    gl.texStorage2D(gl.TEXTURE_2D, 1, internalFmt, pw, ph);
     const record = { tex, fbo: null, readFbo: null, drawFbo: null, w, h, format, usage, filter: FILTER_NEAREST };
     if (hasFbo) {
         const fbo = gl.createFramebuffer();
@@ -374,23 +494,6 @@ function uploadClipShapes(s, mem, dataOffset, dataLength) {
     const gl = s.gl;
     if (s.activeTexSlot !== 4) { gl.activeTexture(gl.TEXTURE4); s.activeTexSlot = 4; }
     s.boundTex[4] = -1;
-    const count = Math.floor(dataLength / CLIP_SHAPE_BYTES);
-    if (count <= 0 || dataLength % CLIP_SHAPE_BYTES !== 0) {
-        // 没有解析裁剪（C# 会把实例缓冲别名到槽位 2）：绑定 1×1 空纹理，shader 不会读取
-        if (!s.emptyClip) {
-            s.emptyClip = gl.createTexture();
-            gl.bindTexture(gl.TEXTURE_2D, s.emptyClip);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-            gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 1, 1);
-            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4));
-        } else {
-            gl.bindTexture(gl.TEXTURE_2D, s.emptyClip);
-        }
-        return;
-    }
     if (!s.clipTexture) {
         s.clipTexture = gl.createTexture();
         s.clipCapacity = 0;
@@ -402,6 +505,16 @@ function uploadClipShapes(s, mem, dataOffset, dataLength) {
     } else {
         gl.bindTexture(gl.TEXTURE_2D, s.clipTexture);
     }
+    // 无裁剪时仍需完整的采样器，但着色器不会读取它。复用已分配的纹理，
+    // 只有首次绑定就遇到空数组时才为其分配一行。
+    if (dataLength <= 0 || dataLength % CLIP_SHAPE_BYTES !== 0) {
+        if (s.clipCapacity === 0) {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 4, 1, 0, gl.RGBA, gl.FLOAT, null);
+            s.clipCapacity = 1;
+        }
+        return;
+    }
+    const count = dataLength / CLIP_SHAPE_BYTES;
     // 每个 GpuClipShape（64 字节）= 4 个 RGBA32F 纹素，即 4 × count 的纹理；容量足够时复用存储避免重分配。
     const floats = new Float32Array(mem.buffer, mem.byteOffset + dataOffset, dataLength >> 2);
     if (count <= s.clipCapacity && typeof gl.texSubImage2D === 'function') {
@@ -600,11 +713,8 @@ function interpret(s, view, mem, dataBase) {
                 s.boundOffset = -1;
                 gl.viewport(0, 0, width, height);
                 gl.disable(gl.SCISSOR_TEST);
-                gl.useProgram(s.program);
-                gl.bindVertexArray(s.vao);
+                bindQuadProgram(s, s.loc);
                 gl.colorMask(true, true, true, true);
-                if (s.loc.targetSize) gl.uniform2f(s.loc.targetSize, width, height);
-                if (s.loc.flipY) gl.uniform1f(s.loc.flipY, targetId === 0 ? 1 : 0);
                 if (load === 1) {
                     gl.clearColor(r, g, b, a);
                     gl.clear(gl.COLOR_BUFFER_BIT);
@@ -622,12 +732,7 @@ function interpret(s, view, mem, dataBase) {
                     if (s.activePipeline !== PIPELINE_QUAD) {
                         s.activePipeline = PIPELINE_QUAD;
                         s.boundBuffer = null;
-                        gl.useProgram(s.program);
-                        gl.bindVertexArray(s.vao);
-                        if (s.loc.targetSize) gl.uniform2f(s.loc.targetSize, s.targetWidth, s.targetHeight);
-                        if (s.loc.flipY) gl.uniform1f(s.loc.flipY, s.passTarget === 0 ? 1 : 0);
-                        if (s.hasUniformTarget && s.loc.target) gl.uniform4f(s.loc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
-                        if (s.hasUniformDst && s.loc.dst) gl.uniform4f(s.loc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
+                        bindQuadProgram(s, s.loc);
                     }
                 } else if (kind === PIPELINE_PERSPECTIVE_QUAD) {
                     if (!s.perspectiveProgram) throw new Error('PerspectiveQuad pipeline is not initialized.');
@@ -686,14 +791,25 @@ function interpret(s, view, mem, dataBase) {
                 const slot = readByte(), bufferId = readInt(), rangeOffset = readInt(), rangeLength = readInt();
                 const dataOffset = readInt(), dataLength = readInt();
                 if (slot === 0) {
-                    let buffer = s.buffers.get(bufferId);
-                    if (!buffer) {
-                        buffer = acquirePooledBuffer(s, viewOf(mem, dataBase + dataOffset, dataLength));
-                        s.buffers.set(bufferId, buffer);
+                    let entry = s.buffers.get(bufferId);
+                    if (!entry) {
+                        const bytes = viewOf(mem, dataBase + dataOffset, dataLength);
+                        entry = {
+                            buffer: acquirePooledBuffer(s, bytes),
+                            data: s.solidLoc ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null,
+                            rangeOffset, rangeLength,
+                        };
+                        s.buffers.set(bufferId, entry);
                     }
-                    s.instance = { buffer, rangeOffset };
+                    entry.rangeOffset = rangeOffset;
+                    entry.rangeLength = rangeLength;
+                    s.instance = entry;
                 } else if (slot === 2) {
-                    uploadClipShapes(s, mem, dataBase + dataOffset + rangeOffset, rangeLength);
+                    // FrameEncoder 在没有裁剪形状时把实例范围同时绑定到槽位 2。
+                    // 4 个 176 字节实例也能整除 64，不能只靠长度判断。
+                    const placeholder = s.instance && s.buffers.get(bufferId) === s.instance &&
+                        s.instance.rangeOffset === rangeOffset && s.instance.rangeLength === rangeLength;
+                    uploadClipShapes(s, mem, dataBase + dataOffset + rangeOffset, placeholder ? 0 : rangeLength);
                 }
                 break;
             }
@@ -721,7 +837,14 @@ function interpret(s, view, mem, dataBase) {
                 const vertexCount = readInt(), instanceCount = readInt(), firstInstance = readInt();
                 if (!s.instance || vertexCount <= 0 || instanceCount <= 0) break;
                 const stride = s.activePipeline === PIPELINE_PERSPECTIVE_QUAD ? PERSPECTIVE_INSTANCE_STRIDE : INSTANCE_STRIDE;
-                bindInstanceAttributes(s, s.instance.buffer, s.instance.rangeOffset + firstInstance * stride);
+                const offset = s.instance.rangeOffset + firstInstance * stride;
+                if (s.solidLoc && s.activePipeline === PIPELINE_QUAD) {
+                    const loc = selectQuadProgram(s, s.instance.data, offset, instanceCount);
+                    if (loc !== s.loc) bindQuadProgram(s, loc);
+                    if (loc.layer && s.maskFallback && loc.samplers !== s.quadBits)
+                        bindQuadSamplers(gl, loc, s.quadBits);
+                }
+                bindInstanceAttributes(s, s.instance.buffer, offset);
                 gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, vertexCount, instanceCount);
                 break;
             }

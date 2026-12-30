@@ -113,6 +113,12 @@ internal static class PointerTranslator
     /// </summary>
     public static RawPointerEvent TranslateWheel(in DomWheelSample s, Size clientSize)
     {
+        double lastPreciseMs = double.NegativeInfinity;
+        return TranslateWheel(s, clientSize, ref lastPreciseMs);
+    }
+
+    internal static RawPointerEvent TranslateWheel(in DomWheelSample s, Size clientSize, ref double lastPreciseMs)
+    {
         double dx = DomProtocol.Sanitize(s.DeltaX, -DomProtocol.MaxCoordinate, DomProtocol.MaxCoordinate, 0);
         double dy = DomProtocol.Sanitize(s.DeltaY, -DomProtocol.MaxCoordinate, DomProtocol.MaxCoordinate, 0);
         switch (s.DeltaMode)
@@ -136,7 +142,11 @@ internal static class PointerTranslator
             _ => WheelDeltaMode.Pixel,
         };
         // 浏览器不给手势 / 惯性相位（惯性由浏览器自己生成为普通的 wheel 事件），相位一律为 None
-        return RawPointerEvent.CreateWheel(position, fx, fy, mode, IsPreciseWheel(s.DeltaMode, s.LegacyWheelDeltaY), ScrollPhase.None,
+        // 触控板加速时也会恰好出现 ±120 的倍数。同一串像素事件一旦确认精确输入，就不要中途切回按格动画。
+        bool precise = IsPreciseWheel(s.DeltaMode, s.LegacyWheelDeltaY)
+            || (mode == WheelDeltaMode.Pixel && s.TimeMs - lastPreciseMs is >= 0 and <= 80);
+        lastPreciseMs = precise ? s.TimeMs : double.NegativeInfinity;
+        return RawPointerEvent.CreateWheel(position, fx, fy, mode, precise, ScrollPhase.None,
             ScrollPhase.None, ToButtons(s.Buttons), DomKeyMap.ToModifiers(s.Modifiers), DomProtocol.ToTimeSpan(s.TimeMs));
     }
 

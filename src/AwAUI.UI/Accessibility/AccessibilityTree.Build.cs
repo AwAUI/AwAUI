@@ -32,8 +32,30 @@ public sealed partial class AccessibilityTree
     readonly Dictionary<string, Element> _labelsByFor = new(StringComparer.Ordinal);
     readonly HashSet<string> _usedAccessKeys = new(StringComparer.OrdinalIgnoreCase);
 
+    void RefreshScrolledNodes()
+    {
+        _clipCache.Clear();
+        _version++;
+        // 纯滚动不改变语义内容。按父先子后的顺序复制节点，保留旧节点的边界与父子关系。
+        for (int i = 0; i < _nodes.Count; i++)
+        {
+            var previous = _nodes[i];
+            var node = previous.CopyWithoutLinks();
+            if (previous.Parent is { } parent) _byId[parent.Id].AddChild(node);
+            else _rootNode = node;
+            node.Bounds = node.Element.GetBoundingClientRect();
+            ComputeVisibility(node.Element, node.Bounds, out var offscreen, out var visible);
+            node.IsOffscreen = offscreen;
+            node.VisibleBounds = visible;
+            node.Actions = ComputeActions(node.Element, node.Role, node.State, offscreen);
+            _nodes[i] = node;
+            _byId[node.Id] = node;
+        }
+    }
+
     void Rebuild()
     {
+        _clipCache.Clear();
         _buildCount++;
         _nodes.Clear();
         _byId.Clear();
@@ -45,28 +67,34 @@ public sealed partial class AccessibilityTree
 
         var rootElement = _root.RootElement;
         CollectElementIds(rootElement);
-        Visit(rootElement, null, forceRoot: true, inPresentationalChildren: false);
+        Visit(rootElement, null, forceRoot: true, inPresentationalChildren: false, transformed: false);
         if (_rootNode is null)
         {
             // 根被完全过滤时仍然暴露一个空的根节点，便于平台桥挂接。
-            var fallback = CreateNode(rootElement, explicitRoleName: null, forceRoot: true);
+            var fallback = CreateNode(rootElement, explicitRoleName: null, forceRoot: true, rootElement.AttributeNameFilter, transformed: true);
             _nodes.Add(fallback);
             _byId[fallback.Id] = fallback;
             _rootNode = fallback;
         }
         _selectionVersion = _root.Selection.SelectionVersion;
+        _layoutRevision = LayoutRevision;
+        _hoverChanged = false;
+        _checkBoundsOnRead = false;
         _dirty = false;
         PublishDiffEvents();
     }
 
+    readonly Stack<Element> _idStack = new();
+
     void CollectElementIds(Element root)
     {
-        var stack = new Stack<Element>();
+        var stack = _idStack;
+        stack.Clear();
         stack.Push(root);
         while (stack.Count > 0)
         {
             var e = stack.Pop();
-            if (e.Id is { Length: > 0 } id && !_elementsById.ContainsKey(id)) _elementsById.Add(id, e);
+            if (e.Id is { Length: > 0 } id) _elementsById.TryAdd(id, e);
             if (string.Equals(e.Tag, "label", StringComparison.OrdinalIgnoreCase))
             {
                 // 同时接受 HTML 的 for 与 JSX 风格的 htmlFor。
@@ -82,11 +110,12 @@ public sealed partial class AccessibilityTree
         }
     }
 
-    AccessibilityNode? Visit(Element element, AccessibilityNode? parent, bool forceRoot, bool inPresentationalChildren)
+    AccessibilityNode? Visit(Element element, AccessibilityNode? parent, bool forceRoot, bool inPresentationalChildren, bool transformed)
     {
+        ulong names = element.AttributeNameFilter;
         if (!forceRoot)
         {
-            if (IsAriaHidden(element)) return null; // 整棵子树被剔除
+            if (IsAriaHidden(element, names)) return null; // 整棵子树被剔除
             if (IsDisplayNone(element))
             {
                 _skippedByStyle.Add(element);
@@ -94,7 +123,10 @@ public sealed partial class AccessibilityTree
             }
         }
 
-        var explicitRole = GetExplicitRole(element);
+        // 遍历本来就从父到子。无变换时直接用布局边界，避免为每一个语义节点
+        // 重走祖先链。变换、透视或视觉覆盖仍交由渲染管线按完整规则投影。
+        transformed |= RenderPipeline.MayTransformBounds(element);
+        var explicitRole = GetExplicitRole(element, names);
         bool presentation = !forceRoot && (explicitRole == "presentation" || explicitRole == "none");
         bool suppressedByPresentationalParent = !forceRoot && inPresentationalChildren
             && !IsInteractiveInPresentationalParent(element, explicitRole);
@@ -109,15 +141,15 @@ public sealed partial class AccessibilityTree
         AccessibilityNode? node = null;
         if (semantic)
         {
-            node = CreateNode(element, explicitRole, forceRoot);
+            node = CreateNode(element, explicitRole, forceRoot, names, transformed);
             if (parent is null) _rootNode = node;
             else parent.AddChild(node);
             _nodes.Add(node);
-            if (!_byId.ContainsKey(node.Id)) _byId.Add(node.Id, node);
+            _byId.TryAdd(node.Id, node);
         }
 
         // 装饰性节点不产生语义节点，但它的子元素仍挂到最近的语义祖先下；文本不产生匿名节点。
-        if (forceRoot && IsAriaHidden(element)) return node; // 根自身隐藏：保留（隐藏的）根，但不暴露其内容
+        if (forceRoot && IsAriaHidden(element, names)) return node; // 根自身隐藏：保留（隐藏的）根，但不暴露其内容
         var effectiveParent = node ?? parent;
         bool childPresentational = inPresentationalChildren || (node is not null && s_presentationalChildren.Contains(node.Role));
         var children = element.Children;
@@ -125,7 +157,7 @@ public sealed partial class AccessibilityTree
         {
             var child = children[i];
             if (child.IsTextNode) continue;
-            Visit(child, effectiveParent, forceRoot: false, inPresentationalChildren: childPresentational);
+            Visit(child, effectiveParent, forceRoot: false, inPresentationalChildren: childPresentational, transformed);
         }
         return node;
     }
@@ -141,7 +173,7 @@ public sealed partial class AccessibilityTree
             or "menuitem" or "menuitemcheckbox" or "menuitemradio";
     }
 
-    AccessibilityNode CreateNode(Element element, string? explicitRoleName, bool forceRoot)
+    AccessibilityNode CreateNode(Element element, string? explicitRoleName, bool forceRoot, ulong names, bool transformed)
     {
         var node = new AccessibilityNode(IdFor(element), element, this);
 
@@ -150,59 +182,59 @@ public sealed partial class AccessibilityTree
         else role = explicitRoleName ?? InferRole(element) ?? (HasExplicitName(element) ? ContainerRole(element) : "generic");
         node.Role = role;
 
-        node.LabelledBy = SplitIds(element.GetAttribute("aria-labelledby"));
-        node.Controls = SplitIds(element.GetAttribute("aria-controls"));
-        node.DescribedBy = SplitIds(element.GetAttribute("aria-describedby"));
-        node.LiveRegion = ComputeLiveRegion(element, role);
+        node.LabelledBy = SplitIds(Attr.AriaLabelledBy.Read(element, names));
+        node.Controls = SplitIds(Attr.AriaControls.Read(element, names));
+        node.DescribedBy = SplitIds(Attr.AriaDescribedBy.Read(element, names));
+        node.LiveRegion = ComputeLiveRegion(element, role, names);
         node.IsStaticText = IsStaticTextRole(role);
         node.TextPattern = node.IsStaticText || role == "heading" ? ComputeTextPattern(element) : null;
-        node.Name = ComputeName(node, out var mnemonic);
-        node.Description = ComputeDescription(node);
-        node.Value = ComputeValue(element);
-        node.Bounds = element.GetBoundingClientRect();
+        node.Name = ComputeName(node, names, out var mnemonic);
+        node.Description = ComputeDescription(node, names);
+        node.Value = ComputeValue(element, names);
+        node.Bounds = transformed ? element.GetBoundingClientRect() : element.BoundingRect;
         ComputeVisibility(element, node.Bounds, out bool isOffscreen, out var visibleBounds);
         node.IsOffscreen = isOffscreen;
         node.VisibleBounds = visibleBounds;
-        node.State = ComputeState(element, role, node.LiveRegion);
+        node.State = ComputeState(element, role, node.LiveRegion, names);
         node.Actions = ComputeActions(element, role, node.State, isOffscreen);
-        node.HeadingLevel = ComputeHeadingLevel(element, role);
-        node.PosInSet = ParseInt(element.GetAttribute("aria-posinset"));
-        node.SetSize = ParseInt(element.GetAttribute("aria-setsize"));
+        node.HeadingLevel = ComputeHeadingLevel(element, role, names);
+        node.PosInSet = ParseInt(Attr.AriaPosInSet.Read(element, names));
+        node.SetSize = ParseInt(Attr.AriaSetSize.Read(element, names));
         node.Text = element is InputElement input ? new AccessibilityTextInfo(input) : null;
 
-        ComputeAccessKey(element, mnemonic, node);
-        node.ActiveDescendant = FirstId(element.GetAttribute("aria-activedescendant"));
-        node.HasPopup = ComputeHasPopup(element);
-        node.Current = ComputeCurrent(element);
-        node.Orientation = Token(element, "aria-orientation");
-        node.Level = ParseInt(element.GetAttribute("aria-level"));
-        node.ValueMin = ParseDouble(element.GetAttribute("aria-valuemin")) ?? ParseDouble(element.GetAttribute("min"));
-        node.ValueMax = ParseDouble(element.GetAttribute("aria-valuemax")) ?? ParseDouble(element.GetAttribute("max"));
-        node.ValueStep = ParseDouble(element.GetAttribute("step"));
-        node.KeyShortcuts = Trimmed(element.GetAttribute("aria-keyshortcuts"));
-        node.IsModal = Truthy(element.GetAttribute("aria-modal"));
-        node.Expanded = TriState(element.GetAttribute("aria-expanded"));
-        node.Pressed = TriState(element.GetAttribute("aria-pressed"));
-        node.Selected = TriState(element.GetAttribute("aria-selected"));
-        node.Checked = TriState(element.GetAttribute("aria-checked"));
-        node.Busy = TriState(element.GetAttribute("aria-busy"));
-        node.Invalid = ComputeInvalid(element);
-        node.Atomic = Truthy(element.GetAttribute("aria-atomic"));
-        node.Relevant = Trimmed(element.GetAttribute("aria-relevant"));
+        ComputeAccessKey(element, mnemonic, node, names);
+        node.ActiveDescendant = FirstId(Attr.AriaActiveDescendant.Read(element, names));
+        node.HasPopup = ComputeHasPopup(element, names);
+        node.Current = ComputeCurrent(element, names);
+        node.Orientation = Token(Attr.AriaOrientation.Read(element, names));
+        node.Level = ParseInt(Attr.AriaLevel.Read(element, names));
+        node.ValueMin = ParseDouble(Attr.AriaValueMin.Read(element, names)) ?? ParseDouble(Attr.Min.Read(element, names));
+        node.ValueMax = ParseDouble(Attr.AriaValueMax.Read(element, names)) ?? ParseDouble(Attr.Max.Read(element, names));
+        node.ValueStep = ParseDouble(Attr.Step.Read(element, names));
+        node.KeyShortcuts = Trimmed(Attr.AriaKeyShortcuts.Read(element, names));
+        node.IsModal = Truthy(Attr.AriaModal.Read(element, names));
+        node.Expanded = TriState(Attr.AriaExpanded.Read(element, names));
+        node.Pressed = TriState(Attr.AriaPressed.Read(element, names));
+        node.Selected = TriState(Attr.AriaSelected.Read(element, names));
+        node.Checked = TriState(Attr.AriaChecked.Read(element, names));
+        node.Busy = TriState(Attr.AriaBusy.Read(element, names));
+        node.Invalid = ComputeInvalid(element, names);
+        node.Atomic = Truthy(Attr.AriaAtomic.Read(element, names));
+        node.Relevant = Trimmed(Attr.AriaRelevant.Read(element, names));
         return node;
     }
 
     // ------------------------------------------------------------ 过滤与角色
 
-    static bool IsAriaHidden(Element element)
+    static bool IsAriaHidden(Element element, ulong names)
     {
-        var value = element.GetAttribute("aria-hidden");
+        var value = Attr.AriaHidden.Read(element, names);
         return value is not null && string.Equals(value.Trim(), "true", StringComparison.OrdinalIgnoreCase);
     }
 
-    static string? GetExplicitRole(Element element)
+    static string? GetExplicitRole(Element element, ulong names)
     {
-        var raw = element.GetAttribute("role");
+        var raw = Attr.Role.Read(element, names);
         if (raw is null) return null;
         var trimmed = raw.Trim();
         return trimmed.Length == 0 ? null : trimmed.ToLowerInvariant();
@@ -233,40 +265,83 @@ public sealed partial class AccessibilityTree
 
     static bool HasExplicitName(Element element)
     {
-        if (Trimmed(element.GetAttribute("aria-label")) is not null) return true;
-        if (Trimmed(element.GetAttribute("aria-labelledby")) is not null) return true;
+        ulong names = element.AttributeNameFilter;
+        if (Trimmed(Attr.AriaLabel.Read(element, names)) is not null) return true;
+        if (Trimmed(Attr.AriaLabelledBy.Read(element, names)) is not null) return true;
         if (element is ImageElement image && !string.IsNullOrEmpty(image.Alt)) return true;
-        if (Trimmed(element.GetAttribute("alt")) is not null) return true;
-        return Trimmed(element.GetAttribute("title")) is not null;
+        if (Trimmed(Attr.Alt.Read(element, names)) is not null) return true;
+        return Trimmed(Attr.Title.Read(element, names)) is not null;
     }
+
+    // 在完整构建时，一个语义节点要查询数十个可选属性。沿用 CSS 选择器使用的
+    // 属性名指纹，只有肯定不存在的名称才跳过查询。散列碰撞与自定义反射类型仍走 GetAttribute。
+    readonly struct Attr(string name)
+    {
+        readonly ulong _bit = AwAUI.Css.Selectors.StyleElement.AttributeNameBit(name);
+        public string? Read(Element element, ulong names) => (names & _bit) != 0 ? element.GetAttribute(name) : null;
+
+        public static readonly Attr AccessKey = new("accesskey");
+        public static readonly Attr Alt = new("alt");
+        public static readonly Attr AriaActiveDescendant = new("aria-activedescendant");
+        public static readonly Attr AriaAtomic = new("aria-atomic");
+        public static readonly Attr AriaBusy = new("aria-busy");
+        public static readonly Attr AriaChecked = new("aria-checked");
+        public static readonly Attr AriaControls = new("aria-controls");
+        public static readonly Attr AriaCurrent = new("aria-current");
+        public static readonly Attr AriaDescribedBy = new("aria-describedby");
+        public static readonly Attr AriaDescription = new("aria-description");
+        public static readonly Attr AriaHidden = new("aria-hidden");
+        public static readonly Attr Role = new("role");
+        public static readonly Attr AriaDisabled = new("aria-disabled");
+        public static readonly Attr AriaExpanded = new("aria-expanded");
+        public static readonly Attr AriaHasPopup = new("aria-haspopup");
+        public static readonly Attr AriaInvalid = new("aria-invalid");
+        public static readonly Attr AriaKeyShortcuts = new("aria-keyshortcuts");
+        public static readonly Attr AriaLabel = new("aria-label");
+        public static readonly Attr AriaLabelledBy = new("aria-labelledby");
+        public static readonly Attr AriaLevel = new("aria-level");
+        public static readonly Attr AriaLive = new("aria-live");
+        public static readonly Attr AriaModal = new("aria-modal");
+        public static readonly Attr AriaMultiSelectable = new("aria-multiselectable");
+        public static readonly Attr AriaOrientation = new("aria-orientation");
+        public static readonly Attr AriaPosInSet = new("aria-posinset");
+        public static readonly Attr AriaPressed = new("aria-pressed");
+        public static readonly Attr AriaReadOnly = new("aria-readonly");
+        public static readonly Attr AriaRelevant = new("aria-relevant");
+        public static readonly Attr AriaRequired = new("aria-required");
+        public static readonly Attr AriaSelected = new("aria-selected");
+        public static readonly Attr AriaSetSize = new("aria-setsize");
+        public static readonly Attr AriaValueMax = new("aria-valuemax");
+        public static readonly Attr AriaValueMin = new("aria-valuemin");
+        public static readonly Attr AriaValueNow = new("aria-valuenow");
+        public static readonly Attr AriaValueText = new("aria-valuetext");
+        public static readonly Attr Disabled = new("disabled");
+        public static readonly Attr Hidden = new("hidden");
+        public static readonly Attr Max = new("max");
+        public static readonly Attr Min = new("min");
+        public static readonly Attr ReadOnly = new("readonly");
+        public static readonly Attr Required = new("required");
+        public static readonly Attr Step = new("step");
+        public static readonly Attr Title = new("title");
+    }
+
+    static readonly Attr[] s_relationshipAndState =
+    [
+        Attr.AriaExpanded, Attr.AriaPressed, Attr.AriaChecked, Attr.AriaSelected,
+        Attr.AriaLive, Attr.AriaPosInSet, Attr.AriaSetSize, Attr.AriaValueNow,
+        Attr.AriaValueText, Attr.AriaValueMin, Attr.AriaValueMax, Attr.AriaControls,
+        Attr.AriaDescribedBy, Attr.AriaActiveDescendant, Attr.AriaHasPopup, Attr.AriaCurrent,
+        Attr.AriaOrientation, Attr.AriaLevel, Attr.AriaModal, Attr.AriaKeyShortcuts,
+        Attr.AriaBusy, Attr.AriaInvalid, Attr.AriaAtomic, Attr.AriaRelevant,
+        Attr.AccessKey,
+    ];
 
     static bool HasRelationshipOrStateAttributes(Element element)
     {
-        return element.GetAttribute("aria-expanded") is not null
-            || element.GetAttribute("aria-pressed") is not null
-            || element.GetAttribute("aria-checked") is not null
-            || element.GetAttribute("aria-selected") is not null
-            || element.GetAttribute("aria-live") is not null
-            || element.GetAttribute("aria-posinset") is not null
-            || element.GetAttribute("aria-setsize") is not null
-            || element.GetAttribute("aria-valuenow") is not null
-            || element.GetAttribute("aria-valuetext") is not null
-            || element.GetAttribute("aria-valuemin") is not null
-            || element.GetAttribute("aria-valuemax") is not null
-            || element.GetAttribute("aria-controls") is not null
-            || element.GetAttribute("aria-describedby") is not null
-            || element.GetAttribute("aria-activedescendant") is not null
-            || element.GetAttribute("aria-haspopup") is not null
-            || element.GetAttribute("aria-current") is not null
-            || element.GetAttribute("aria-orientation") is not null
-            || element.GetAttribute("aria-level") is not null
-            || element.GetAttribute("aria-modal") is not null
-            || element.GetAttribute("aria-keyshortcuts") is not null
-            || element.GetAttribute("aria-busy") is not null
-            || element.GetAttribute("aria-invalid") is not null
-            || element.GetAttribute("aria-atomic") is not null
-            || element.GetAttribute("aria-relevant") is not null
-            || element.GetAttribute("accesskey") is not null;
+        ulong names = element.AttributeNameFilter;
+        foreach (var attr in s_relationshipAndState)
+            if (attr.Read(element, names) is not null) return true;
+        return false;
     }
 
     static string? InferRole(Element element)
@@ -357,7 +432,7 @@ public sealed partial class AccessibilityTree
     /// <c>aria-labelledby</c> → 关联的 <c>label</c>（for 或包裹）→ <c>aria-label</c> → <c>alt</c> → 文本内容 → <c>title</c>。
     /// 内容中的 Windows 风格 <c>&amp;X</c> 助记符会被去掉，并通过 <paramref name="mnemonic"/> 返回访问键。
     /// </summary>
-    string? ComputeName(AccessibilityNode node, out char? mnemonic)
+    string? ComputeName(AccessibilityNode node, ulong names, out char? mnemonic)
     {
         var element = node.Element;
         string role = node.Role;
@@ -373,7 +448,7 @@ public sealed partial class AccessibilityTree
         }
 
         // 3. aria-label。
-        var ariaLabel = Trimmed(element.GetAttribute("aria-label"));
+        var ariaLabel = Trimmed(Attr.AriaLabel.Read(element, names));
         if (ariaLabel is not null) return ariaLabel;
 
         // 4. 图片替代文本。
@@ -383,7 +458,7 @@ public sealed partial class AccessibilityTree
             if (alt is not null) return alt;
         }
 
-        var altAttribute = Trimmed(element.GetAttribute("alt"));
+        var altAttribute = Trimmed(Attr.Alt.Read(element, names));
         if (altAttribute is not null) return altAttribute;
 
         // 5. 文本内容（按钮、链接、标题等，或无独立语义后代的容器）。
@@ -394,7 +469,7 @@ public sealed partial class AccessibilityTree
         }
 
         // 6. title 回退。
-        return Trimmed(element.GetAttribute("title"));
+        return Trimmed(Attr.Title.Read(element, names));
     }
 
     /// <summary>
@@ -471,8 +546,10 @@ public sealed partial class AccessibilityTree
         while (stack.Count > 0)
         {
             var child = stack.Pop();
-            if (child.IsTextNode || IsAriaHidden(child)) continue;
-            var role = GetExplicitRole(child);
+            if (child.IsTextNode) continue;
+            ulong names = child.AttributeNameFilter;
+            if (IsAriaHidden(child, names)) continue;
+            var role = GetExplicitRole(child, names);
             bool presentation = role == "presentation" || role == "none";
             if (!presentation && IsSemantic(child, role)) return true;
             var kids = child.Children;
@@ -520,20 +597,20 @@ public sealed partial class AccessibilityTree
         return Trimmed(element.GetAttribute("title"));
     }
 
-    string? ComputeDescription(AccessibilityNode node)
+    string? ComputeDescription(AccessibilityNode node, ulong names)
     {
         var element = node.Element;
-        var description = Trimmed(element.GetAttribute("aria-description")) ?? ReferenceNames(node.DescribedBy);
+        var description = Trimmed(Attr.AriaDescription.Read(element, names)) ?? ReferenceNames(node.DescribedBy);
         if (description is not null) return description;
-        var title = Trimmed(element.GetAttribute("title"));
+        var title = Trimmed(Attr.Title.Read(element, names));
         return string.Equals(title, node.Name, StringComparison.Ordinal) ? null : title;
     }
 
-    static string? ComputeValue(Element element)
+    static string? ComputeValue(Element element, ulong names)
     {
         if (element is InputElement passwordInput && passwordInput.IsPassword)
             return TextEditing.Mask(passwordInput.Value);
-        return Trimmed(element.GetAttribute("aria-valuetext")) ?? Trimmed(element.GetAttribute("aria-valuenow"))
+        return Trimmed(Attr.AriaValueText.Read(element, names)) ?? Trimmed(Attr.AriaValueNow.Read(element, names))
             ?? (element as InputElement)?.Value;
     }
 
@@ -557,12 +634,12 @@ public sealed partial class AccessibilityTree
     /// 计算访问键：显式 <c>accesskey</c> 优先（约定为 Ctrl+Alt；原文为大写字母时再加 Shift），
     /// 否则使用名称中的 <c>&amp;X</c> 助记符（Alt）。同一语义树中重复的访问键只保留第一个节点。
     /// </summary>
-    void ComputeAccessKey(Element element, char? mnemonic, AccessibilityNode node)
+    void ComputeAccessKey(Element element, char? mnemonic, AccessibilityNode node, ulong names)
     {
         char? key = mnemonic;
         var modifiers = AccessKeyModifiers.Alt;
 
-        var explicitKey = FirstAccessKeyChar(element.GetAttribute("accesskey"));
+        var explicitKey = FirstAccessKeyChar(Attr.AccessKey.Read(element, names));
         if (explicitKey.HasValue)
         {
             key = char.ToUpperInvariant(explicitKey.Value);
@@ -591,26 +668,26 @@ public sealed partial class AccessibilityTree
         return ids.Count == 0 ? null : ids[0];
     }
 
-    static string? Token(Element element, string name) => Trimmed(element.GetAttribute(name))?.ToLowerInvariant();
+    static string? Token(string? value) => Trimmed(value)?.ToLowerInvariant();
 
-    static string? ComputeHasPopup(Element element)
+    static string? ComputeHasPopup(Element element, ulong names)
     {
-        var value = Token(element, "aria-haspopup");
+        var value = Token(Attr.AriaHasPopup.Read(element, names));
         if (value is null || value == "false") return null;
         if (value == "true") return "menu"; // ARIA 1.1 的 true 等价于 menu
         return value is "menu" or "listbox" or "tree" or "grid" or "dialog" ? value : null;
     }
 
-    static string? ComputeCurrent(Element element)
+    static string? ComputeCurrent(Element element, ulong names)
     {
-        var value = Token(element, "aria-current");
+        var value = Token(Attr.AriaCurrent.Read(element, names));
         if (value is null || value == "false") return null;
         return value == "true" || value is "page" or "step" or "location" or "date" or "time" ? value : null;
     }
 
-    static string? ComputeInvalid(Element element)
+    static string? ComputeInvalid(Element element, ulong names)
     {
-        var value = Token(element, "aria-invalid");
+        var value = Token(Attr.AriaInvalid.Read(element, names));
         if (value is null || value == "false") return null;
         return value;
     }
@@ -645,13 +722,14 @@ public sealed partial class AccessibilityTree
         while (stack.Count > 0)
         {
             var element = stack.Pop();
-            if (IsAriaHidden(element)) continue;
+            ulong names = element.AttributeNameFilter;
+            if (IsAriaHidden(element, names)) continue;
             if (element is TextNodeElement textNode)
             {
                 sb.Append(textNode.Text).Append(' ');
                 continue;
             }
-            if (Trimmed(element.GetAttribute("aria-label")) is { } ariaLabel)
+            if (Trimmed(Attr.AriaLabel.Read(element, names)) is { } ariaLabel)
             {
                 sb.Append(ariaLabel).Append(' ');
                 continue;
@@ -661,7 +739,7 @@ public sealed partial class AccessibilityTree
                 sb.Append(image.Alt).Append(' ');
                 continue;
             }
-            if (Trimmed(element.GetAttribute("alt")) is { } alt)
+            if (Trimmed(Attr.Alt.Read(element, names)) is { } alt)
             {
                 sb.Append(alt).Append(' ');
                 continue;
@@ -715,36 +793,37 @@ public sealed partial class AccessibilityTree
 
     // ------------------------------------------------------------ 状态与动作
 
-    static AccessibilityState ComputeState(Element element, string role, AccessibilityLiveRegion live)
+    static AccessibilityState ComputeState(Element element, string role, AccessibilityLiveRegion live, ulong names)
     {
         var state = AccessibilityState.None;
 
-        if (element.IsDisabled || Truthy(element.GetAttribute("aria-disabled")) || Truthy(element.GetAttribute("disabled")))
+        if (element.IsDisabled || Truthy(Attr.AriaDisabled.Read(element, names)) || Truthy(Attr.Disabled.Read(element, names)))
             state |= AccessibilityState.Disabled;
 
-        var checkedValue = element.GetAttribute("aria-checked");
+        var checkedValue = Attr.AriaChecked.Read(element, names);
         if (EqualsIgnoreCase(checkedValue, "mixed")) state |= AccessibilityState.Mixed;
         else if (EqualsIgnoreCase(checkedValue, "true")) state |= AccessibilityState.Checked;
 
-        if (EqualsIgnoreCase(element.GetAttribute("aria-selected"), "true")) state |= AccessibilityState.Selected;
-        if (EqualsIgnoreCase(element.GetAttribute("aria-expanded"), "true")) state |= AccessibilityState.Expanded;
-        if (EqualsIgnoreCase(element.GetAttribute("aria-pressed"), "true") || EqualsIgnoreCase(element.GetAttribute("aria-pressed"), "mixed"))
+        if (EqualsIgnoreCase(Attr.AriaSelected.Read(element, names), "true")) state |= AccessibilityState.Selected;
+        if (EqualsIgnoreCase(Attr.AriaExpanded.Read(element, names), "true")) state |= AccessibilityState.Expanded;
+        var pressed = Attr.AriaPressed.Read(element, names);
+        if (EqualsIgnoreCase(pressed, "true") || EqualsIgnoreCase(pressed, "mixed"))
             state |= AccessibilityState.Pressed;
 
-        var invalid = element.GetAttribute("aria-invalid");
+        var invalid = Attr.AriaInvalid.Read(element, names);
         if (EqualsIgnoreCase(invalid, "true") || EqualsIgnoreCase(invalid, "grammar") || EqualsIgnoreCase(invalid, "spelling"))
             state |= AccessibilityState.Invalid;
 
-        if (EqualsIgnoreCase(element.GetAttribute("aria-busy"), "true")) state |= AccessibilityState.Busy;
-        if (IsAriaHidden(element) || element.GetAttribute("hidden") is not null) state |= AccessibilityState.Hidden;
+        if (EqualsIgnoreCase(Attr.AriaBusy.Read(element, names), "true")) state |= AccessibilityState.Busy;
+        if (IsAriaHidden(element, names) || Attr.Hidden.Read(element, names) is not null) state |= AccessibilityState.Hidden;
         if (element.IsFocused) state |= AccessibilityState.Focused;
-        if (Truthy(element.GetAttribute("aria-required")) || Truthy(element.GetAttribute("required")))
+        if (Truthy(Attr.AriaRequired.Read(element, names)) || Truthy(Attr.Required.Read(element, names)))
             state |= AccessibilityState.Required;
-        if ((element is InputElement input && input.ReadOnly) || Truthy(element.GetAttribute("aria-readonly"))
-            || Truthy(element.GetAttribute("readonly")))
+        if ((element is InputElement input && input.ReadOnly) || Truthy(Attr.AriaReadOnly.Read(element, names))
+            || Truthy(Attr.ReadOnly.Read(element, names)))
             state |= AccessibilityState.ReadOnly;
         if (element is InputElement pwd && pwd.IsPassword) state |= AccessibilityState.Password;
-        if (Truthy(element.GetAttribute("aria-multiselectable"))) state |= AccessibilityState.MultiSelectable;
+        if (Truthy(Attr.AriaMultiSelectable.Read(element, names))) state |= AccessibilityState.MultiSelectable;
         if (live != AccessibilityLiveRegion.Off) state |= AccessibilityState.LiveRegion;
         if (IsStaticTextRole(role) || role == "heading") state |= AccessibilityState.ReadOnly;
         return state;
@@ -757,11 +836,12 @@ public sealed partial class AccessibilityTree
             return AccessibilityAction.None;
 
         var actions = AccessibilityAction.None;
+        ulong names = element.AttributeNameFilter;
         bool disabled = (state & AccessibilityState.Disabled) != 0;
 
         if (HasClickHandler(element) || IsInvokableRole(role)) actions |= AccessibilityAction.Invoke;
         if (element.IsFocusable) actions |= AccessibilityAction.Focus;
-        if (role is "checkbox" or "radio" or "switch" || element.GetAttribute("aria-pressed") is not null)
+        if (role is "checkbox" or "radio" or "switch" || Attr.AriaPressed.Read(element, names) is not null)
             actions |= AccessibilityAction.Toggle;
         if (element is InputElement input && !input.IsDisabled && !input.ReadOnly)
             actions |= AccessibilityAction.SetValue;
@@ -769,7 +849,7 @@ public sealed partial class AccessibilityTree
             actions |= AccessibilityAction.Increment | AccessibilityAction.Decrement;
         if (HasScrollAncestor(element)) actions |= AccessibilityAction.ScrollIntoView;
         actions |= ComputeScrollPageActions(element);
-        if (element.GetAttribute("aria-expanded") is not null)
+        if (Attr.AriaExpanded.Read(element, names) is not null)
             actions |= AccessibilityAction.Expand | AccessibilityAction.Collapse;
         return actions;
     }
@@ -804,9 +884,9 @@ public sealed partial class AccessibilityTree
         return false;
     }
 
-    static AccessibilityLiveRegion ComputeLiveRegion(Element element, string role)
+    static AccessibilityLiveRegion ComputeLiveRegion(Element element, string role, ulong names)
     {
-        var live = element.GetAttribute("aria-live")?.Trim().ToLowerInvariant();
+        var live = Attr.AriaLive.Read(element, names)?.Trim().ToLowerInvariant();
         if (live == "assertive") return AccessibilityLiveRegion.Assertive;
         if (live == "polite") return AccessibilityLiveRegion.Polite;
         if (live == "off") return AccessibilityLiveRegion.Off;
@@ -815,10 +895,10 @@ public sealed partial class AccessibilityTree
         return AccessibilityLiveRegion.Off;
     }
 
-    static int? ComputeHeadingLevel(Element element, string role)
+    static int? ComputeHeadingLevel(Element element, string role, ulong names)
     {
         if (role != "heading") return null;
-        var aria = ParseInt(element.GetAttribute("aria-level"));
+        var aria = ParseInt(Attr.AriaLevel.Read(element, names));
         if (aria is not null) return aria;
         var tag = element.Tag;
         if (tag.Length == 2 && (tag[0] == 'h' || tag[0] == 'H') && tag[1] >= '1' && tag[1] <= '6')

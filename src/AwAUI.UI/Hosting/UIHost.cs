@@ -595,10 +595,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (size.IsEmpty) return null;
         using var target = _backend.CreateOffscreenTarget(size, s);
         target.Render(list, new RenderOptions(clear ?? Color.Transparent, visualSlots: Pipeline.VisualSlots));
-        var fullRect = new PixelRect(0, 0, size.Width, size.Height);
-        var rgba = new byte[checked(size.Width * size.Height * 4)];
-        target.ReadPixels(fullRect, rgba, PixelFormat.Rgba8888);
-        return Bitmap.FromRgbaUnpremultiplied(rgba, size);
+        return ReadSnapshot(target, size);
     }
 
     Bitmap? CaptureRegion(Rect? crop, float? scale)
@@ -629,10 +626,26 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         if (size.IsEmpty) return null;
         using var target = _backend.CreateOffscreenTarget(size, s);
         target.Render(renderList, new RenderOptions(ClearColor, visualSlots: Pipeline.VisualSlots));
-        var fullRect = new PixelRect(0, 0, size.Width, size.Height);
-        var rgba = new byte[checked(size.Width * size.Height * 4)];
-        target.ReadPixels(fullRect, rgba, PixelFormat.Rgba8888);
-        return Bitmap.FromRgbaUnpremultiplied(rgba, size);
+        return ReadSnapshot(target, size);
+    }
+
+    static unsafe Bitmap ReadSnapshot(RenderTarget target, PixelSize size)
+    {
+        // 软件与 GPU 回读的像素均已预乘。直接写入新建位图的连续行，避免整图复制和再次预乘。
+        int bytes = checked(size.Width * size.Height * 4);
+        var bitmap = new Bitmap(size, PixelFormat.Rgba8888);
+        try
+        {
+            var pixels = new Span<byte>((void*)bitmap.Address, bytes);
+            target.ReadPixels(new PixelRect(0, 0, size.Width, size.Height), pixels, bitmap.Format);
+            bitmap.Invalidate();
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
+        }
     }
 
     // ------------------------------------------------------------ DevTools

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using AwAUI.Graphics;
@@ -215,20 +216,35 @@ internal sealed partial class RasterContext
         return Interlocked.CompareExchange(ref pending, 0, until) != until;
     }
 
+    // 仅支持单线程的发布目标可以裁剪后台工作线程及调度器。默认保留原有自动调度和显式线程数。
+    const string ParallelRasterSwitch = "AwAUI.Render.ParallelRasterization";
+
+    [FeatureSwitchDefinition(ParallelRasterSwitch)]
+    internal static bool ParallelRasterizationEnabled { get; } =
+        !AppContext.TryGetSwitch(ParallelRasterSwitch, out bool enabled) || enabled;
+
     void RenderAreaBanded(DisplayList list, Bitmap target, double scale, PixelRect area, Color clearColor)
     {
         LastJoinTicks = LastQueueTicks = LastTailTicks = 0;
         LastHelpers = LastAdmittedHelpers = 0;
         ReusedCircleCommands = 0;
-        int count = BandCount(list, area);
         _scheduledBatch = null;
-        if (count > 1) count = PlanBands(list, area, scale, count);
-        if (count <= 1)
+        if (ParallelRasterizationEnabled)
         {
-            LastFrameBands = Math.Max(LastFrameBands, 1);
-            RenderArea(list, target, scale, area, clearColor);
-            return;
+            int count = BandCount(list, area);
+            if (count > 1) count = PlanBands(list, area, scale, count);
+            if (count > 1)
+            {
+                RenderBands(list, target, scale, area, clearColor, count);
+                return;
+            }
         }
+        LastFrameBands = Math.Max(LastFrameBands, 1);
+        RenderArea(list, target, scale, area, clearColor);
+    }
+
+    void RenderBands(DisplayList list, Bitmap target, double scale, PixelRect area, Color clearColor, int count)
+    {
         int need = Math.Min(_scheduledBatch?.ThreadLimit ?? MaxThreads, count) - 1;
         if (_workers.Length < need)
         {

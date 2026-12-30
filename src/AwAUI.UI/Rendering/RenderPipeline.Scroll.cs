@@ -62,7 +62,8 @@ public sealed partial class RenderPipeline
     // 滚动锚定：曾经是可纵向滚动容器的控制器（由 UpdateScrollMetrics 登记；失效的在锚定处理时移除）
     readonly List<ScrollController> _anchorCandidates = new();
     bool _scrollRepaint;
-    bool _scrollInkFull;
+    bool _scrollInkMixed;
+    bool _scrollPerspectiveMoved;
     ScrollbarStyle _scrollbarStyle = ScrollbarStyle.Overlay;
     bool _lastPointerWasTouch;
     readonly List<ScrollController> _scrollDirtyScratch = new();
@@ -93,7 +94,8 @@ public sealed partial class RenderPipeline
 
     /// <summary>
     /// 无相位精确滚轮（高分辨率滚轮、远程桌面等）的窗口级默认平滑动画参数；为 null 时取当前
-    /// <see cref="ScrollPhysics.GetPreciseWheelAnimation"/>（默认按事件间隔在 8–50 ms 间线性插值，首事件 16 ms）。
+    /// <see cref="ScrollPhysics.GetPreciseWheelAnimation"/>（默认按事件间隔在 8–50 ms 间线性插值，首事件 16 ms。
+    /// 浏览器首事件及高频输入直接跟随）。
     /// 容器的 <see cref="ScrollController.PreciseWheelAnimation"/> 优先于本设置。
     /// 当 <see cref="SmoothScrolling"/> 为 false 时不生效；不影响带相位的触控板滚动。
     /// </summary>

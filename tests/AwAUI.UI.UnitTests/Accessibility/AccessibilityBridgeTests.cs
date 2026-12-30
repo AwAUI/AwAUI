@@ -219,6 +219,147 @@ public partial class AccessibilityBridgeTests
     }
 
     [Fact]
+    public void Hover_that_only_changes_paint_keeps_the_semantic_tree()
+    {
+        var h = new PipelineHarness(new Button { Id = "save", Children = ["Save"] }, """
+            #save { width: 110px; height: 32px; background-color: white; }
+            #save:hover { background-color: blue; }
+            """);
+        var tree = h.Root.Accessibility;
+        tree.MinimumPushInterval = TimeSpan.Zero;
+        var bridge = new HeadlessAccessibilityBridge();
+        using var connection = tree.ConnectBridge(bridge);
+        var old = tree.FindById("save");
+        int updates = bridge.UpdateCount;
+        long version = tree.Version;
+        h.El("save").ForcedStates = PseudoStates.Hover;
+        h.Root.RunFrame();
+        Assert.Same(old, tree.FindById("save"));
+        Assert.Equal(updates, bridge.UpdateCount);
+        Assert.Equal(version, tree.Version);
+        h.El("save").ForcedStates = PseudoStates.None;
+        h.Root.RunFrame();
+        Assert.Same(old, tree.FindById("save"));
+        Assert.True(h.El("save").Focus());
+        h.Root.RunFrame();
+        Assert.True(tree.FindById("save")!.State.HasFlag(AccessibilityState.Focused));
+        Assert.True(bridge.UpdateCount > updates);
+    }
+
+    [Theory]
+    [InlineData("display: none")]
+    [InlineData("visibility: hidden")]
+    public void Hover_revealing_controls_still_changes_the_semantic_tree(string hidden)
+    {
+        var h = new PipelineHarness(new Div
+        {
+            Id = "panel",
+            Children = [new Div { Class = "wrap", Children = [new Button { Id = "close", Children = ["Close"] }] }],
+        }, $$"""
+            #panel { height: 60px; }
+            .wrap { {{hidden}}; }
+            #panel:hover .wrap { display: block; visibility: visible; }
+            """);
+        var tree = h.Root.Accessibility;
+        tree.MinimumPushInterval = TimeSpan.Zero;
+        var bridge = new HeadlessAccessibilityBridge();
+        using var connection = tree.ConnectBridge(bridge);
+        Assert.Null(tree.FindById("close"));
+        h.El("panel").ForcedStates = PseudoStates.Hover;
+        h.Root.RunFrame();
+        Assert.Contains(bridge.LastSnapshot!.Nodes, n => n.Id == "close");
+        h.El("panel").ForcedStates = PseudoStates.None;
+        h.Root.RunFrame();
+        Assert.DoesNotContain(bridge.LastSnapshot!.Nodes, n => n.Id == "close");
+    }
+
+    [Fact]
+    public void Hover_making_a_container_scrollable_exposes_its_scroll_actions()
+    {
+        var h = new PipelineHarness(new Div
+        {
+            Id = "panel",
+            Children = [new Div { Style = "width: 20px; height: 200px;" }],
+        }, """
+            #panel { width: 120px; height: 60px; overflow: hidden; }
+            #panel:hover { overflow: auto; }
+            """);
+        var tree = h.Root.Accessibility;
+        tree.MinimumPushInterval = TimeSpan.Zero;
+        var bridge = new HeadlessAccessibilityBridge();
+        using var connection = tree.ConnectBridge(bridge);
+        Assert.Null(tree.FindById("panel"));
+        h.El("panel").ForcedStates = PseudoStates.Hover;
+        h.Root.RunFrame();
+        Assert.True(tree.FindById("panel")?.Actions.HasFlag(AccessibilityAction.ScrollForward));
+        h.El("panel").ForcedStates = PseudoStates.None;
+        h.Root.RunFrame();
+        Assert.Null(tree.FindById("panel"));
+    }
+
+    [Fact]
+    public void Pure_scroll_refreshes_geometry_and_actions_without_rebuilding_semantics_or_mutating_old_nodes()
+    {
+        var (host, _, clock) = ScrollSupport.Create(new ScrollSupport.ListApp { Rows = 40 });
+        var tree = host.Root.Accessibility;
+        tree.MinimumPushInterval = TimeSpan.Zero;
+        var bridge = new HeadlessAccessibilityBridge();
+        using var connection = tree.ConnectBridge(bridge);
+        ScrollSupport.Settle(host, clock);
+        var original = tree.FindById("row-0")!;
+        var parent = original.Parent!;
+        var oldBounds = original.Bounds;
+        int builds = tree.BuildCount;
+        var before = bridge.LastSnapshot!;
+        var scroller = host.Root.RootElement.ById("scroller");
+        scroller.ScrollController.JumpTo(0, 180);
+        ScrollSupport.Step(host, clock);
+        var current = tree.FindById("row-0")!;
+        Assert.NotSame(current, original);
+        Assert.Equal(oldBounds, original.Bounds);
+        Assert.Same(parent, original.Parent);
+        Assert.Contains(original, parent.Children);
+        Assert.Same(tree.FindById("scroller"), current.Parent);
+        Assert.Contains(current, current.Parent!.Children);
+        Assert.Equal(oldBounds.Y - 180, current.Bounds.Y);
+        Assert.True(current.VisibleBounds!.Value.IsEmpty);
+        Assert.False(parent.Actions.HasFlag(AccessibilityAction.ScrollBackward));
+        Assert.True(current.Parent.Actions.HasFlag(AccessibilityAction.ScrollBackward));
+        Assert.True(bridge.LastSnapshot!.Version > before.Version);
+        Assert.Equal(tree.Version, bridge.LastSnapshot.Version);
+        Assert.Equal(builds, tree.BuildCount);
+        Assert.True(scroller.Children[0].Focus());
+        scroller.ScrollController.JumpTo(0, 220);
+        ScrollSupport.Step(host, clock);
+        Assert.True(tree.FindById("row-0")!.State.HasFlag(AccessibilityState.Focused));
+        Assert.True(tree.BuildCount > builds);
+    }
+
+    [Fact]
+    public void Scroll_keeps_the_first_match_and_both_branches_when_ids_are_duplicated()
+    {
+        var (host, _, clock) = ScrollSupport.Create(new Div
+        {
+            Id = "scroller", Class = "scroller", Children =
+            [
+                new Div { Id = "duplicate", TabIndex = 0, Style = "height:150px", Children = [new Button { Id = "first" }] },
+                new Div { Id = "duplicate", TabIndex = 0, Style = "height:150px", Children = [new Button { Id = "second" }] },
+            ],
+        });
+        var tree = host.Root.Accessibility;
+        tree.MinimumPushInterval = TimeSpan.Zero;
+        var bridge = new HeadlessAccessibilityBridge();
+        using var connection = tree.ConnectBridge(bridge);
+        host.Root.RootElement.ById("scroller").ScrollController.JumpTo(0, 100);
+        ScrollSupport.Step(host, clock);
+        var parents = tree.Nodes.Where(n => n.Id == "duplicate").ToArray();
+        Assert.Equal(2, parents.Length);
+        Assert.Same(parents[0], tree.FindById("duplicate"));
+        Assert.Same(parents[0], tree.FindById("first")!.Parent);
+        Assert.Same(parents[1], tree.FindById("second")!.Parent);
+    }
+
+    [Fact]
     public void Scroll_into_view_is_only_offered_inside_a_scroll_container()
     {
         var root = new UIRoot();

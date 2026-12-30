@@ -31,7 +31,7 @@ public sealed partial class AccessibilityTree
     /// <item><paramref name="visibleBounds"/>：严格按窗口与全部裁剪/滚动祖先当前视口求交后的可见矩形；完全被裁出当前视口（含滚动容器视口下方）时为 <see cref="Rect.Empty"/>；尚未布局时为 null。</item>
     /// </list>
     /// </summary>
-    static void ComputeVisibility(Element element, in Rect bounds, out bool isOffscreen, out Rect? visibleBounds)
+    void ComputeVisibility(Element element, in Rect bounds, out bool isOffscreen, out Rect? visibleBounds)
     {
         if (element.Root?.Pipeline is not RenderPipeline pipeline || element.Root.RootElement.Render?.Style is null)
         {
@@ -109,29 +109,16 @@ public sealed partial class AccessibilityTree
         return r > l && btm > t ? Rect.FromLTRB(l, t, r, btm) : Rect.Empty;
     }
 
-    /// <summary>按祖先裁剪盒同时更新当前可见区域（<paramref name="visible"/>）与可滚动到达区域（<paramref name="reachable"/>）。</summary>
-    static void ClipToAncestor(Element ancestor, RenderPipeline pipeline,
-        ref Rect visible, ref bool hasVisible, ref Rect reachable, ref bool hasReachable)
-    {
-        bool isRoot = ancestor.Parent is null;
-        bool clipX = true, clipY = true;
-        if (!isRoot)
-        {
-            if (ancestor.Render is not { HasBox: true, Style: { } style } || style.Display == CssDisplay.Contents) return;
-            clipX = style.OverflowX != CssOverflow.Visible;
-            clipY = style.OverflowY != CssOverflow.Visible;
-            if (!clipX && !clipY) return;
-        }
+    // 可见性只在单次边界检查或快照遍历中复用。兄弟节点共享祖先的变换、
+    // 视口和可达范围；每次遍历重新取值，滚动、动画和尺寸变化不会沿用旧裁剪。
+    readonly Dictionary<Element, (Rect Port, Rect Reach, bool ClipX, bool ClipY)> _clipCache = new();
 
+    static (Rect Port, Rect Reach, bool ClipX, bool ClipY) GetClip(
+        Element ancestor, RenderPipeline pipeline, bool isRoot, bool clipX, bool clipY)
+    {
         var port = pipeline.ScrollViewportRect(ancestor);
         if ((clipX && !(port.Width > 0)) || (clipY && !(port.Height > 0)))
-        {
-            hasVisible = false;
-            visible = Rect.Empty;
-            hasReachable = false;
-            reachable = Rect.Empty;
-            return;
-        }
+            return (Rect.Empty, Rect.Empty, true, true);
 
         int axes = RenderPipeline.ScrollAxes(ancestor);
         bool scrollX = clipX && (axes & RenderPipeline.UserScrollX) != 0;
@@ -159,6 +146,31 @@ public sealed partial class AccessibilityTree
             }
         }
 
+        return (port, reach, clipX, clipY);
+    }
+
+    /// <summary>按祖先裁剪盒同时更新当前可见区域（<paramref name="visible"/>）与可滚动到达区域（<paramref name="reachable"/>）。</summary>
+    void ClipToAncestor(Element ancestor, RenderPipeline pipeline,
+        ref Rect visible, ref bool hasVisible, ref Rect reachable, ref bool hasReachable)
+    {
+        bool isRoot = ancestor.Parent is null;
+        bool clipX = true, clipY = true;
+        if (!isRoot)
+        {
+            if (ancestor.Render is not { HasBox: true, Style: { } style } || style.Display == CssDisplay.Contents) return;
+            clipX = style.OverflowX != CssOverflow.Visible;
+            clipY = style.OverflowY != CssOverflow.Visible;
+            if (!clipX && !clipY) return;
+        }
+
+        if (!_clipCache.TryGetValue(ancestor, out var clip))
+        {
+            clip = GetClip(ancestor, pipeline, isRoot, clipX, clipY);
+            _clipCache.Add(ancestor, clip);
+        }
+        Rect port = clip.Port, reach = clip.Reach;
+        clipX = clip.ClipX;
+        clipY = clip.ClipY;
         if (hasVisible)
         {
             float vl = clipX ? Math.Max(visible.Left, port.Left) : visible.Left;
