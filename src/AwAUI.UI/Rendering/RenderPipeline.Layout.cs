@@ -57,6 +57,9 @@ public sealed partial class RenderPipeline
         }
     }
 
+    /// <summary>排版或视口改变时更新。单独移动滚动偏移量不会改变布局版本。</summary>
+    internal long LayoutRevision { get; private set; }
+
     /// <summary>
     /// 布局阶段：沿 Layout / Paint 脏路径同步布局树（结构、样式映射、段落），然后按需运行布局引擎、对齐像素并算出绝对几何。
     /// 返回重建的段落数。
@@ -111,6 +114,7 @@ public sealed partial class RenderPipeline
         if (layoutRan || localRoundRan || _viewportChanged)
         {
             UpdateGeometry(rootEl);
+            LayoutRevision++;
             geometryChanged = true;
         }
         _viewportChanged = false;
@@ -984,9 +988,8 @@ public sealed partial class RenderPipeline
     void WalkGeometry(bool scrollOnly)
     {
         var stack = _geometryStack;
-        while (stack.Count > 0)
+        while (stack.TryPop(out var w))
         {
-            var w = stack.Pop();
             var e = w.Element;
             var box = RenderBox.Get(e);
             var node = box.Layout;
@@ -1013,10 +1016,12 @@ public sealed partial class RenderPipeline
             else { sx = w.CSX; sy = w.CSY; }
             var snapped = node.SnappedBorderBox;
             float nx = node.X, ny = node.Y;
-            // 表格：节点在匿名表格盒中时累加匿名祖先的偏移（RenderPipeline.Tables.cs）
-            if (_tableLayout) AdjustForAnonymousTableBoxes(e, node, ref snapped, ref nx, ref ny);
-            // 原子行内盒：布局节点在匿名段落节点中（RenderPipeline.Inline.cs）
-            if (_inlineFormatting) AdjustForInlineContent(node, ref snapped, ref nx, ref ny);
+            // 常规父盒没有匿名祖先偏移。仅表格包装盒和匿名段落需要沿布局树回溯。
+            if ((_tableLayout || _inlineFormatting) && node.Parent?.Owner is not RenderBox { Element: not AnonymousBlockElement })
+            {
+                if (_tableLayout) AdjustForAnonymousTableBoxes(e, node, ref snapped, ref nx, ref ny);
+                if (_inlineFormatting) AdjustForInlineContent(node, ref snapped, ref nx, ref ny);
+            }
             var abs = new Rect(w.PX + w.PSX + snapped.X - sx, w.PY + w.PSY + snapped.Y - sy, snapped.Width, snapped.Height);
             float ux = w.UX + w.PSX + nx - sx, uy = w.UY + w.PSY + ny - sy;
             if (pos == CssPosition.Sticky)
@@ -1030,9 +1035,6 @@ public sealed partial class RenderPipeline
                     ux += sdx;
                     uy += sdy;
                 }
-                // 粘性盒的位移与祖先的纯滚动平移不一致（它可能停住或反向移动），墨迹的并集不能靠整体平移维护：
-                // 纯滚动遍历里保守地要求绘制阶段完整重算墨迹（不重排；像素搬移快路径也因子树含 sticky 而禁用）
-                if (scrollOnly) _scrollInkFull = true;
             }
             float ddx = 0f, ddy = 0f;
             if (scrollOnly)
@@ -1043,21 +1045,25 @@ public sealed partial class RenderPipeline
                 {
                     if (box.Ink.Width > 0 || box.Ink.Height > 0) box.Ink = box.Ink.Offset(ddx, ddy);
                 }
-                else if (pos is CssPosition.Absolute or CssPosition.Fixed)
+                // 只有相对父盒的位置改变才会改变局部并集。定位盒自身的墨迹已平移，
+                // 从它的父盒向上标脏。若嵌套定位盒也移动，会在该盒处单独处理。
+                if (pos is CssPosition.Sticky or CssPosition.Absolute or CssPosition.Fixed)
                 {
-                    // 不随滚动移动的后代：祖先的墨迹（并集）不能整体平移，本帧完整重算墨迹
-                    _scrollInkFull = true;
+                    bool movedInParent = abs.X - w.PX != box.OffsetX || abs.Y - w.PY != box.OffsetY;
+                    if (pos == CssPosition.Sticky || (ddx == 0 && ddy == 0) || movedInParent)
+                        _scrollInkMixed = true;
+                    if (movedInParent && e.Parent?.Render is { } parent) MarkInkDirty(parent);
                 }
             }
             var content = node.ContentBox;
             box.Border = abs;
-            box.HasBox = true;
             box.ContentX = ux + content.X;
             box.ContentY = uy + content.Y;
-            box.ContentWidth = content.Width;
-            box.ContentHeight = content.Height;
             if (!scrollOnly)
             {
+                box.HasBox = true;
+                box.ContentWidth = content.Width;
+                box.ContentHeight = content.Height;
                 // 行内盒的百分比间距按最终宽度解析（RenderPipeline.InlineDecorations.cs）
                 if (box.Paragraph is { HasPercentEdges: true }) ApplyInlinePercentBasis(box);
                 // 首行样式按最终宽度换上首行布局（RenderPipeline.FirstLine.cs）
@@ -1121,7 +1127,9 @@ public sealed partial class RenderPipeline
                 continue;
             }
             double scrollX = 0, scrollY = 0;
-            int axes = ScrollAxes(e);
+            // 纯滚动不更新嵌套视口：仅已施加过偏移的容器会改变子元素坐标。
+            int axes = scrollOnly && (e._scroll is not { } nested || (nested._appliedX == 0 && nested._appliedY == 0))
+                ? 0 : ScrollAxes(e);
             if (axes != 0)
             {
                 var c = e.ScrollController;

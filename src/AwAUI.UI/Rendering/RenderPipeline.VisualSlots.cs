@@ -263,7 +263,7 @@ public sealed partial class RenderPipeline
     {
         if (_compositeChanged.Count == 0 || !_incremental || !ReuseRootDisplayListBuffer || _buildLayerTree
             || _frame.IsEmpty || _visualPaintSerial == 0 || _escapeDirty || _has3DHits || _backdrops.Count != 0
-            || _scrollInkFull || _scrollbarVisualChanged || LastFrameScrolled || _shiftCandidate is not null) return false;
+            || _scrollInkMixed || _scrollbarVisualChanged || LastFrameScrolled || _shiftCandidate is not null) return false;
 
         return RefreshRecordedTranslations();
     }
@@ -305,11 +305,14 @@ public sealed partial class RenderPipeline
         bool hasLiveText = dirtyLiveText is { Count: > 0 };
         if (!hasComposite && !hasLiveText) { LastPureCompositeRejectReason = "empty-dirty"; return false; }
         if (_frame.IsEmpty || _visualPaintSerial == 0) { LastPureCompositeRejectReason = "empty-frame"; return false; }
+        // 滚动偏移已在 BeginFrame 中推进，但要到 LayoutPass 才更新几何和 _scrollRepaint。
+        // 此时复用旧帧会让持续播放的合成动画一直挡住滚动和 ScrollIntoView。
+        if (_scrollManager is { HasGeometryWork: true }) { LastPureCompositeRejectReason = "scroll-geometry"; return false; }
 
         var rootEl = root.RootElement;
         var nonCompositeDirty = (rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & ~(ElementDirtyFlags.Composite | ElementDirtyFlags.LiveText);
         if (nonCompositeDirty != ElementDirtyFlags.None) { LastPureCompositeRejectReason = $"dirty={nonCompositeDirty}"; return false; }
-        if (_fullRestyle || _viewportChanged || _forceRepaint || _scrollRepaint || _scrollInkFull
+        if (_fullRestyle || _viewportChanged || _forceRepaint || _scrollRepaint || _scrollInkMixed
             || _scrollbarVisualChanged || _viewportRestyle || _fontMetricsRestyle
             || _engine.InputGeneration != _resolvedInputGeneration
             || root.HasPendingAfterLayout

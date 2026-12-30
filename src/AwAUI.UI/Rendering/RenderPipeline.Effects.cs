@@ -159,6 +159,10 @@ public sealed partial class RenderPipeline
 
     // ------------------------------------------------------------ 样式判定
 
+    // 从根向下遍历时，此盒或其后代是否可能需要非恒等的窗口变换。
+    internal static bool MayTransformBounds(Element e) =>
+        e.HasVisualOverride || e.Render?.Style is { } style && (style.Perspective >= 0 || HasTransformStyle(style));
+
     /// <summary>元素的变换属性（transform / translate / rotate / scale）是否不为 none。</summary>
     static bool HasTransformStyle(ComputedStyle s) => !s.Transform.IsNone || !s.Translate.IsNone || !s.Rotate.IsNone || !s.Scale.IsNone;
 
@@ -943,8 +947,11 @@ public sealed partial class RenderPipeline
     /// <summary>把元素未变换布局坐标系中的矩形（与 <see cref="Element.BoundingRect"/> 同坐标系）映射到窗口坐标包围盒。</summary>
     internal Rect MapRectToWindow(Element element, Rect layoutRect)
     {
-        if (TryGetElementTransform4x4(element, out var m4, out bool hasPerspective) && hasPerspective)
-            return ProjectBounds4x4(layoutRect, in m4);
+        if (TryGetElementTransform4x4(element, out var m4, out bool hasPerspective, out bool transformed))
+        {
+            if (!transformed) return layoutRect;
+            if (hasPerspective) return ProjectBounds4x4(layoutRect, in m4);
+        }
         // 合成后再取一次包围盒：相邻的旋转可以互相抵消。
         var transform = GetElementTransform(element);
         return transform.IsIdentity ? layoutRect : layoutRect.TransformBounds(transform);
@@ -982,10 +989,10 @@ public sealed partial class RenderPipeline
     /// 计算元素到窗口坐标的 4×4 变换矩阵（遵循 CSS Transforms 2 的 preserve-3d 累积与扁平化规则）。
     /// 若整个链上没有任何透视分量，则 <paramref name="hasPerspective"/> 为 false。
     /// </summary>
-    bool TryGetElementTransform4x4(Element element, out Matrix4x4 result, out bool hasPerspective)
+    bool TryGetElementTransform4x4(Element element, out Matrix4x4 result, out bool hasPerspective, out bool transformed)
     {
         result = Matrix4x4.Identity;
-        hasPerspective = false;
+        hasPerspective = transformed = false;
         int steps = 0;
         for (var x = element; x is not null && ++steps <= MaxMapSteps; x = x.Parent)
         {
@@ -994,6 +1001,7 @@ public sealed partial class RenderPipeline
 
             if (HasTransformStyle(s))
             {
+                transformed = true;
                 var local = BoxTransform(box, s);
                 if (!IsFinite(in local)) return false;
                 result *= local;
@@ -1001,15 +1009,19 @@ public sealed partial class RenderPipeline
             if (x.HasVisualOverride)
             {
                 var vm = x.VisualOverride.ComputeMatrix(box.Border);
+                transformed = true;
                 if (IsFinite(vm)) result *= new Matrix4x4(vm);
             }
 
             if (TryGetParentPerspectiveStyle(box, out var pps, out var ppb)
                 && CssTransforms.GetChildPerspective(pps!, ppb) is { } pm)
             {
+                transformed = true;
                 result *= pm;
             }
 
+            // 没有变换时，单位矩阵无需逐级扁平化，调用方也无需再次遍历整条祖先链。
+            if (!transformed) continue;
             if (!IsAffine2D(in result)) hasPerspective = true;
 
             if (!IsParentPreserve3D(box))
@@ -1024,7 +1036,7 @@ public sealed partial class RenderPipeline
                 result.M43 = 0;
             }
         }
-        return IsFinite(in result);
+        return !transformed || IsFinite(in result);
     }
 
     /// <summary>
@@ -1033,7 +1045,13 @@ public sealed partial class RenderPipeline
     public bool TryMapToElement(Element element, Point windowPoint, out Point local)
     {
         if (element is null) throw new ArgumentNullException(nameof(element));
-        if (TryGetElementTransform4x4(element, out var m4, out bool hasPerspective) && hasPerspective)
+        bool mapped = TryGetElementTransform4x4(element, out var m4, out bool hasPerspective, out bool transformed);
+        if (mapped && !transformed)
+        {
+            local = Transform(windowPoint, Matrix3x2.Identity);
+            return true;
+        }
+        if (mapped && hasPerspective)
         {
             if (TryInvertHomography(in m4, out var invH, out _) && TryUnproject3D(in m4, in invH, windowPoint, out local, out _))
                 return true;
