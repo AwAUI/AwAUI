@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Concurrent;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.HarmonyOS;
 using AwAUI.Media.HarmonyOS.Interop;
 using AwAUI.Platform;
+using Microsoft.Win32.SafeHandles;
 
 namespace AwAUI.Media.HarmonyOS;
 
@@ -103,9 +105,11 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
     readonly OhosMediaHostBridge _hostBridge;
     readonly OhosAVPlayerApi _nativeApi;
     readonly IMediaPlayerEvents _events;
+    readonly object _sourceSync = new();
 
     IntPtr _nativeWindow;
     MediaDataSourceSession? _sourceSession;
+    FileStream? _sourceFile;
     float _volume = 1.0f;
     bool _muted;
     double _rate = 1.0;
@@ -155,14 +159,21 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
     public override void Open(MediaSource source)
     {
         if (_disposed) return;
-        CleanupSourceSession();
+
+        // 先停止回环 HTTP 宿主（如有），避免 Reset 阻塞在挂起的本地 HTTP 读取上
+        DisposeLoopbackSourceSession();
+
         _prepared = false;
         _readyNotified = false;
-        _hasSource = true;
+        _hasSource = false;
         _lastDuration = TimeSpan.Zero;
         _lastPositionMs = -1;
 
         _nativeApi.Reset(_player);
+
+        // 在 OH_AVPlayer_Reset 完成后再释放旧的本地文件描述符与流落盘临时文件，
+        // 避免底层播放器在复位前访问已关闭或被复用的 fd（Issue #327）。
+        CleanupSourceResources();
 
         MediaDataSourceSession session;
         try
@@ -174,15 +185,35 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
             _events.OnError(MediaErrorCode.InvalidSource, ex.Message, ex);
             return;
         }
-        _sourceSession = session;
 
-        int rc = _nativeApi.SetUrlSource(_player, session.UriString);
-        if (rc != OhosMediaInteropMath.AV_ERR_OK)
+        lock (_sourceSync)
         {
-            CleanupSourceSession();
-            _events.OnError(MediaErrorCode.InvalidSource, $"OH_AVPlayer_SetURLSource failed (err={rc}).");
-            return;
+            if (_disposed)
+            {
+                session.Dispose();
+                return;
+            }
+            _sourceSession = session;
         }
+
+        string? localFilePath = ResolveLocalFilePath(source, session);
+        if (localFilePath is not null)
+        {
+            if (!TrySetLocalFileSource(localFilePath))
+                return;
+        }
+        else
+        {
+            int rc = _nativeApi.SetUrlSource(_player, session.UriString);
+            if (rc != OhosMediaInteropMath.AV_ERR_OK)
+            {
+                CleanupSourceResources();
+                _events.OnError(MediaErrorCode.InvalidSource, $"OH_AVPlayer_SetURLSource failed (err={rc}).");
+                return;
+            }
+        }
+
+        _hasSource = true;
 
         if (_kind == MediaKind.Video)
         {
@@ -197,6 +228,89 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
 
         // 纯音频直接 Prepare
         PrepareInternal();
+    }
+
+    static string? ResolveLocalFilePath(MediaSource source, MediaDataSourceSession session)
+    {
+        if (!string.IsNullOrEmpty(session.LocalFilePath))
+            return session.LocalFilePath;
+        if (source.Uri is { IsFile: true, IsUnc: false } fileUri)
+            return !string.IsNullOrEmpty(source.FilePath) ? source.FilePath : fileUri.LocalPath;
+        return null;
+    }
+
+    bool TrySetLocalFileSource(string localFilePath)
+    {
+        FileStream file;
+        long length;
+        try
+        {
+            file = new FileStream(
+                localFilePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            length = file.Length;
+        }
+        catch (Exception ex)
+        {
+            CleanupSourceResources();
+            if (!_disposed)
+                _events.OnError(MediaErrorCode.InvalidSource, ex.Message, ex);
+            return false;
+        }
+
+        lock (_sourceSync)
+        {
+            if (_disposed)
+            {
+                file.Dispose();
+                return false;
+            }
+            _sourceFile = file;
+        }
+
+        int rc;
+        SafeFileHandle handle = file.SafeFileHandle;
+        bool addedRef = false;
+        try
+        {
+            handle.DangerousAddRef(ref addedRef);
+            long rawHandle = handle.DangerousGetHandle().ToInt64();
+            if (rawHandle < 0 || rawHandle > int.MaxValue)
+            {
+                CleanupSourceResources();
+                if (!_disposed)
+                {
+                    _events.OnError(
+                        MediaErrorCode.InvalidSource,
+                        $"Local media file descriptor is out of int32 range ({rawHandle}).");
+                }
+                return false;
+            }
+            rc = _nativeApi.SetFdSource(_player, (int)rawHandle, 0L, length);
+        }
+        catch (Exception ex)
+        {
+            CleanupSourceResources();
+            if (!_disposed)
+                _events.OnError(MediaErrorCode.InvalidSource, ex.Message, ex);
+            return false;
+        }
+        finally
+        {
+            if (addedRef) handle.DangerousRelease();
+        }
+
+        if (rc != OhosMediaInteropMath.AV_ERR_OK)
+        {
+            CleanupSourceResources();
+            if (!_disposed)
+                _events.OnError(MediaErrorCode.InvalidSource, $"OH_AVPlayer_SetFDSource failed (err={rc}).");
+            return false;
+        }
+
+        return true;
     }
 
     void PrepareInternal()
@@ -357,10 +471,35 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
         _nativeApi.SetVolume(_player, v, v);
     }
 
-    void CleanupSourceSession()
+    void DisposeLoopbackSourceSession()
     {
-        var session = _sourceSession;
-        _sourceSession = null;
+        MediaDataSourceSession? loopback = null;
+        lock (_sourceSync)
+        {
+            if (_sourceSession is { UsesLoopbackHost: true } session)
+            {
+                loopback = session;
+                _sourceSession = null;
+            }
+        }
+        loopback?.Dispose();
+    }
+
+    void CleanupSourceResources()
+    {
+        FileStream? file;
+        MediaDataSourceSession? session;
+        lock (_sourceSync)
+        {
+            file = _sourceFile;
+            _sourceFile = null;
+            session = _sourceSession;
+            _sourceSession = null;
+        }
+        if (file is not null)
+        {
+            try { file.Dispose(); } catch { }
+        }
         session?.Dispose();
     }
 
@@ -368,10 +507,13 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
     {
         if (_disposed) return;
         _disposed = true;
-        CleanupSourceSession();
         _backend.Unregister(_mediaTag);
         _nativeApi.ClearCallbacks(_player);
+        // 先终止回环数据源会话（如有），避免 Release 阻塞在挂起的本地 HTTP 读取上
+        DisposeLoopbackSourceSession();
         try { _nativeApi.Release(_player); } catch { }
+        // 在 OH_AVPlayer_Release 完成后再关闭本地文件描述符与临时文件会话（Issue #327）
+        CleanupSourceResources();
         if (_kind == MediaKind.Video) _hostBridge.DestroyVideoSurfaceSlot(_mediaTag);
     }
 }
