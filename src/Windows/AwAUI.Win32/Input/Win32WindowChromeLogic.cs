@@ -364,10 +364,22 @@ internal static class Win32WindowChromeLogic
     }
 
     /// <summary>
-    /// 计算扩展客户区在 <c>WM_NCCALCSIZE</c>（<c>wParam != 0</c>）中的客户区矩形：
+    /// 计算扩展客户区在非最大化/非全屏态下的顶部非客户区留白（物理像素）：
+    /// <list type="bullet">
+    /// <item>Windows 11（Build 22000+）：保留 1 物理像素位于系统原生 1px 外框边线之下；若顶部留白为 0（客户区顶边与窗口外框顶边重合），
+    /// Windows 11 虽会收到 <c>WM_NCHITTEST -> HTMAXBUTTON</c> 与 <c>WM_NCMOUSEMOVE</c>，但在普通（未最大化）窗口上不会弹出 Snap Layouts 浮层（#289）。</item>
+    /// <item>Windows 10 及更早系统：必须保持 0，否则 DWM 会在窗口矩形上方绘制一整条点不到的原生标题栏（#206）。</item>
+    /// </list>
+    /// </summary>
+    public static int ComputeNormalTopBorderInset(bool isWindows11) => isWindows11 ? 1 : 0;
+
+    /// <summary>
+    /// 计算扩展客户区在 <c>WM_NCCALCSIZE</c> 中的客户区矩形：
     /// 先由 <c>DefWindowProcW</c> 扣除左右与底部的原生缩放框架厚度（保证贴靠与外缘缩放与原生窗口一致），
-    /// 再将顶部恢复为 <paramref name="originalTop"/>（去除系统标题栏），最大化时加上外扩的帧厚度。
-    /// 普通态的顶部留白必须为 0：Windows 10 上只要留出 1px，DWM 就会在窗口矩形上方绘制一整条点不到的原生标题栏（#206）。
+    /// 再将顶部恢复为 <paramref name="originalTop"/> 加上对应状态的顶部留白（去除系统标题栏）：
+    /// 最大化态加上外扩的帧厚度 <paramref name="maximizedTopInset"/>；
+    /// 普通态加上 <paramref name="normalTopInset"/>（Windows 11 为 1px 以启用未最大化窗口的 Snap Layouts，见 #289；
+    /// Windows 10 必须为 0，否则 DWM 会在窗口矩形上方绘制一整条点不到的原生标题栏，见 #206）。
     /// </summary>
     public static (int Left, int Top, int Right, int Bottom) ComputeExtendedClientRect(
         int originalTop,
@@ -376,9 +388,10 @@ internal static class Win32WindowChromeLogic
         int defaultRight,
         int defaultBottom,
         bool isMaximized,
-        int maximizedTopInset)
+        int maximizedTopInset,
+        int normalTopInset = 0)
     {
-        int topInset = isMaximized ? Math.Max(0, maximizedTopInset) : 0;
+        int topInset = isMaximized ? Math.Max(0, maximizedTopInset) : Math.Max(0, normalTopInset);
         int top = originalTop + topInset;
         int left = defaultLeft;
         int right = defaultRight;
@@ -390,14 +403,15 @@ internal static class Win32WindowChromeLogic
 
     /// <summary>
     /// 把 <c>AdjustWindowRectExForDpi</c> 计算出的外框矩形修正为扩展客户区所需尺寸：
-    /// 保留左右与底部的原生缩放框架厚度，移除顶部系统标题栏高度。
+    /// 保留左右与底部的原生缩放框架厚度，移除顶部系统标题栏高度（仅保留 <paramref name="normalTopInset"/>）。
     /// </summary>
     public static (int Left, int Top, int Right, int Bottom) AdjustExtendedWindowRect(
         int originalTop,
         int adjustedLeft,
         int adjustedRight,
-        int adjustedBottom) =>
-        (adjustedLeft, originalTop, adjustedRight, adjustedBottom);
+        int adjustedBottom,
+        int normalTopInset = 0) =>
+        (adjustedLeft, originalTop - Math.Max(0, normalTopInset), adjustedRight, adjustedBottom);
 
     /// <summary>
     /// 扩展客户区窗口最大化时修正 <c>WM_NCCALCSIZE</c> 矩形（#229）：

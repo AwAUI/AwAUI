@@ -374,21 +374,42 @@ public class WindowBackdropAndChromeTests
     }
 
     [Fact]
+    public void Win32_normal_top_border_inset_reserves_1px_on_win11_for_snap_layouts_and_0_on_win10()
+    {
+        // #289：Windows 11 需保留 1px 顶部非客户区留白（位于系统 1px 外框边线之下），否则普通态悬停 HTMAXBUTTON 不会弹出 Snap Layouts
+        Assert.Equal(1, ComputeNormalTopBorderInset(isWindows11: true));
+        // #206：Windows 10 及更早系统必须保持 0，否则 DWM 会在窗口上方绘制一整条点不到的原生标题栏
+        Assert.Equal(0, ComputeNormalTopBorderInset(isWindows11: false));
+    }
+
+    [Fact]
     public void Win32_extended_nccalcsize_preserves_side_and_bottom_resize_borders_while_removing_caption()
     {
-        // 普通窗口：DefWindowProcW 扣除左右/底部 8px 与顶部 31px 标题栏，顶部必须恢复为 originalTop；
-        // 留出哪怕 1px，Windows 10 的 DWM 就会在窗口上方画出整条原生标题栏（#206）
-        var normal = ComputeExtendedClientRect(
+        // Windows 10 普通窗口（normalTopInset = 0）：顶部恢复为 originalTop，避免原生标题栏溢出（#206）
+        var win10Normal = ComputeExtendedClientRect(
             originalTop: 100,
             defaultLeft: 108,
             defaultTop: 131,
             defaultRight: 828,
             defaultBottom: 440,
             isMaximized: false,
-            maximizedTopInset: 8);
-        Assert.Equal((108, 100, 828, 440), normal);
+            maximizedTopInset: 8,
+            normalTopInset: ComputeNormalTopBorderInset(isWindows11: false));
+        Assert.Equal((108, 100, 828, 440), win10Normal);
 
-        // 最大化：proposed = (-8, -8, 1928, 1048)，DefWindowProcW 得 (0, 23, 1920, 1040)，顶部加 8px 与工作区齐平
+        // Windows 11 普通窗口（normalTopInset = 1）：保留 1px 顶部留白，使 clientTop > windowTop 以启用普通态 Snap Layouts（#289）
+        var win11Normal = ComputeExtendedClientRect(
+            originalTop: 100,
+            defaultLeft: 108,
+            defaultTop: 131,
+            defaultRight: 828,
+            defaultBottom: 440,
+            isMaximized: false,
+            maximizedTopInset: 8,
+            normalTopInset: ComputeNormalTopBorderInset(isWindows11: true));
+        Assert.Equal((108, 101, 828, 440), win11Normal);
+
+        // 最大化：proposed = (-8, -8, 1928, 1048)，DefWindowProcW 得 (0, 23, 1920, 1040)，顶部加 8px 与工作区齐平（不受 normalTopInset 影响）
         var maximized = ComputeExtendedClientRect(
             originalTop: -8,
             defaultLeft: 0,
@@ -396,40 +417,157 @@ public class WindowBackdropAndChromeTests
             defaultRight: 1920,
             defaultBottom: 1040,
             isMaximized: true,
-            maximizedTopInset: 8);
+            maximizedTopInset: 8,
+            normalTopInset: ComputeNormalTopBorderInset(isWindows11: true));
         Assert.Equal((0, 0, 1920, 1040), maximized);
 
-        // 左半屏贴靠：proposed = (-8, 0, 968, 1048)，DefWindowProcW 得 (0, 31, 960, 1040)，客户区像素级对齐屏幕边缘不裁切
-        var snapped = ComputeExtendedClientRect(
+        // 左半屏贴靠（非最大化）：Windows 10 顶边为 0，Windows 11 保留 1px 顶边使贴靠窗口仍可触发 Snap Layouts
+        var win10Snapped = ComputeExtendedClientRect(
             originalTop: 0,
             defaultLeft: 0,
             defaultTop: 31,
             defaultRight: 960,
             defaultBottom: 1040,
             isMaximized: false,
-            maximizedTopInset: 8);
-        Assert.Equal((0, 0, 960, 1040), snapped);
+            maximizedTopInset: 8,
+            normalTopInset: 0);
+        Assert.Equal((0, 0, 960, 1040), win10Snapped);
+
+        var win11Snapped = ComputeExtendedClientRect(
+            originalTop: 0,
+            defaultLeft: 0,
+            defaultTop: 31,
+            defaultRight: 960,
+            defaultBottom: 1040,
+            isMaximized: false,
+            maximizedTopInset: 8,
+            normalTopInset: 1);
+        Assert.Equal((0, 1, 960, 1040), win11Snapped);
+    }
+
+    [Theory]
+    [InlineData(100, 1080, 767, 8, 31, true)]   // 100% DPI Win11
+    [InlineData(150, 1080, 767, 12, 47, true)]  // 150% DPI Win11（#289 复现配置）
+    [InlineData(200, 880, 560, 16, 62, true)]   // 200% DPI Win11（#289 原始报告配置）
+    [InlineData(100, 720, 340, 8, 31, false)]   // 100% DPI Win10（#206）
+    public void Win32_adjust_extended_window_rect_roundtrips_exact_client_size_across_dpis(
+        int dpiPercent, int logicalW, int logicalH, int framePx, int captionWithFramePx, bool isWindows11)
+    {
+        double scale = dpiPercent / 100.0;
+        int clientW = (int)Math.Round(logicalW * scale);
+        int clientH = (int)Math.Round(logicalH * scale);
+        int normalTopInset = ComputeNormalTopBorderInset(isWindows11);
+
+        // AdjustWindowRectExForDpi 会在客户端 (0, 0, clientW, clientH) 四周扩出 (-framePx, -captionWithFramePx, clientW + framePx, clientH + framePx)
+        var adjusted = AdjustExtendedWindowRect(
+            originalTop: 0,
+            adjustedLeft: -framePx,
+            adjustedRight: clientW + framePx,
+            adjustedBottom: clientH + framePx,
+            normalTopInset: normalTopInset);
+
+        Assert.Equal(-framePx, adjusted.Left);
+        Assert.Equal(-normalTopInset, adjusted.Top);
+        Assert.Equal(clientW + framePx, adjusted.Right);
+        Assert.Equal(clientH + framePx, adjusted.Bottom);
+
+        int outerW = adjusted.Right - adjusted.Left;
+        int outerH = adjusted.Bottom - adjusted.Top;
+        Assert.Equal(clientW + 2 * framePx, outerW);
+        Assert.Equal(clientH + framePx + normalTopInset, outerH);
+
+        // 随后 WM_NCCALCSIZE 收到窗口矩形 (100, 50, 100 + outerW, 50 + outerH)，往返后客户区尺寸应与请求像素级一致
+        const int winLeft = 100, winTop = 50;
+        int winRight = winLeft + outerW;
+        int winBottom = winTop + outerH;
+        var calcClient = ComputeExtendedClientRect(
+            originalTop: winTop,
+            defaultLeft: winLeft + framePx,
+            defaultTop: winTop + captionWithFramePx,
+            defaultRight: winRight - framePx,
+            defaultBottom: winBottom - framePx,
+            isMaximized: false,
+            maximizedTopInset: framePx,
+            normalTopInset: normalTopInset);
+
+        Assert.Equal(winTop + normalTopInset, calcClient.Top);
+        Assert.Equal(clientW, calcClient.Right - calcClient.Left);
+        Assert.Equal(clientH, calcClient.Bottom - calcClient.Top);
     }
 
     [Fact]
-    public void Win32_adjust_extended_window_rect_strips_system_caption_while_keeping_side_and_bottom_borders()
+    public void Win32_non_client_hit_test_with_win11_top_inset_and_high_dpi_returns_htmaxbutton_in_normal_and_maximized()
     {
-        // 请求 720×340 客户区，AdjustWindowRectExForDpi 扩成 (-8, -31, 728, 348)
-        var adjusted = AdjustExtendedWindowRect(
-            originalTop: 0,
-            adjustedLeft: -8,
-            adjustedRight: 728,
-            adjustedBottom: 348);
-        Assert.Equal((-8, 0, 728, 348), adjusted);
-        Assert.Equal(736, adjusted.Right - adjusted.Left);
-        Assert.Equal(348, adjusted.Bottom - adjusted.Top);
+        // #289 复现配置：150% DPI（scale = 1.5），1080×767 逻辑客户区（1620×1151 物理），外框 12px + Win11 顶部 1px 留白
+        // windowRect = (100, 50, 1744, 1214)，clientOrigin = (112, 51)
+        const double scale150 = 1.5;
+        WindowHitTestKind ReproCallback(Point logicalPt) =>
+            logicalPt.X >= 1005 && logicalPt.X < 1033 && logicalPt.Y >= 9 && logicalPt.Y < 37
+                ? WindowHitTestKind.MaximizeButton
+                : WindowHitTestKind.Default;
+
+        // 普通态悬停在按钮中心（客户区顶下 34 物理像素 -> screenY = 51 + 34 = 85）→ HTMAXBUTTON
+        int normalCenter = ResolveNonClientHitTest(
+            screenX: 112 + 1528, screenY: 51 + 34,
+            winLeft: 100, winTop: 50, winRight: 1744, winBottom: 1214,
+            clientLogicalPoint: new Point((float)(1528 / scale150), (float)(34 / scale150)),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
+            borderX: 12, borderY: 12, topBorderY: 8, ReproCallback);
+        Assert.Equal(HtMaxButton, normalCenter);
+
+        // 普通态悬停在窗口最顶 1px 外框（screenY = 50 -> clientY = -1）→ 保留顶部缩放 HTTOP
+        int normalOuter1px = ResolveNonClientHitTest(
+            screenX: 112 + 1528, screenY: 50,
+            winLeft: 100, winTop: 50, winRight: 1744, winBottom: 1214,
+            clientLogicalPoint: new Point((float)(1528 / scale150), (float)(-1 / scale150)),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
+            borderX: 12, borderY: 12, topBorderY: 8, ReproCallback);
+        Assert.Equal(HtTop, normalOuter1px);
+
+        // #289 原始报告配置：200% DPI（scale = 2.0），贴顶 46×42 DIP 最大化按钮，外框 16px + Win11 顶部 1px 留白
+        // windowRect = (100, 50, 1892, 1187)，clientOrigin = (116, 51)，clientWidth = 880 DIP (1760 px)
+        const double scale200 = 2.0;
+        WindowHitTestKind FlushTopCallback(Point logicalPt) => logicalPt switch
+        {
+            { X: >= 788 and < 834, Y: >= 0 and < 42 } => WindowHitTestKind.MaximizeButton,
+            { X: >= 834 and < 880, Y: >= 0 and < 42 } => WindowHitTestKind.CloseButton,
+            { Y: >= 0 and < 42 } => WindowHitTestKind.Caption,
+            _ => WindowHitTestKind.Default,
+        };
+
+        // 贴顶最大化按钮在 clientY = 0（screenY = 51，位于顶部 10px 缩放带内）仍返回 HTMAXBUTTON，不被 HTTOP 抢走
+        int flushTopMax = ResolveNonClientHitTest(
+            screenX: 116 + 1620, screenY: 51,
+            winLeft: 100, winTop: 50, winRight: 1892, winBottom: 1187,
+            clientLogicalPoint: new Point((float)(1620 / scale200), 0f),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
+            borderX: 16, borderY: 16, topBorderY: 10, FlushTopCallback);
+        Assert.Equal(HtMaxButton, flushTopMax);
+
+        // 同一行非按钮标题栏区域（clientY = 2 -> screenY = 53）保留 HTTOP 缩放能力
+        int flushTopCaptionResize = ResolveNonClientHitTest(
+            screenX: 116 + 400, screenY: 53,
+            winLeft: 100, winTop: 50, winRight: 1892, winBottom: 1187,
+            clientLogicalPoint: new Point((float)(400 / scale200), 1f),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
+            borderX: 16, borderY: 16, topBorderY: 10, FlushTopCallback);
+        Assert.Equal(HtTop, flushTopCaptionResize);
+
+        // 最大化态贴顶最大化按钮（screenY = 0, clientY = 0）同样返回 HTMAXBUTTON
+        int maximizedTopMax = ResolveNonClientHitTest(
+            screenX: 1620, screenY: 0,
+            winLeft: -16, winTop: -16, winRight: 2064, winBottom: 1504,
+            clientLogicalPoint: new Point((float)(1620 / scale200), 0f),
+            WindowDecorations.ExtendClientArea, resizable: true, isMaximized: true,
+            borderX: 16, borderY: 16, topBorderY: 10, FlushTopCallback);
+        Assert.Equal(HtMaxButton, maximizedTopMax);
     }
 
     [Fact]
     public void Win32_non_client_hit_test_with_outer_frame_borders_separates_resize_ring_from_caption_buttons()
     {
-        // 模拟 150% DPI：客户区 720×340 逻辑像素 = 1080×510 物理像素；窗口外框左右下各有 12px 原生非客户区边框
-        // windowRect = (100, 50, 1204, 572)，clientOrigin = (112, 50)
+        // 模拟 150% DPI：客户区 720×340 逻辑像素 = 1080×510 物理像素；窗口外框左右下各有 12px 原生非客户区边框，顶部 1px 留白
+        // windowRect = (100, 50, 1204, 573)，clientOrigin = (112, 51)
         WindowHitTestKind Callback(Point logicalPt) => logicalPt switch
         {
             { X: >= 620 and < 664, Y: >= 10 and < 42 } => WindowHitTestKind.MaximizeButton,
@@ -438,19 +576,19 @@ public class WindowBackdropAndChromeTests
             _ => WindowHitTestKind.Default,
         };
 
-        // 最大化按钮中心：logical (642, 26) -> physical client (963, 39) -> screen (1075, 89)
+        // 最大化按钮中心：logical (642, 26) -> physical client (963, 39) -> screen (1075, 90)
         int maxHit = ResolveNonClientHitTest(
-            screenX: 1075, screenY: 89,
-            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 572,
+            screenX: 1075, screenY: 90,
+            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 573,
             clientLogicalPoint: new Point(642, 26),
             WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
             borderX: 12, borderY: 12, topBorderY: 8, Callback);
         Assert.Equal(HtMaxButton, maxHit);
 
-        // 关闭按钮贴近右侧客户区边缘：logical (706, 26) -> screen (1171, 89)，位于 winRight - 12 = 1192 以内，不被 HTRIGHT 吞噬
+        // 关闭按钮贴近右侧客户区边缘：logical (706, 26) -> screen (1171, 90)，位于 winRight - 12 = 1192 以内，不被 HTRIGHT 吞噬
         int closeHit = ResolveNonClientHitTest(
-            screenX: 1171, screenY: 89,
-            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 572,
+            screenX: 1171, screenY: 90,
+            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 573,
             clientLogicalPoint: new Point(706, 26),
             WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
             borderX: 12, borderY: 12, topBorderY: 8, Callback);
@@ -458,8 +596,8 @@ public class WindowBackdropAndChromeTests
 
         // 客户区外侧右边框（1195 >= 1204 - 12）→ HTRIGHT
         int rightBorderHit = ResolveNonClientHitTest(
-            screenX: 1195, screenY: 89,
-            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 572,
+            screenX: 1195, screenY: 90,
+            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 573,
             clientLogicalPoint: new Point(722, 26),
             WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
             borderX: 12, borderY: 12, topBorderY: 8, Callback);
@@ -468,7 +606,7 @@ public class WindowBackdropAndChromeTests
         // 顶部 8px 缩放条（screenY = 53 < 50 + 8）→ HTTOP
         int topBorderHit = ResolveNonClientHitTest(
             screenX: 1075, screenY: 53,
-            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 572,
+            winLeft: 100, winTop: 50, winRight: 1204, winBottom: 573,
             clientLogicalPoint: new Point(642, 2),
             WindowDecorations.ExtendClientArea, resizable: true, isMaximized: false,
             borderX: 12, borderY: 12, topBorderY: 8, Callback);
