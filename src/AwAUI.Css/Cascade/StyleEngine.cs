@@ -500,8 +500,13 @@ public sealed partial class StyleEngine
     {
         if (!sheet.TryGetBlock(rule, out var block) || block.IsEmpty)
         {
-            // 只有无效声明的规则不参与级联，但 DevTools 仍需要看到它们：保留空块规则
-            if (block is null || block.RejectedDeclarations.Count == 0) return;
+            // 只有无效声明、仅含被 DevTools 注释掉的声明，或来自 DevTools 样式表的空规则不参与级联，
+            // 但 DevTools 仍需要看到它们以便保留未勾选声明并重新启用：保留空块规则
+            bool keepForDevTools = (block is not null && block.RejectedDeclarations.Count > 0)
+                || sheet.Origin == CascadeOrigin.DevTools
+                || HasCommentedDeclaration(sheet.Sheet.Text, rule);
+            if (!keepForDevTools) return;
+            block ??= PropertyDeclarationBlock.Empty;
         }
         var compiled = new CompiledRule(rule, selectors, block, sheet, layer, media) { Order = order++, Container = container, Scope = scope };
         _compiledRules.Add(compiled);
@@ -512,6 +517,53 @@ public sealed partial class StyleEngine
         for (int i = 0; i < selectors.Count; i++)
             containsHas |= index.Add(selectors[i], compiled).ContainsHas;
         if (containsHas) has.Add(selectors);
+    }
+
+    /// <summary>
+    /// 规则自身的声明块区间（花括号之内、第一条嵌套规则之前）是否包含形如 <c>/* name: value */</c> 的注释声明。
+    /// 仅在规则有 0 条有效声明时调用，避免给普通空规则或纯嵌套容器增加索引项。
+    /// </summary>
+    static bool HasCommentedDeclaration(string text, CssRule rule)
+    {
+        if (text.Length == 0) return false;
+        int start, end;
+        if (rule is CssStyleRule style)
+        {
+            int from = style.PreludeRange.End.Offset;
+            if (from < 0) from = 0;
+            if (from >= text.Length) return false;
+            int open = text.IndexOf('{', from);
+            if (open < 0) return false;
+            start = open + 1;
+            end = Math.Min(style.Range.End.Offset, text.Length);
+            if (end > start && text[end - 1] == '}') end--;
+            if (style.ChildRules.Count > 0)
+                end = Math.Min(end, Math.Max(start, style.ChildRules[0].Range.Start.Offset));
+        }
+        else if (rule is CssNestedDeclarationsRule)
+        {
+            start = Math.Clamp(rule.Range.Start.Offset, 0, text.Length);
+            end = Math.Clamp(rule.Range.End.Offset, start, text.Length);
+        }
+        else
+        {
+            return false;
+        }
+        if (end - start < 5) return false;
+        var span = text.AsSpan(start, end - start);
+        int i = 0;
+        while (i < span.Length - 1)
+        {
+            int openComment = span.Slice(i).IndexOf("/*".AsSpan());
+            if (openComment < 0) return false;
+            int bodyStart = i + openComment + 2;
+            int closeComment = span.Slice(bodyStart).IndexOf("*/".AsSpan());
+            int bodyEnd = closeComment < 0 ? span.Length : bodyStart + closeComment;
+            if (span.Slice(bodyStart, bodyEnd - bodyStart).IndexOf(':') > 0) return true;
+            if (closeComment < 0) return false;
+            i = bodyEnd + 2;
+        }
+        return false;
     }
 
     // ================= 解析 =================
@@ -997,7 +1049,8 @@ public sealed partial class StyleEngine
         MatchedRule? rec = recording ? CreateRecord(rule, specificity, selector) : null;
         int first = _blockCount;
         // 普通层：层按后序编号（未分层的根最大）；!important 层逆序（未分层最小）
-        if (block.Normal.Length > 0 || (recording && block.Rejected.Length > 0))
+        // 记录模式（DevTools）下空块规则（仅含无效声明或被注释掉的声明）也要保留匹配记录，便于显示未勾选声明并重新启用
+        if (block.Normal.Length > 0 || (recording && (block.Rejected.Length > 0 || block.Important.Length == 0)))
             AddBlock(block.Normal, block.Rejected, normalLevel, layer.Rank, specificity, proximity, rule.Order, layer, originRank, selector, rec, block.NormalHasLogicalInline);
         if (block.Important.Length > 0)
             AddBlock(block.Important, Array.Empty<RejectedDeclaration>(), importantLevel, -layer.Rank, specificity, proximity, rule.Order, layer, originRank, selector, rec, block.ImportantHasLogicalInline);

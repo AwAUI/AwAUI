@@ -288,9 +288,10 @@ internal static class PanelStyles
         .dt-decl:hover { background-color: var(--dt-row-hover); }
         .dt-check {
           width: 12px; height: 12px; margin-right: 7px; flex-shrink: 0; border-radius: 3px;
-          border: 1px solid var(--dt-border); background-color: var(--dt-bg);
-          display: flex; align-items: center; justify-content: center;
+          border: 1px solid var(--dt-text-muted); background-color: var(--dt-bg);
+          display: flex; align-items: center; justify-content: center; cursor: pointer;
         }
+        .dt-check:hover { border-color: var(--dt-accent); }
         .dt-check.on { background-color: var(--dt-accent); border-color: var(--dt-accent); }
         .dt-prop { color: var(--dt-syn-prop); white-space: pre; }
         .dt-colon { color: var(--dt-text-muted); white-space: pre; }
@@ -298,9 +299,10 @@ internal static class PanelStyles
         .dt-value:hover { background-color: var(--dt-accent-soft); }
         .dt-swatch { width: 11px; height: 11px; margin-right: 5px; border-radius: 2px; border: 1px solid var(--dt-border); flex-shrink: 0; }
         .dt-decl.off .dt-prop, .dt-decl.off .dt-value, .dt-decl.off .dt-colon { color: var(--dt-text-muted); }
+        .dt-decl.off .dt-swatch { opacity: 0.45; }
         .dt-decl.bad .dt-prop, .dt-decl.bad .dt-value { color: var(--dt-text-muted); }
         .dt-warn { margin-left: 6px; color: var(--dt-warn); font-family: sans-serif; font-size: 11px; white-space: nowrap; }
-        .dt-strike { position: absolute; top: 10px; height: 1px; background-color: var(--dt-text-muted); }
+        .dt-strike { position: absolute; top: 50%; height: 1px; background-color: var(--dt-text-muted); }
         .dt-edit {
           min-width: 64px; height: 19px; padding: 0 4px; border-radius: 3px; font-family: monospace; font-size: 12px;
           border: 1px solid var(--dt-accent); background-color: var(--dt-bg); color: var(--dt-text);

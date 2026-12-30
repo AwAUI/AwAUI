@@ -120,4 +120,25 @@ public class MatchRecordTests
         Assert.Null(s.GetPropertyValueText("--nope"));
         Assert.Null(s.GetPropertyValueText("not-a-property"));
     }
+
+    [Fact]
+    public void Record_retains_rules_whose_declarations_are_all_commented_out_without_affecting_cascade()
+    {
+        var e = new StyleEngine();
+        e.AddStyleSheet(StyleSheet.Parse(
+            ".empty { }\n" +
+            "@layer utilities { .only-disabled { /* color: #ff0000; */; } }\n" +
+            ".base { color: #0000ff; }", "app.css"));
+        var el = new El("div", classes: "empty only-disabled base");
+        var record = new StyleMatchRecord();
+        var s = e.Resolve(el, null, record);
+
+        // 注释掉的声明不参与级联：实际计算值仍为 .base 的蓝色
+        Assert.Equal("rgb(0, 0, 255)", s.GetPropertyValueText("color"));
+        // 非记录快路径与记录模式一致
+        Assert.Equal(StyleDifference.None, ComputedStyle.Diff(s, e.Resolve(el, null)));
+        // DevTools 匹配记录保留含注释声明的规则（且保留所在层），但不为普通空规则 .empty 增加记录
+        Assert.Contains(record.MatchedRules, r => r.SelectorText == ".only-disabled" && r.LayerName == "utilities");
+        Assert.DoesNotContain(record.MatchedRules, r => r.SelectorText == ".empty");
+    }
 }
