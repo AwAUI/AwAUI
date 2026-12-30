@@ -112,6 +112,146 @@ public sealed class SourceMapper
     }
 
     /// <summary>
+    /// Context-preserving forward mapping for view-toggle navigation (<c>.awaui</c> -&gt; generated C#).
+    /// Tries exact containment first, then the nearest mapping on the same source line, then the
+    /// closest mapping in the document.
+    /// </summary>
+    public bool TryMapAwauiToGeneratedNearest(int awauiOffset, out int generatedOffset, out SourceMapping mapping)
+    {
+        if (TryAwauiToGenerated(awauiOffset, out generatedOffset, out mapping))
+            return true;
+
+        if (_mappings.Count == 0)
+        {
+            generatedOffset = 0;
+            mapping = default;
+            return false;
+        }
+
+        int clamped = Math.Clamp(awauiOffset, 0, _awauiSource.Length);
+        int targetLine = _awauiSource.GetLinePosition(clamped).Line;
+
+        int bestSameLine = -1;
+        int bestSameLineDist = int.MaxValue;
+        int bestAny = -1;
+        long bestAnyScore = long.MaxValue;
+
+        for (int i = 0; i < _mappings.Count; i++)
+        {
+            SourceMapping m = _mappings[i];
+            int dist = DistanceToSpan(clamped, m.AwauiSpan);
+            int startLine = _awauiSource.GetLinePosition(Math.Clamp(m.AwauiSpan.Start, 0, _awauiSource.Length)).Line;
+            int endLine = _awauiSource.GetLinePosition(Math.Clamp(m.AwauiSpan.End, 0, _awauiSource.Length)).Line;
+
+            if (targetLine >= startLine && targetLine <= endLine)
+            {
+                if (dist < bestSameLineDist
+                    || (dist == bestSameLineDist && bestSameLine >= 0 && IsPreferred(m.Kind, _mappings[bestSameLine].Kind)))
+                {
+                    bestSameLine = i;
+                    bestSameLineDist = dist;
+                }
+            }
+
+            int lineDist = targetLine < startLine
+                ? startLine - targetLine
+                : targetLine > endLine ? targetLine - endLine : 0;
+            // Slightly prefer preceding mappings at equal line distance (caret inside an element/block body)
+            long score = (long)lineDist * 1_000_000L + dist * 2L + (m.AwauiSpan.Start > clamped ? 1L : 0L);
+            if (score < bestAnyScore)
+            {
+                bestAnyScore = score;
+                bestAny = i;
+            }
+        }
+
+        int chosen = bestSameLine >= 0 ? bestSameLine : bestAny;
+        if (chosen < 0)
+        {
+            generatedOffset = 0;
+            mapping = default;
+            return false;
+        }
+
+        mapping = _mappings[chosen];
+        generatedOffset = Math.Clamp(mapping.GeneratedSpan.Start, 0, _generatedSource.Length);
+        return true;
+    }
+
+    /// <summary>
+    /// Context-preserving reverse mapping for view-toggle navigation (generated C# -&gt; <c>.awaui</c>).
+    /// Tries exact containment first, then the nearest mapping on the same generated line, then the
+    /// closest mapping in the generated file.
+    /// </summary>
+    public bool TryMapGeneratedToAwauiNearest(int generatedOffset, out TextSpan awauiSpan, out SourceMapping mapping)
+    {
+        int clamped = Math.Clamp(generatedOffset, 0, _generatedSource.Length);
+        if (TryGeneratedToAwaui(new TextSpan(clamped, 0), out awauiSpan, out mapping))
+            return true;
+
+        if (_mappings.Count == 0)
+        {
+            awauiSpan = default;
+            mapping = default;
+            return false;
+        }
+
+        int targetLine = _generatedSource.GetLinePosition(clamped).Line;
+
+        int bestSameLine = -1;
+        int bestSameLineDist = int.MaxValue;
+        int bestAny = -1;
+        long bestAnyScore = long.MaxValue;
+
+        for (int i = 0; i < _mappings.Count; i++)
+        {
+            SourceMapping m = _mappings[i];
+            int dist = DistanceToSpan(clamped, m.GeneratedSpan);
+            int startLine = _generatedSource.GetLinePosition(Math.Clamp(m.GeneratedSpan.Start, 0, _generatedSource.Length)).Line;
+            int endLine = _generatedSource.GetLinePosition(Math.Clamp(m.GeneratedSpan.End, 0, _generatedSource.Length)).Line;
+
+            if (targetLine >= startLine && targetLine <= endLine)
+            {
+                if (dist < bestSameLineDist
+                    || (dist == bestSameLineDist && bestSameLine >= 0 && IsPreferred(m.Kind, _mappings[bestSameLine].Kind)))
+                {
+                    bestSameLine = i;
+                    bestSameLineDist = dist;
+                }
+            }
+
+            int lineDist = targetLine < startLine
+                ? startLine - targetLine
+                : targetLine > endLine ? targetLine - endLine : 0;
+            long score = (long)lineDist * 1_000_000L + dist * 2L + (m.GeneratedSpan.Start > clamped ? 1L : 0L);
+            if (score < bestAnyScore)
+            {
+                bestAnyScore = score;
+                bestAny = i;
+            }
+        }
+
+        int chosen = bestSameLine >= 0 ? bestSameLine : bestAny;
+        if (chosen < 0)
+        {
+            awauiSpan = default;
+            mapping = default;
+            return false;
+        }
+
+        mapping = _mappings[chosen];
+        awauiSpan = mapping.AwauiSpan;
+        return true;
+    }
+
+    static int DistanceToSpan(int offset, TextSpan span)
+    {
+        if (offset < span.Start) return span.Start - offset;
+        if (offset > span.End) return offset - span.End;
+        return 0;
+    }
+
+    /// <summary>
     /// Applies a sequence of LSP incremental or full text changes to an existing document string.
     /// </summary>
     public static string ApplyChanges(string text, IReadOnlyList<LspTextChange> changes)

@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as vscode from 'vscode';
 import {
     AwAuiLspClient,
@@ -102,11 +103,90 @@ export function activate(context: vscode.ExtensionContext): void {
         })
     );
 
+    const isAwAuiCodeBehindDoc = (doc: vscode.TextDocument): boolean => {
+        const lower = doc.fileName.toLowerCase();
+        if (!lower.endsWith('.awaui.cs')) { return false; }
+        const siblingMarkup = doc.fileName.slice(0, -3);
+        return fs.existsSync(siblingMarkup);
+    };
+
+    const isAwAuiGeneratedDoc = (doc: vscode.TextDocument): boolean => {
+        const lower = doc.fileName.toLowerCase();
+        if (lower.endsWith('.awaui.g.cs')) { return true; }
+        if (!lower.endsWith('.g.cs')) { return false; }
+        const head = doc.getText(new vscode.Range(0, 0, Math.min(40, doc.lineCount), 0));
+        return head.includes('.awaui"') || (head.includes('ComponentSource(') && head.includes('.awaui'));
+    };
+
+    const hasSiblingCodeBehind = (doc: vscode.TextDocument): boolean => {
+        if (doc.uri.scheme !== 'file') { return false; }
+        if (doc.languageId === 'awaui' || doc.fileName.toLowerCase().endsWith('.awaui')) {
+            return fs.existsSync(`${doc.fileName}.cs`);
+        }
+        return false;
+    };
+
     const updatePreviewContext = (editor: vscode.TextEditor | undefined): void => {
-        const hasPreview = Boolean(editor && isCSharpPreviewDocument(editor.document));
+        const doc = editor?.document;
+        const hasPreview = Boolean(doc && isCSharpPreviewDocument(doc));
+        const isCodeBehind = Boolean(doc && isAwAuiCodeBehindDoc(doc));
+        const isGenerated = Boolean(doc && isAwAuiGeneratedDoc(doc));
+        const hasCodeBehind = Boolean(doc && hasSiblingCodeBehind(doc));
         void vscode.commands.executeCommand('setContext', 'awaui.activeFileHasPreview', hasPreview);
-        if (hasPreview) {
+        void vscode.commands.executeCommand('setContext', 'awaui.isAwAuiCodeBehind', isCodeBehind);
+        void vscode.commands.executeCommand('setContext', 'awaui.isAwAuiGeneratedFile', isGenerated);
+        void vscode.commands.executeCommand('setContext', 'awaui.isAwAuiCompanionFile', isCodeBehind || isGenerated);
+        void vscode.commands.executeCommand('setContext', 'awaui.hasCodeBehind', hasCodeBehind);
+        if (hasPreview || isCodeBehind || isGenerated) {
             void client.ensureStarted();
+        }
+    };
+
+    const navigateToggleView = async (explicitTarget?: 'auto' | 'generated' | 'codeBehind'): Promise<void> => {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor) { return; }
+
+        const doc = editor.document;
+        const cfg = vscode.workspace.getConfiguration('awaui');
+        let target: 'auto' | 'generated' | 'codeBehind' = explicitTarget ?? 'auto';
+        if (target === 'auto' && doc.languageId === 'awaui') {
+            const pref = cfg.get<string>('navigation.toggleTarget', 'generated');
+            if (pref === 'codeBehind' && hasSiblingCodeBehind(doc)) {
+                target = 'codeBehind';
+            } else {
+                target = 'generated';
+            }
+        }
+
+        const res = await client.requestToggleView(doc.uri, editor.selection.active, doc.getText(), target);
+        if (!res || !res.found || !res.uri) {
+            if (res?.reason) {
+                void vscode.window.setStatusBarMessage(`AwAUI: ${res.reason}`, 3500);
+            }
+            return;
+        }
+
+        try {
+            const targetUri = vscode.Uri.parse(res.uri);
+            const targetDoc = await vscode.workspace.openTextDocument(targetUri);
+            const openBeside = cfg.get<boolean>('navigation.openBeside', false);
+            const existingVisible = vscode.window.visibleTextEditors.find(
+                (ed) => ed.document.uri.toString() === targetDoc.uri.toString()
+            );
+            const viewColumn = existingVisible?.viewColumn
+                ?? (openBeside && res.kind !== 'markup' ? vscode.ViewColumn.Beside : editor.viewColumn);
+            const shown = await vscode.window.showTextDocument(targetDoc, {
+                viewColumn,
+                preserveFocus: false,
+                preview: false,
+            });
+            if (res.range) {
+                const range = mapLspRange(res.range);
+                shown.selection = new vscode.Selection(range.start, range.start);
+                shown.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+            }
+        } catch (err) {
+            void vscode.window.showWarningMessage(`AwAUI: Failed to open navigation target: ${String(err)}`);
         }
     };
 
@@ -428,6 +508,15 @@ export function activate(context: vscode.ExtensionContext): void {
             void vscode.window.showInformationMessage(
                 ok ? 'AwAUI Language Server restarted.' : 'Failed to restart AwAUI Language Server. Check the AwAUI output panel.'
             );
+        }),
+        vscode.commands.registerCommand('awaui.toggleCodeView', () => {
+            void navigateToggleView('auto');
+        }),
+        vscode.commands.registerCommand('awaui.openGeneratedCode', () => {
+            void navigateToggleView('generated');
+        }),
+        vscode.commands.registerCommand('awaui.openCodeBehind', () => {
+            void navigateToggleView('codeBehind');
         }),
         vscode.commands.registerCommand('awaui.toggleComment', async () => {
             const editor = vscode.window.activeTextEditor;

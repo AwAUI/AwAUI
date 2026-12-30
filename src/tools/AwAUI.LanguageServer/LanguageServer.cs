@@ -203,6 +203,10 @@ public sealed class LanguageServer
                     if (hasId) await HandleAwAuiFormatDocumentAsync(id, @params, cancellationToken).ConfigureAwait(false);
                     break;
 
+                case "awaui/navigate/toggleView":
+                    if (hasId) await HandleAwAuiNavigateToggleViewAsync(id, @params, cancellationToken).ConfigureAwait(false);
+                    break;
+
                 case "textDocument/codeAction":
                     if (hasId) await HandleCodeActionAsync(id, @params, cancellationToken).ConfigureAwait(false);
                     break;
@@ -705,6 +709,57 @@ public sealed class LanguageServer
             w.WriteString("formatted", result.Formatted);
             if (!string.IsNullOrEmpty(result.Error))
                 w.WriteString("error", result.Error);
+            w.WriteEndObject();
+            w.WriteEndObject();
+        }, cancellationToken);
+    }
+
+    Task HandleAwAuiNavigateToggleViewAsync(LspRequestId id, JsonElement @params, CancellationToken cancellationToken)
+    {
+        string? uri = null;
+        string? text = null;
+        string? target = null;
+        LspPosition position = new(0, 0);
+
+        if (@params.ValueKind == JsonValueKind.Object)
+        {
+            if (@params.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String)
+                uri = u.GetString();
+            else if (TryGetTextDocumentUri(@params, out string? tdUri))
+                uri = tdUri;
+
+            if (@params.TryGetProperty("position", out var posEl) && posEl.ValueKind == JsonValueKind.Object)
+            {
+                int line = posEl.TryGetProperty("line", out var l) && l.TryGetInt32(out int lv) ? lv : 0;
+                int ch = posEl.TryGetProperty("character", out var c) && c.TryGetInt32(out int cv) ? cv : 0;
+                position = new LspPosition(line, ch);
+            }
+
+            if (@params.TryGetProperty("text", out var tEl) && tEl.ValueKind == JsonValueKind.String)
+                text = tEl.GetString();
+
+            if (@params.TryGetProperty("target", out var targetEl) && targetEl.ValueKind == JsonValueKind.String)
+                target = targetEl.GetString();
+        }
+
+        AwAuiNavigationResult result = string.IsNullOrWhiteSpace(uri)
+            ? new AwAuiNavigationResult(false, Reason: "Missing document URI.")
+            : _service.ToggleView(uri!, position, text, target);
+
+        return _transport.WriteMessageAsync(w =>
+        {
+            w.WriteStartObject();
+            w.WriteString("jsonrpc", "2.0");
+            WriteId(w, id);
+            w.WriteStartObject("result");
+            w.WriteBoolean("found", result.Found);
+            if (!string.IsNullOrEmpty(result.Uri)) w.WriteString("uri", result.Uri);
+            if (result.Range is LspRange r) WriteRange(w, "range", r);
+            if (!string.IsNullOrEmpty(result.Kind)) w.WriteString("kind", result.Kind);
+            w.WriteBoolean("isGenerated", result.IsGenerated);
+            if (!string.IsNullOrEmpty(result.SourceUri)) w.WriteString("sourceUri", result.SourceUri);
+            if (!string.IsNullOrEmpty(result.Label)) w.WriteString("label", result.Label);
+            if (!string.IsNullOrEmpty(result.Reason)) w.WriteString("reason", result.Reason);
             w.WriteEndObject();
             w.WriteEndObject();
         }, cancellationToken);

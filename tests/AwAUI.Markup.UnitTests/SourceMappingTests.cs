@@ -235,6 +235,21 @@ public class SourceMappingTests
         Assert.Empty(tree.GetDiagnostics());
     }
 
+    [Fact]
+    public void Mixed_string_attribute_expressions_record_bidirectional_source_mappings()
+    {
+        const string source = "<div class=\"card @(isActive ? \"on\" : \"off\")\" title=\"Count: @_clicks\"></div>";
+        var c = Compile(source, new CSharpEmitOptions { EmitLineDirectives = true, LineDirectiveMode = LineDirectiveMode.Enhanced });
+
+        var exprMappings = c.SourceMappings.Where(m => m.Kind == SourceMappingKind.AttributeValueExpression).ToList();
+        Assert.Contains(exprMappings, m =>
+            source.Substring(m.AwauiSpan.Start, m.AwauiSpan.Length) == "isActive ? \"on\" : \"off\""
+            && c.GeneratedCode.Substring(m.GeneratedSpan.Start, m.GeneratedSpan.Length) == "isActive ? \"on\" : \"off\"");
+        Assert.Contains(exprMappings, m =>
+            source.Substring(m.AwauiSpan.Start, m.AwauiSpan.Length) == "_clicks"
+            && c.GeneratedCode.Substring(m.GeneratedSpan.Start, m.GeneratedSpan.Length) == "_clicks");
+    }
+
     static ImmutableArray<MetadataReference> References()
     {
         var refs = new List<MetadataReference>();

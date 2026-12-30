@@ -39,6 +39,9 @@
     "onLanguage:csharp",
     "workspaceContains:**/*.awaui",
     "onCommand:awaui.openPreview",
+    "onCommand:awaui.toggleCodeView",
+    "onCommand:awaui.openGeneratedCode",
+    "onCommand:awaui.openCodeBehind",
     "onDebugResolve:coreclr",
     "onDebugResolve:dotnet",
     "onDebugResolve:netcoredbg"
@@ -116,10 +119,28 @@
       {
         "command": "awaui.toggleComment",
         "title": "AwAUI: Toggle Comment"
+      },
+      {
+        "command": "awaui.toggleCodeView",
+        "title": "AwAUI: Toggle Markup / Generated View",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "awaui.openGeneratedCode",
+        "title": "AwAUI: Open Generated C# Code"
+      },
+      {
+        "command": "awaui.openCodeBehind",
+        "title": "AwAUI: Open Code-Behind (.awaui.cs)"
       }
     ],
     "menus": {
       "editor/title": [
+        {
+          "when": "resourceLangId == awaui || awaui.isAwAuiCompanionFile",
+          "command": "awaui.toggleCodeView",
+          "group": "navigation"
+        },
         {
           "when": "resourceLangId == awaui || (resourceLangId == csharp && awaui.activeFileHasPreview)",
           "command": "awaui.openPreview",
@@ -130,9 +151,31 @@
           "command": "awaui.hotReloadApply",
           "group": "navigation"
         }
+      ],
+      "editor/context": [
+        {
+          "when": "editorLangId == awaui || awaui.isAwAuiCompanionFile",
+          "command": "awaui.toggleCodeView",
+          "group": "navigation@1"
+        },
+        {
+          "when": "editorLangId == awaui || awaui.isAwAuiCodeBehind",
+          "command": "awaui.openGeneratedCode",
+          "group": "navigation@2"
+        },
+        {
+          "when": "(editorLangId == awaui || awaui.isAwAuiGeneratedFile) && awaui.hasCodeBehind",
+          "command": "awaui.openCodeBehind",
+          "group": "navigation@3"
+        }
       ]
     },
     "keybindings": [
+      {
+        "command": "awaui.toggleCodeView",
+        "key": "f7",
+        "when": "editorTextFocus && !isInDiffEditor && (editorLangId == awaui || awaui.isAwAuiCompanionFile)"
+      },
       {
         "command": "awaui.openPreview",
         "key": "ctrl+k v",
@@ -184,6 +227,20 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically nest *.awaui.cs, *.awaui.css, and *.awaui.global.css under their matching *.awaui file in the VS Code Explorer."
+        },
+        "awaui.navigation.toggleTarget": {
+          "type": "string",
+          "enum": [
+            "generated",
+            "codeBehind"
+          ],
+          "default": "generated",
+          "description": "Default target when pressing F7 (AwAUI: Toggle Markup / Generated View) from an .awaui file."
+        },
+        "awaui.navigation.openBeside": {
+          "type": "boolean",
+          "default": false,
+          "description": "Open the generated C# or code-behind view in a side editor group instead of the active editor group."
         }
       }
     }

@@ -87,7 +87,7 @@ namespace AwAUI.VisualStudio.Designer
         public string? CurrentFilePath => _currentFilePath;
         public bool IsPinned => PinToggle.IsChecked == true;
 
-        public event Action<string>? NavigateToSourceRequested;
+        public event Action<string, int?, int?>? NavigateToSourceRequested;
         public event Action<AwAuiSelectionObject>? SelectionChanged;
         public event Action? BuildProjectRequested;
 
@@ -782,7 +782,7 @@ namespace AwAUI.VisualStudio.Designer
             RenderSelectionAdorner(snap);
             RaiseSelectionChanged();
             if (!string.IsNullOrEmpty(snap.SourcePath))
-                NavigateToSourceRequested?.Invoke(snap.SourcePath);
+                NavigateToSourceRequested?.Invoke(snap.SourcePath, snap.SourceLine, snap.SourceColumn);
         }
 
         async Task InspectAndSelectAtAsync(double x, double y)
@@ -1136,6 +1136,8 @@ namespace AwAUI.VisualStudio.Designer
             Classes = info["Classes"]?.ToString() ?? string.Empty,
             ComponentName = info["ComponentName"]?.ToString() ?? string.Empty,
             SourcePath = info["SourcePath"]?.ToString() ?? string.Empty,
+            SourceLine = info["SourceLine"]?.Type == JTokenType.Integer ? info["SourceLine"]!.Value<int>() : (int?)null,
+            SourceColumn = info["SourceColumn"]?.Type == JTokenType.Integer ? info["SourceColumn"]!.Value<int>() : (int?)null,
             X = info["X"]?.Value<double>() ?? 0,
             Y = info["Y"]?.Value<double>() ?? 0,
             Width = info["Width"]?.Value<double>() ?? 0,

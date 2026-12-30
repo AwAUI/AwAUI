@@ -156,6 +156,17 @@ export interface PreviewOpenOptions {
     disableProjectCode?: boolean;
 }
 
+export interface AwAuiNavigationResult {
+    found: boolean;
+    uri?: string;
+    range?: LspRange;
+    kind?: 'generated' | 'codeBehind' | 'markup';
+    isGenerated?: boolean;
+    sourceUri?: string;
+    label?: string;
+    reason?: string;
+}
+
 export const LspFileChangeType = {
     Created: 1,
     Changed: 2,
@@ -1017,6 +1028,27 @@ export class AwAuiLspClient implements vscode.Disposable {
         if (!this.isReady) { return; }
         const params = sessionId ? { sessionId } : {};
         await this.sendRequest('awaui/preview/close', params, 5000).catch(() => undefined);
+    }
+
+    public async requestToggleView(
+        uri: vscode.Uri | string,
+        position: vscode.Position,
+        text?: string,
+        target?: 'auto' | 'generated' | 'codeBehind' | 'markup'
+    ): Promise<AwAuiNavigationResult | null> {
+        const params: Record<string, unknown> = {
+            uri: normalizeUri(uri),
+            position: toLspPosition(position),
+        };
+        if (text !== undefined) { params.text = text; }
+        if (target !== undefined) { params.target = target; }
+        return this.safeRequest<AwAuiNavigationResult | null>(
+            'awaui/navigate/toggleView',
+            params,
+            null,
+            undefined,
+            10000
+        );
     }
 
     // ------------------------------------------------------------------

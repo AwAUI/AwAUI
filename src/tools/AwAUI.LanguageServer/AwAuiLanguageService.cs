@@ -111,6 +111,8 @@ public sealed class AwAuiLanguageService
 
     readonly ConcurrentDictionary<string, ProjectedDocument> _documents = new(StringComparer.Ordinal);
     readonly WorkspaceManager _workspace;
+    readonly GeneratedViewManager _generatedViews = new();
+    string? _workspaceRoot;
 
     public AwAuiLanguageService(WorkspaceManager? workspace = null)
     {
@@ -118,12 +120,14 @@ public sealed class AwAuiLanguageService
     }
 
     public WorkspaceManager Workspace => _workspace;
+    public string? WorkspaceRoot => _workspaceRoot;
 
     public void SetWorkspaceRoot(string? rootUriOrPath)
     {
         if (string.IsNullOrWhiteSpace(rootUriOrPath)) return;
         string? local = TryGetLocalPath(rootUriOrPath);
-        _workspace.SetWorkspaceRoot(local ?? rootUriOrPath);
+        _workspaceRoot = local ?? rootUriOrPath;
+        _workspace.SetWorkspaceRoot(_workspaceRoot);
     }
 
     public bool TryGetDocument(string uri, out ProjectedDocument? doc) => _documents.TryGetValue(NormalizeDocumentUri(uri), out doc);
@@ -584,6 +588,489 @@ public sealed class AwAuiLanguageService
 
         // 3. Embedded C# symbol definition via Roslyn (including metadata-as-source fallback)
         return RoslynIntelliSense.GetDefinitions(doc, offset);
+    }
+
+    /// <summary>
+    /// Toggles navigation between an <c>.awaui</c> file, its generated C# projection (<c>*.awaui.g.cs</c>),
+    /// and its optional code-behind partial class (<c>*.awaui.cs</c>), preserving caret context in both directions.
+    /// </summary>
+    public AwAuiNavigationResult ToggleView(string uri, LspPosition position, string? text = null, string? target = null)
+    {
+        if (string.IsNullOrWhiteSpace(uri))
+            return new AwAuiNavigationResult(false, Reason: "Missing document URI.");
+
+        string? filePath = TryGetLocalPath(uri);
+        string mode = string.IsNullOrWhiteSpace(target) ? "auto" : target!.Trim();
+
+        // 1. From .awaui -> generated C# or sibling .awaui.cs code-behind
+        if (IsAwAuiPath(filePath, uri))
+        {
+            ProjectedDocument? doc = GetOrProjectTemporaryDocument(uri, filePath, text);
+            if (doc is null)
+                return new AwAuiNavigationResult(false, Reason: "Could not read or compile the .awaui document.");
+
+            string? codeBehindPath = !string.IsNullOrWhiteSpace(doc.FilePath) ? doc.FilePath + ".cs" : null;
+            bool hasCodeBehind = !string.IsNullOrEmpty(codeBehindPath) && File.Exists(codeBehindPath);
+
+            if (string.Equals(mode, "codeBehind", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!hasCodeBehind)
+                {
+                    string expected = !string.IsNullOrEmpty(codeBehindPath) ? Path.GetFileName(codeBehindPath) : "*.awaui.cs";
+                    return new AwAuiNavigationResult(false, Reason: $"No code-behind file ({expected}) found next to this component.");
+                }
+
+                return BuildCodeBehindTarget(doc, position, codeBehindPath!);
+            }
+
+            // Default ("auto" or "generated"): open live generated C# projection at exact mapped position
+            string? generatedPath = _generatedViews.EnsureGeneratedFile(doc);
+            if (string.IsNullOrEmpty(generatedPath))
+                return new AwAuiNavigationResult(false, Reason: "Failed to materialize generated C# view.");
+
+            LspPosition genPos = MapAwauiPositionToGenerated(doc, position);
+            return new AwAuiNavigationResult(
+                Found: true,
+                Uri: RoslynIntelliSense.PathToUri(generatedPath!),
+                Range: new LspRange(genPos, genPos),
+                Kind: "generated",
+                IsGenerated: true,
+                SourceUri: doc.Uri,
+                Label: Path.GetFileName(generatedPath));
+        }
+
+        // 2. From generated C# (*.awaui.g.cs or compiler-emitted obj/.../*.g.cs) -> .awaui (or code-behind)
+        if (!string.IsNullOrWhiteSpace(filePath) && _generatedViews.IsGeneratedAwAuiFile(filePath, text))
+        {
+            if (_generatedViews.TryResolveToAwaui(filePath!, position, text, this, out string? awauiPath, out string? awauiUri, out LspRange awauiRange)
+                && !string.IsNullOrEmpty(awauiPath) && !string.IsNullOrEmpty(awauiUri))
+            {
+                if (string.Equals(mode, "codeBehind", StringComparison.OrdinalIgnoreCase))
+                {
+                    string cbPath = awauiPath! + ".cs";
+                    if (File.Exists(cbPath))
+                    {
+                        LspPosition classPos = FindPartialClassPosition(cbPath, Path.GetFileNameWithoutExtension(awauiPath!));
+                        return new AwAuiNavigationResult(
+                            Found: true,
+                            Uri: RoslynIntelliSense.PathToUri(cbPath),
+                            Range: new LspRange(classPos, classPos),
+                            Kind: "codeBehind",
+                            IsGenerated: false,
+                            SourceUri: awauiUri,
+                            Label: Path.GetFileName(cbPath));
+                    }
+                    return new AwAuiNavigationResult(false, Reason: $"No code-behind file ({Path.GetFileName(cbPath)}) found.");
+                }
+
+                return new AwAuiNavigationResult(
+                    Found: true,
+                    Uri: awauiUri,
+                    Range: awauiRange,
+                    Kind: "markup",
+                    IsGenerated: false,
+                    SourceUri: awauiUri,
+                    Label: Path.GetFileName(awauiPath));
+            }
+            return new AwAuiNavigationResult(false, Reason: "Could not resolve source .awaui file from generated view.");
+        }
+
+        // 3. From sibling code-behind (*.awaui.cs) -> .awaui markup (or generated C# if explicitly requested)
+        if (!string.IsNullOrWhiteSpace(filePath) && filePath!.EndsWith(".awaui.cs", StringComparison.OrdinalIgnoreCase))
+        {
+            string awauiPath = filePath.Substring(0, filePath.Length - 3);
+            if (!File.Exists(awauiPath))
+                return new AwAuiNavigationResult(false, Reason: $"Sibling markup file ({Path.GetFileName(awauiPath)}) not found.");
+
+            string awauiUri = RoslynIntelliSense.PathToUri(awauiPath);
+            ProjectedDocument? awauiDoc = GetOrProjectTemporaryDocument(awauiUri, awauiPath, textOverride: null);
+
+            if (string.Equals(mode, "generated", StringComparison.OrdinalIgnoreCase) && awauiDoc is not null)
+            {
+                string? genPath = _generatedViews.EnsureGeneratedFile(awauiDoc);
+                if (!string.IsNullOrEmpty(genPath))
+                {
+                    LspPosition genPos = FindBuildMethodPosition(awauiDoc.Mapper.GeneratedSource);
+                    return new AwAuiNavigationResult(
+                        Found: true,
+                        Uri: RoslynIntelliSense.PathToUri(genPath!),
+                        Range: new LspRange(genPos, genPos),
+                        Kind: "generated",
+                        IsGenerated: true,
+                        SourceUri: awauiUri,
+                        Label: Path.GetFileName(genPath));
+                }
+            }
+
+            LspRange markupRange = FindCodeBehindSymbolUsageInAwaui(filePath, position, text, awauiDoc);
+            return new AwAuiNavigationResult(
+                Found: true,
+                Uri: awauiUri,
+                Range: markupRange,
+                Kind: "markup",
+                IsGenerated: false,
+                SourceUri: awauiUri,
+                Label: Path.GetFileName(awauiPath));
+        }
+
+        return new AwAuiNavigationResult(false, Reason: "Active file is not an AwAUI markup, code-behind, or generated C# file.");
+    }
+
+    /// <summary>
+    /// Resolves a runtime inspected element (from PreviewWorker Inspect-to-Source) to the exact
+    /// 0-based <see cref="LspPosition"/> of its opening tag in the <c>.awaui</c> file.
+    /// </summary>
+    public LspPosition? TryLocateElementInMarkup(
+        string filePath,
+        string? tag,
+        string? id,
+        string? classes,
+        string? textPreview,
+        int tagOccurrenceIndex = -1)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !filePath.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        string uri = RoslynIntelliSense.PathToUri(filePath);
+        MarkupSyntaxTree? tree = null;
+        if (TryGetDocument(uri, out ProjectedDocument? open) && open is not null)
+        {
+            tree = open.Compilation.Analysis.Tree;
+        }
+        else if (File.Exists(filePath) && TryReadFileTextShared(filePath, out string diskText))
+        {
+            tree = MarkupCompiler.Analyze(diskText, filePath).Tree;
+        }
+
+        if (tree is null)
+            return null;
+
+        var elements = new List<ElementSyntax>();
+        CssAndTailwindIntelligence.WalkElements(tree.Root.Items, el => elements.Add(el));
+        if (elements.Count == 0)
+            return null;
+
+        // 1. Exact id="..." literal match is unambiguous
+        if (!string.IsNullOrWhiteSpace(id))
+        {
+            foreach (ElementSyntax el in elements)
+            {
+                AttributeSyntax? idAttr = el.Attributes.FirstOrDefault(a => string.Equals(a.Name, "id", StringComparison.OrdinalIgnoreCase));
+                string? litVal = idAttr?.Value?.LiteralValue?.Trim();
+                if (string.Equals(litVal, id!.Trim(), StringComparison.Ordinal))
+                    return SourceMapper.OffsetToPosition(tree.Source, el.OpenTagNameSpan.Start);
+            }
+        }
+
+        string[] targetClasses = string.IsNullOrWhiteSpace(classes)
+            ? Array.Empty<string>()
+            : classes!.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        string trimmedText = (textPreview ?? string.Empty).Trim().TrimEnd('…');
+
+        ElementSyntax? best = null;
+        int bestScore = int.MinValue;
+        int seenMatchingTag = 0;
+
+        foreach (ElementSyntax el in elements)
+        {
+            bool tagMatches = !string.IsNullOrWhiteSpace(tag)
+                && string.Equals(el.Name, tag, StringComparison.OrdinalIgnoreCase);
+
+            int score = 0;
+            if (tagMatches)
+            {
+                score += 100;
+                if (tagOccurrenceIndex >= 0 && seenMatchingTag == tagOccurrenceIndex)
+                    score += 35;
+                seenMatchingTag++;
+            }
+            else if (!string.IsNullOrWhiteSpace(tag))
+            {
+                continue;
+            }
+
+            if (targetClasses.Length > 0)
+            {
+                AttributeSyntax? classAttr = el.Attributes.FirstOrDefault(a => string.Equals(a.Name, "class", StringComparison.OrdinalIgnoreCase));
+                string? rawClass = classAttr?.Value?.LiteralValue;
+                if (!string.IsNullOrWhiteSpace(rawClass))
+                {
+                    var elClasses = new HashSet<string>(
+                        rawClass!.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries),
+                        StringComparer.Ordinal);
+                    int overlap = 0;
+                    foreach (string tc in targetClasses)
+                    {
+                        if (elClasses.Contains(tc)) overlap++;
+                    }
+                    score += overlap * 20;
+                    if (overlap == targetClasses.Length && elClasses.Count == targetClasses.Length)
+                        score += 25;
+                }
+            }
+
+            if (trimmedText.Length > 0)
+            {
+                string childText = ExtractDirectLiteralText(el);
+                if (!string.IsNullOrEmpty(childText))
+                {
+                    if (string.Equals(childText, trimmedText, StringComparison.Ordinal))
+                        score += 60;
+                    else if (childText.Contains(trimmedText, StringComparison.Ordinal) || trimmedText.Contains(childText, StringComparison.Ordinal))
+                        score += 30;
+                }
+            }
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = el;
+            }
+        }
+
+        if (best is null)
+            return null;
+
+        return SourceMapper.OffsetToPosition(tree.Source, best.OpenTagNameSpan.Start);
+    }
+
+    internal ProjectedDocument? GetOrProjectTemporaryDocument(string uri, string? filePath, string? textOverride)
+    {
+        if (TryGetDocument(uri, out ProjectedDocument? open) && open is not null)
+        {
+            if (textOverride is null || string.Equals(open.Text, textOverride, StringComparison.Ordinal))
+                return open;
+
+            UpdateDocument(uri, textOverride);
+            return TryGetDocument(uri, out ProjectedDocument? refreshed) ? refreshed : open;
+        }
+
+        string? effectiveText = textOverride;
+        if (effectiveText is null && !string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath))
+        {
+            if (TryReadFileTextShared(filePath!, out string diskText))
+                effectiveText = diskText;
+        }
+        if (effectiveText is null)
+            return null;
+
+        ProjectContext? project = _workspace.GetOrLoadProjectForFile(filePath);
+        if (project is not null)
+            return project.ProjectAwauiDocument(uri, filePath, effectiveText);
+
+        var emitOptions = new CSharpEmitOptions
+        {
+            LineDirectiveMode = LineDirectiveMode.Enhanced,
+            EmitSourceMappings = true,
+            LineDirectivePath = filePath,
+        };
+        MarkupCompilation compiled = MarkupCompiler.Compile(effectiveText, filePath, emitOptions);
+        var mapper = new SourceMapper(compiled.Analysis.Tree.Source, compiled.GeneratedCode, compiled.SourceMappings);
+        return new ProjectedDocument(
+            uri, filePath, effectiveText, compiled, mapper,
+            syntaxTree: null, roslynCompilation: null, project: null,
+            effectiveImports: Array.Empty<string>());
+    }
+
+    static bool IsAwAuiPath(string? filePath, string uri) =>
+        (!string.IsNullOrWhiteSpace(filePath) && filePath!.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase))
+        || uri.EndsWith(".awaui", StringComparison.OrdinalIgnoreCase);
+
+    AwAuiNavigationResult BuildCodeBehindTarget(ProjectedDocument doc, LspPosition position, string codeBehindPath)
+    {
+        string cbUri = RoslynIntelliSense.PathToUri(codeBehindPath);
+        string cbFull = Path.GetFullPath(codeBehindPath);
+
+        // If caret in .awaui is on a symbol declared in this code-behind file, land straight on that symbol!
+        int offset = SourceMapper.PositionToOffset(doc.Mapper.AwauiSource, position);
+        IReadOnlyList<LspLocation> defs = RoslynIntelliSense.GetDefinitions(doc, offset);
+        foreach (LspLocation def in defs)
+        {
+            string? defPath = TryGetLocalPath(def.Uri);
+            if (!string.IsNullOrEmpty(defPath)
+                && string.Equals(Path.GetFullPath(defPath!), cbFull, StringComparison.OrdinalIgnoreCase))
+            {
+                return new AwAuiNavigationResult(
+                    Found: true,
+                    Uri: def.Uri,
+                    Range: def.Range,
+                    Kind: "codeBehind",
+                    IsGenerated: false,
+                    SourceUri: doc.Uri,
+                    Label: Path.GetFileName(codeBehindPath));
+            }
+        }
+
+        string className = Path.GetFileNameWithoutExtension(doc.FilePath ?? string.Empty);
+        LspPosition classPos = FindPartialClassPosition(codeBehindPath, className);
+        return new AwAuiNavigationResult(
+            Found: true,
+            Uri: cbUri,
+            Range: new LspRange(classPos, classPos),
+            Kind: "codeBehind",
+            IsGenerated: false,
+            SourceUri: doc.Uri,
+            Label: Path.GetFileName(codeBehindPath));
+    }
+
+    static LspPosition MapAwauiPositionToGenerated(ProjectedDocument doc, LspPosition position)
+    {
+        SourceText awauiSource = doc.Mapper.AwauiSource;
+        SourceText genSource = doc.Mapper.GeneratedSource;
+        int offset = SourceMapper.PositionToOffset(awauiSource, position);
+
+        // Caret inside <style> block -> jump to ScopedStyleSheet / GlobalStyleSheet member in generated C#
+        StyleBlockSyntax? styleBlock = FindEnclosingStyleBlock(doc.Compilation.Analysis.Tree.Root, offset);
+        if (styleBlock is not null)
+        {
+            string genText = genSource.Text;
+            int styleIdx = genText.IndexOf(styleBlock.IsGlobal ? "GlobalStyleSheet" : "ScopedStyleSheet", StringComparison.Ordinal);
+            if (styleIdx < 0)
+                styleIdx = genText.IndexOf("StyleSheetSource", StringComparison.Ordinal);
+            if (styleIdx >= 0)
+                return SourceMapper.OffsetToPosition(genSource, styleIdx);
+        }
+
+        if (doc.Mapper.TryMapAwauiToGeneratedNearest(offset, out int genOffset, out _))
+            return SourceMapper.OffsetToPosition(genSource, genOffset);
+
+        return FindBuildMethodPosition(genSource);
+    }
+
+    static LspPosition FindBuildMethodPosition(SourceText genSource)
+    {
+        int idx = genSource.Text.IndexOf("Build(", StringComparison.Ordinal);
+        return idx >= 0 ? SourceMapper.OffsetToPosition(genSource, idx) : new LspPosition(0, 0);
+    }
+
+    static LspPosition FindPartialClassPosition(string codeBehindPath, string className)
+    {
+        try
+        {
+            if (File.Exists(codeBehindPath) && TryReadFileTextShared(codeBehindPath, out string text))
+            {
+                string[] lines = text.Replace("\r\n", "\n").Split('\n');
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (lines[i].Contains("class ", StringComparison.Ordinal)
+                        && (string.IsNullOrEmpty(className) || lines[i].Contains(className, StringComparison.Ordinal)))
+                    {
+                        int col = !string.IsNullOrEmpty(className)
+                            ? Math.Max(0, lines[i].IndexOf(className, StringComparison.Ordinal))
+                            : 0;
+                        return new LspPosition(i, col);
+                    }
+                }
+            }
+        }
+        catch { }
+        return new LspPosition(0, 0);
+    }
+
+    static LspRange FindCodeBehindSymbolUsageInAwaui(
+        string codeBehindPath,
+        LspPosition position,
+        string? codeBehindTextOverride,
+        ProjectedDocument? awauiDoc)
+    {
+        var fallback = new LspRange(new LspPosition(0, 0), new LspPosition(0, 0));
+        if (awauiDoc is null) return fallback;
+
+        string? cbText = codeBehindTextOverride;
+        if (cbText is null && File.Exists(codeBehindPath))
+            TryReadFileTextShared(codeBehindPath, out cbText);
+        if (string.IsNullOrEmpty(cbText)) return fallback;
+
+        var cbSource = new SourceText(cbText!);
+        int cbOffset = SourceMapper.PositionToOffset(cbSource, position);
+        if (!TryExtractCSharpIdentifier(cbText!, cbOffset, out string ident) || ident.Length < 2)
+            return fallback;
+
+        // Ignore C# keywords / class name itself
+        if (ident is "public" or "private" or "protected" or "internal" or "partial" or "class" or "void"
+            or "return" or "using" or "namespace" or "static" or "readonly" or "async" or "await" or "var"
+            or "int" or "string" or "bool" or "double" or "float" or "object" or "override" or "new")
+        {
+            return fallback;
+        }
+
+        // Prefer first occurrence inside mapped markup expressions/attributes in the .awaui file
+        SourceText awauiSource = awauiDoc.Mapper.AwauiSource;
+        foreach (SourceMapping m in awauiDoc.Mapper.Mappings)
+        {
+            if (m.Kind is SourceMappingKind.CodeBlock) continue;
+            int start = Math.Clamp(m.AwauiSpan.Start, 0, awauiSource.Length);
+            int len = Math.Clamp(m.AwauiSpan.Length, 0, awauiSource.Length - start);
+            if (len <= 0) continue;
+            string slice = awauiSource.Text.Substring(start, len);
+            int idx = IndexOfWholeIdentifier(slice, ident);
+            if (idx >= 0)
+            {
+                return SourceMapper.SpanToRange(awauiSource, new TextSpan(start + idx, ident.Length));
+            }
+        }
+
+        // Secondary fallback: whole-identifier match anywhere in .awaui
+        int anyIdx = IndexOfWholeIdentifier(awauiSource.Text, ident);
+        if (anyIdx >= 0)
+            return SourceMapper.SpanToRange(awauiSource, new TextSpan(anyIdx, ident.Length));
+
+        return fallback;
+    }
+
+    static bool TryExtractCSharpIdentifier(string text, int offset, out string identifier)
+    {
+        identifier = string.Empty;
+        if (string.IsNullOrEmpty(text)) return false;
+        int pos = Math.Clamp(offset, 0, text.Length);
+        if (pos == text.Length || !(char.IsLetterOrDigit(text[pos]) || text[pos] == '_'))
+        {
+            if (pos > 0 && (char.IsLetterOrDigit(text[pos - 1]) || text[pos - 1] == '_'))
+                pos--;
+            else
+                return false;
+        }
+
+        int start = pos;
+        while (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] == '_'))
+            start--;
+        int end = pos + 1;
+        while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] == '_'))
+            end++;
+
+        if (end <= start || (!char.IsLetter(text[start]) && text[start] != '_'))
+            return false;
+        identifier = text.Substring(start, end - start);
+        return true;
+    }
+
+    static int IndexOfWholeIdentifier(string haystack, string identifier)
+    {
+        int idx = haystack.IndexOf(identifier, StringComparison.Ordinal);
+        while (idx >= 0)
+        {
+            bool leftOk = idx == 0 || !(char.IsLetterOrDigit(haystack[idx - 1]) || haystack[idx - 1] == '_');
+            int end = idx + identifier.Length;
+            bool rightOk = end >= haystack.Length || !(char.IsLetterOrDigit(haystack[end]) || haystack[end] == '_');
+            if (leftOk && rightOk)
+                return idx;
+            idx = haystack.IndexOf(identifier, idx + 1, StringComparison.Ordinal);
+        }
+        return -1;
+    }
+
+    static string ExtractDirectLiteralText(ElementSyntax el)
+    {
+        var sb = new StringBuilder();
+        foreach (SyntaxNode child in el.Children)
+        {
+            if (child is TextSyntax t && !string.IsNullOrWhiteSpace(t.Value))
+            {
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(t.Value.Trim());
+            }
+        }
+        return sb.ToString();
     }
 
     static Microsoft.CodeAnalysis.INamedTypeSymbol? ResolveComponentTypeSymbol(ProjectedDocument doc, ComponentSymbolSummary match)

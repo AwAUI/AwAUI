@@ -32,6 +32,36 @@
         </Strings>
       </Button>
 
+      <!-- Editor Context Menu & F7 -> Toggle Markup / Generated View -->
+      <Button guid="guidAwAuiPackageCmdSet" id="ToggleCodeViewCommandId" priority="0x0110" type="Button">
+        <Parent guid="guidAwAuiPackageCmdSet" id="AwAuiEditorContextGroup"/>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <Strings>
+          <ButtonText>Toggle AwAUI Markup / Generated View</ButtonText>
+        </Strings>
+      </Button>
+
+      <!-- Editor Context Menu -> View Generated C# Code -->
+      <Button guid="guidAwAuiPackageCmdSet" id="OpenGeneratedCodeCommandId" priority="0x0120" type="Button">
+        <Parent guid="guidAwAuiPackageCmdSet" id="AwAuiEditorContextGroup"/>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <Strings>
+          <ButtonText>View Generated AwAUI C# Code</ButtonText>
+        </Strings>
+      </Button>
+
+      <!-- Editor Context Menu -> Switch to Code-Behind (.awaui.cs) -->
+      <Button guid="guidAwAuiPackageCmdSet" id="OpenCodeBehindCommandId" priority="0x0130" type="Button">
+        <Parent guid="guidAwAuiPackageCmdSet" id="AwAuiEditorContextGroup"/>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <Strings>
+          <ButtonText>Switch to AwAUI Code-Behind (.awaui.cs)</ButtonText>
+        </Strings>
+      </Button>
+
       <!-- Debug Menu -> Apply AwAUI Hot Reload -->
       <Button guid="guidAwAuiPackageCmdSet" id="ApplyHotReloadCommandId" priority="0x0100" type="Button">
         <Parent guid="guidAwAuiPackageCmdSet" id="AwAuiDebugMenuGroup"/>
@@ -53,6 +83,7 @@
   <KeyBindings>
     <KeyBinding guid="guidAwAuiPackageCmdSet" id="OpenPreviewWindowCommandId" editor="guidVSStd97" key1="P" mod1="Control Alt"/>
     <KeyBinding guid="guidAwAuiPackageCmdSet" id="ApplyHotReloadCommandId" editor="guidVSStd97" key1="R" mod1="Control Alt"/>
+    <KeyBinding guid="guidAwAuiPackageCmdSet" id="ToggleCodeViewCommandId" editor="guidVSStd97" key1="VK_F7"/>
   </KeyBindings>
 
   <Symbols>
@@ -64,6 +95,9 @@
       <IDSymbol name="OpenPreviewFromEditorCommandId" value="0x0101"/>
       <IDSymbol name="ApplyHotReloadCommandId" value="0x0102"/>
       <IDSymbol name="CopyHotReloadEnvCommandId" value="0x0103"/>
+      <IDSymbol name="ToggleCodeViewCommandId" value="0x0104"/>
+      <IDSymbol name="OpenGeneratedCodeCommandId" value="0x0105"/>
+      <IDSymbol name="OpenCodeBehindCommandId" value="0x0106"/>
     </GuidSymbol>
   </Symbols>
 </CommandTable>
