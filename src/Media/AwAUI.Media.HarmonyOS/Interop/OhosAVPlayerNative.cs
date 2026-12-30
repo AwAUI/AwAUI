@@ -52,6 +52,8 @@ public static class OhosMediaInteropMath
 
     // OH_AVErrCode
     public const int AV_ERR_OK = 0;
+    public const int AV_ERR_INVALID_VAL = 3;
+    public const int AV_ERR_UNSUPPORT = 9;
 
     public static MediaPlaybackState FromOhosState(int state) => state switch
     {
@@ -94,6 +96,8 @@ public abstract class OhosAVPlayerApi
     public virtual void SetCallbacks(IntPtr player, Action<int, int> onInfo, Action<int, string> onError) { }
     public virtual void ClearCallbacks(IntPtr player) { }
     public abstract int SetUrlSource(IntPtr player, string url);
+    public virtual int SetFdSource(IntPtr player, int fd, long offset, long size) =>
+        OhosMediaInteropMath.AV_ERR_UNSUPPORT;
     public abstract int SetVideoSurface(IntPtr player, IntPtr nativeWindow);
     public abstract int Prepare(IntPtr player);
     public abstract int Play(IntPtr player);
@@ -152,6 +156,9 @@ internal sealed unsafe class NativeOhosAVPlayerApi : OhosAVPlayerApi
 
     [DllImport(LibAvPlayer, EntryPoint = "OH_AVPlayer_SetURLSource")]
     static extern int OH_AVPlayer_SetURLSource(IntPtr player, byte* url);
+
+    [DllImport(LibAvPlayer, EntryPoint = "OH_AVPlayer_SetFDSource")]
+    static extern int OH_AVPlayer_SetFDSource(IntPtr player, int fd, long offset, long size);
 
     [DllImport(LibAvPlayer, EntryPoint = "OH_AVPlayer_SetVideoSurface")]
     static extern int OH_AVPlayer_SetVideoSurface(IntPtr player, IntPtr window);
@@ -246,6 +253,9 @@ internal sealed unsafe class NativeOhosAVPlayerApi : OhosAVPlayerApi
             ArrayPool<byte>.Shared.Return(rented);
         }
     }
+
+    public override int SetFdSource(IntPtr player, int fd, long offset, long size) =>
+        OH_AVPlayer_SetFDSource(player, fd, offset, size);
 
     public override int SetVideoSurface(IntPtr player, IntPtr nativeWindow) =>
         OH_AVPlayer_SetVideoSurface(player, nativeWindow);

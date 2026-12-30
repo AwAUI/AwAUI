@@ -611,6 +611,13 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
     void IMediaPlayerEvents.OnStateChanged(MediaPlaybackState state) => RunOnUiThread(() =>
     {
         if (_state == MediaPlaybackState.Disposed) return;
+        // 同一打开周期内若已推进到 Ready/Playing/Paused 等状态，忽略来自底层迟到的 Opening 回调，
+        // 防止控制器回退到 Opening 后阻塞后续 Play()（Issue #328）。切换新源由 Open() 直接置回 Opening。
+        if (state == MediaPlaybackState.Opening
+            && _state is not MediaPlaybackState.Idle and not MediaPlaybackState.Opening)
+        {
+            return;
+        }
         SetState(state);
         if (state == MediaPlaybackState.Ready)
         {

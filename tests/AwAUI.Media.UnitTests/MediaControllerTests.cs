@@ -225,4 +225,42 @@ public sealed class MediaControllerTests : IDisposable
         Assert.Equal("12:34:56", MediaControlsBar.FormatTime(new TimeSpan(12, 34, 56)));
         Assert.Equal(250, MediaControlsBar.ComputeProgressPermille(TimeSpan.FromSeconds(25), TimeSpan.FromSeconds(100)));
     }
+
+    [Fact]
+    public void Stale_opening_callback_after_ready_is_ignored_while_reopen_transitions_normally()
+    {
+        var backend = new HeadlessMediaBackend { DefaultDuration = TimeSpan.FromSeconds(10) };
+        using var ctrl = new MediaController(MediaKind.Audio);
+        var states = new List<MediaPlaybackState>();
+        ctrl.StateChanged += e => states.Add(e.CurrentState);
+        ctrl.AttachBackend(backend);
+
+        ctrl.Open(MediaSource.FromUri(new Uri("https://cdn.example.com/one.mp3")));
+        Assert.Equal(MediaPlaybackState.Ready, ctrl.State);
+
+        // 模拟底层在 Ready 后迟到的 Opening 状态通知：不得回退到 Opening
+        ((IMediaPlayerEvents)ctrl).OnStateChanged(MediaPlaybackState.Opening);
+        Assert.Equal(MediaPlaybackState.Ready, ctrl.State);
+
+        ctrl.Play();
+        Assert.Equal(MediaPlaybackState.Playing, ctrl.State);
+
+        // Playing 期间同样忽略迟到的 Opening
+        ((IMediaPlayerEvents)ctrl).OnStateChanged(MediaPlaybackState.Opening);
+        Assert.Equal(MediaPlaybackState.Playing, ctrl.State);
+
+        // 主动切换新源仍应正常走 Opening -> Ready
+        ctrl.Open(MediaSource.FromUri(new Uri("https://cdn.example.com/two.mp3")));
+        Assert.Equal(MediaPlaybackState.Ready, ctrl.State);
+        Assert.Equal(
+            new[]
+            {
+                MediaPlaybackState.Opening,
+                MediaPlaybackState.Ready,
+                MediaPlaybackState.Playing,
+                MediaPlaybackState.Opening,
+                MediaPlaybackState.Ready,
+            },
+            states);
+    }
 }
