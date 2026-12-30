@@ -48,6 +48,71 @@ public class AccessibilityBridgeGatingTests
         Assert.Equal(tree.Version, bridge.LastVersion);
     }
 
+    [Theory]
+    [InlineData("display: none")]
+    [InlineData("visibility: hidden")]
+    public void Reading_while_the_bridge_is_paused_observes_controls_revealed_by_hover(string hidden)
+    {
+        var h = new PipelineHarness(new Div
+        {
+            Id = "panel",
+            Children = [new Button { Id = "save", Children = ["Save"] }],
+        }, $$"""
+            #panel { height: 60px; }
+            #save { {{hidden}}; }
+            #panel:hover #save { display: block; visibility: visible; }
+            """);
+        var tree = h.Root.Accessibility;
+        var bridge = new GatedAccessibilityBridge { AllowUpdates = false };
+        using var connection = tree.ConnectBridge(bridge);
+        Assert.Null(tree.FindById("save"));
+        int builds = tree.BuildCount;
+
+        h.El("panel").ForcedStates = PseudoStates.Hover;
+        h.Root.RunFrame();
+        Assert.Equal(builds, tree.BuildCount);
+        Assert.NotNull(tree.FindById("save"));
+        Assert.NotNull(tree.CreateSnapshot().Find("save"));
+        Assert.Equal(builds + 1, tree.BuildCount);
+        Assert.Equal(1, bridge.UpdateCount);
+
+        // 读取树不应让恢复推送的桥错过这一版，也不必再重建一次。
+        bridge.AllowUpdates = true;
+        h.Root.RaiseLayoutCompleted();
+        Assert.Equal(2, bridge.UpdateCount);
+        Assert.Equal(tree.Version, bridge.LastVersion);
+        Assert.Equal(builds + 1, tree.BuildCount);
+
+        bridge.AllowUpdates = false;
+        h.El("panel").ForcedStates = PseudoStates.None;
+        h.Root.RunFrame();
+        Assert.DoesNotContain(tree.Nodes, n => n.Id == "save");
+        Assert.Null(tree.FindById("save"));
+        Assert.Equal(2, bridge.UpdateCount);
+    }
+
+    [Fact]
+    public void Paint_only_hover_while_the_bridge_is_paused_keeps_cached_nodes_on_read()
+    {
+        var h = new PipelineHarness(new Button { Id = "save", Children = ["Save"] }, """
+            #save { background-color: white; }
+            #save:hover { background-color: blue; }
+            """);
+        var tree = h.Root.Accessibility;
+        var bridge = new GatedAccessibilityBridge { AllowUpdates = false };
+        using var connection = tree.ConnectBridge(bridge);
+        var button = tree.FindById("save");
+        Assert.NotNull(button);
+        int builds = tree.BuildCount;
+        long version = tree.Version;
+        h.El("save").ForcedStates = PseudoStates.Hover;
+        h.Root.RunFrame();
+        Assert.Same(button, tree.FindById("save"));
+        Assert.Equal(builds, tree.BuildCount);
+        Assert.Equal(version, tree.Version);
+        Assert.Equal(1, bridge.UpdateCount);
+    }
+
     [Fact]
     public void Active_pointer_coalesces_updates_until_pointer_up()
     {

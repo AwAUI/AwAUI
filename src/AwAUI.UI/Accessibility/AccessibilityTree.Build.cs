@@ -79,6 +79,7 @@ public sealed partial class AccessibilityTree
         _selectionVersion = _root.Selection.SelectionVersion;
         _layoutRevision = LayoutRevision;
         _hoverChanged = false;
+        _checkBoundsOnRead = false;
         _dirty = false;
         PublishDiffEvents();
     }

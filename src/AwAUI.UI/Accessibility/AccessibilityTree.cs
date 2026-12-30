@@ -38,12 +38,14 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
     int _buildCount;
     long _layoutRevision;
     bool _hoverChanged;
+    bool _checkBoundsOnRead;
     bool _dirty = true;
     bool _building;
     AccessibilityBridge? _bridge;
     Func<AccessibilityActionRequest, bool>? _bridgeHandler;
     Func<AccessibilitySnapshot>? _bridgeSnapshotFactory;
     long _lastPushTicks;
+    long _lastPushedVersion;
     int _rapidPushStreak;
     bool _pushPending;
     IDisposable? _scrollPushTimer;
@@ -164,7 +166,7 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         _bridgeSnapshotFactory = CreateBridgeSnapshot;
         bridge.SnapshotFactory = _bridgeSnapshotFactory;
         EnsureBuilt();
-        bridge.Update(BuildSnapshotCore(BridgeBoundsScale));
+        PushSnapshot(bridge);
         _lastPushTicks = Stopwatch.GetTimestamp();
         return new BridgeConnection(this, bridge);
     }
@@ -204,13 +206,19 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         }
         // 没有辅助技术客户端时不重建、不推送：保持脏标记，客户端接入时经 SnapshotFactory 按需补齐。
         // 这是拖动帧里最大的一笔开销（全树遍历 + 快照 + 桥更新）。
-        if (!_bridge.NeedsUpdates) return;
+        if (!_bridge.NeedsUpdates)
+        {
+            // 暂停的是平台推送，公开查询仍需看到本帧应用的 :hover 样式与几何。
+            _checkBoundsOnRead = true;
+            return;
+        }
         // 桥已连接：LayoutCompleted 每个渲染帧都会触发（滚动、动画），不能每帧全量重建并推送。
         // 元素树 / 焦点 / 选区变化已经把树标脏；否则只做一次无分配的边界比对，几何没变就什么都不做，
         // Version 因此保持不变，平台桥的「按 Version 增量」才成立。
-        if (!_dirty && _rootNode is not null
-            && _root.Selection.SelectionVersion == _selectionVersion && !BoundsChanged())
-            return;
+        bool refresh = _dirty || _rootNode is null
+            || _root.Selection.SelectionVersion != _selectionVersion || BoundsChanged();
+        // 暂停期间查询可能已经重建了树，恢复推送时只需发送尚未推送的版本。
+        if (!refresh && _version == _lastPushedVersion) return;
         // 拖动 / 触摸 / 滚动或持续高频更新期间每帧都会改变内容或边界：重建是 O(节点) 的，按最小间隔合并推送。
         // 单次离散更新立即推送；仅在连续 ≥2 次间隔小于 MinimumPushInterval 的持续变动（如动态仪表盘）时节流，
         // 指针抬起或静默后由定时器补推一次，最终状态不会丢。
@@ -240,17 +248,17 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         _scrollPushTimer = null;
         _rapidPushStreak = withinInterval ? Math.Min(_rapidPushStreak + 1, 16) : 0;
         // 重复 ID 的原有行为是查找时返回第一个节点。不能靠 ID 还原这些节点的父子关系。
-        if (pureScroll && _rootNode is not null && _nodes.Count == _byId.Count && _selectionVersion == _root.Selection.SelectionVersion
+        if (refresh && pureScroll && _rootNode is not null && _nodes.Count == _byId.Count && _selectionVersion == _root.Selection.SelectionVersion
             && _layoutRevision == LayoutRevision && !StyleVisibilityChanged())
         {
             RefreshScrolledNodes();
         }
-        else
+        else if (refresh)
         {
             Invalidate();
             EnsureBuilt();
         }
-        _bridge.Update(BuildSnapshotCore(BridgeBoundsScale));
+        PushSnapshot(_bridge);
         _lastPushTicks = now;
         _pushPending = false;
     }
@@ -278,11 +286,16 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
     /// </summary>
     AccessibilitySnapshot CreateBridgeSnapshot()
     {
-        if (!_dirty && _rootNode is not null
-            && _root.Selection.SelectionVersion == _selectionVersion && BoundsChanged())
-            Invalidate();
+        _checkBoundsOnRead = true;
         EnsureBuilt();
         return BuildSnapshotCore(BridgeBoundsScale);
+    }
+
+    void PushSnapshot(AccessibilityBridge bridge)
+    {
+        var snapshot = BuildSnapshotCore(BridgeBoundsScale);
+        bridge.Update(snapshot);
+        _lastPushedVersion = snapshot.Version;
     }
 
     /// <summary>平台桥使用窗口客户区坐标：内容坐标乘以宿主的内容缩放。</summary>
@@ -292,6 +305,7 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
 
     bool BoundsChanged()
     {
+        _checkBoundsOnRead = false;
         _clipCache.Clear();
         // :hover 可以改变非语义祖先的布局（例如使其成为可滚动容器）。
         // 仅比较上次公开的节点会漏掉这类新增的语义节点。
@@ -318,9 +332,9 @@ public sealed partial class AccessibilityTree : ElementTreeObserver
         if (!_dirty && _rootNode is not null)
         {
             // 只读文本选区不属于元素树变化：选区版本前进时同样需要重建（TextPattern 的起止）。
-            if (_root.Selection.SelectionVersion == _selectionVersion) return;
-            _dirty = true;
-            _version++;
+            if (_root.Selection.SelectionVersion == _selectionVersion
+                && (!_checkBoundsOnRead || !BoundsChanged())) return;
+            Invalidate();
         }
         if (_building) return; // 构建期间的通知不再递归构建
         _building = true;
