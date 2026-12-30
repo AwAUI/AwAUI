@@ -402,6 +402,101 @@ public sealed class PlatformMediaBackendsTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HarmonyOS_delayed_initialized_callback_does_not_regress_ready_or_block_play(bool delayedInitialized)
+    {
+        var fakeApi = new FakeOhosAVPlayerApi { EmitInitializedDuringSetSource = !delayedInitialized };
+        MediaRegistry.RegisterDefault(new OhosMediaBackend(new FakeOhosMediaHostBridge(), fakeApi));
+
+        using var controller = new MediaController(MediaKind.Audio);
+        var transitions = new List<MediaPlaybackState>();
+        controller.StateChanged += e => transitions.Add(e.CurrentState);
+
+        controller.Open(MediaSource.FromUri(new Uri("test://local/silent")));
+        if (delayedInitialized)
+            fakeApi.SendStateChange(OhosMediaInteropMath.AV_INITIALIZED);
+        fakeApi.SendStateChange(OhosMediaInteropMath.AV_PREPARED);
+
+        Assert.Equal(MediaPlaybackState.Ready, controller.State);
+
+        controller.Play();
+        Assert.Equal(MediaPlaybackState.Playing, controller.State);
+        Assert.Equal(1, fakeApi.PlayCallCount);
+        Assert.Equal(
+            new[] { MediaPlaybackState.Opening, MediaPlaybackState.Ready, MediaPlaybackState.Playing },
+            transitions);
+
+        controller.Pause();
+        Assert.Equal(MediaPlaybackState.Paused, controller.State);
+        Assert.Equal(1, fakeApi.PauseCallCount);
+    }
+
+    [Fact]
+    public void HarmonyOS_source_switch_reinitializes_cleanly_despite_delayed_idle_and_initialized_callbacks()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "awaui-ohos-sm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string file1 = Path.Combine(tempDir, "first.wav");
+        string file2 = Path.Combine(tempDir, "second.wav");
+        File.WriteAllBytes(file1, CreateSilentWavBytes(4000));
+        File.WriteAllBytes(file2, CreateSilentWavBytes(6000));
+
+        try
+        {
+            var fakeApi = new FakeOhosAVPlayerApi();
+            MediaRegistry.RegisterDefault(new OhosMediaBackend(new FakeOhosMediaHostBridge(), fakeApi));
+
+            using var controller = new MediaController(MediaKind.Audio);
+            var transitions = new List<MediaPlaybackState>();
+            controller.StateChanged += e => transitions.Add(e.CurrentState);
+
+            // 第一首：本地文件 + 迟到的 Reset(AV_IDLE) / SetFDSource(AV_INITIALIZED) + AV_PREPARED 后置时长更新
+            controller.OpenFile(file1);
+            fakeApi.SendStateChange(OhosMediaInteropMath.AV_IDLE);
+            fakeApi.SendStateChange(OhosMediaInteropMath.AV_INITIALIZED);
+            fakeApi.DurationMs = 5_000;
+            fakeApi.SendStateChange(OhosMediaInteropMath.AV_PREPARED);
+
+            Assert.Equal(MediaPlaybackState.Ready, controller.State);
+            Assert.Equal(TimeSpan.FromSeconds(5), controller.Duration);
+            controller.Play();
+            Assert.Equal(MediaPlaybackState.Playing, controller.State);
+            Assert.Equal(1, fakeApi.PlayCallCount);
+
+            // 切源到第二首：允许重新进入 Opening -> Ready，同样免疫迟到的 AV_IDLE / AV_INITIALIZED
+            fakeApi.DurationMs = 8_000;
+            controller.OpenFile(file2);
+            fakeApi.SendStateChange(OhosMediaInteropMath.AV_IDLE);
+            fakeApi.SendStateChange(OhosMediaInteropMath.AV_INITIALIZED);
+            fakeApi.SendStateChange(OhosMediaInteropMath.AV_PREPARED);
+
+            Assert.Equal(MediaPlaybackState.Ready, controller.State);
+            Assert.Equal(TimeSpan.FromSeconds(8), controller.Duration);
+            controller.Play();
+            Assert.Equal(MediaPlaybackState.Playing, controller.State);
+            Assert.Equal(2, fakeApi.PlayCallCount);
+            Assert.Equal(2, fakeApi.FdCalls.Count);
+            Assert.Empty(fakeApi.UrlCalls);
+            Assert.Equal(
+                new[]
+                {
+                    MediaPlaybackState.Opening,
+                    MediaPlaybackState.Ready,
+                    MediaPlaybackState.Playing,
+                    MediaPlaybackState.Opening,
+                    MediaPlaybackState.Ready,
+                    MediaPlaybackState.Playing,
+                },
+                transitions);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     static byte[] CreateSilentWavBytes(int pcmByteLength)
     {
         using var ms = new MemoryStream(44 + pcmByteLength);
@@ -539,13 +634,17 @@ public sealed class PlatformMediaBackendsTests : IDisposable
     sealed class FakeOhosAVPlayerApi : OhosAVPlayerApi
     {
         int _lastFd = -1;
+        Action<int, int>? _onInfo;
 
         public int DurationMs { get; set; }
         public int VideoW { get; set; }
         public int VideoH { get; set; }
         public int SetFdSourceResult { get; set; } = OhosMediaInteropMath.AV_ERR_OK;
+        public bool EmitInitializedDuringSetSource { get; set; }
         public readonly List<string> UrlCalls = new();
         public readonly List<OhosFdSourceCall> FdCalls = new();
+        public int PlayCallCount { get; private set; }
+        public int PauseCallCount { get; private set; }
         public string? ResolvedPathAtLastPrepare { get; private set; }
         public string? ResolvedPathAtLastPlay { get; private set; }
         public string? ResolvedPathAtLastPause { get; private set; }
@@ -557,19 +656,34 @@ public sealed class PlatformMediaBackendsTests : IDisposable
         public bool CallbacksRegistered { get; private set; }
         public int LastSpeedEnum { get; private set; }
 
+        public void SendStateChange(int ohosState) =>
+            _onInfo?.Invoke(OhosMediaInteropMath.AV_INFO_TYPE_STATE_CHANGE, ohosState);
+
         public override IntPtr Create() => new(0x3003);
-        public override void SetCallbacks(IntPtr player, Action<int, int> onInfo, Action<int, string> onError) => CallbacksRegistered = true;
-        public override void ClearCallbacks(IntPtr player) => CallbacksRegistered = false;
+        public override void SetCallbacks(IntPtr player, Action<int, int> onInfo, Action<int, string> onError)
+        {
+            _onInfo = onInfo;
+            CallbacksRegistered = true;
+        }
+        public override void ClearCallbacks(IntPtr player)
+        {
+            _onInfo = null;
+            CallbacksRegistered = false;
+        }
         public override int SetUrlSource(IntPtr player, string url)
         {
             _lastFd = -1;
             UrlCalls.Add(url);
+            if (EmitInitializedDuringSetSource)
+                SendStateChange(OhosMediaInteropMath.AV_INITIALIZED);
             return OhosMediaInteropMath.AV_ERR_OK;
         }
         public override int SetFdSource(IntPtr player, int fd, long offset, long size)
         {
             _lastFd = fd;
             FdCalls.Add(new OhosFdSourceCall(fd, offset, size, TryResolveProcFdPath(fd)));
+            if (SetFdSourceResult == OhosMediaInteropMath.AV_ERR_OK && EmitInitializedDuringSetSource)
+                SendStateChange(OhosMediaInteropMath.AV_INITIALIZED);
             return SetFdSourceResult;
         }
         public override int SetVideoSurface(IntPtr player, IntPtr nativeWindow) { VideoSurface = nativeWindow; return OhosMediaInteropMath.AV_ERR_OK; }
@@ -581,11 +695,13 @@ public sealed class PlatformMediaBackendsTests : IDisposable
         }
         public override int Play(IntPtr player)
         {
+            PlayCallCount++;
             ResolvedPathAtLastPlay = TryResolveProcFdPath(_lastFd);
             return OhosMediaInteropMath.AV_ERR_OK;
         }
         public override int Pause(IntPtr player)
         {
+            PauseCallCount++;
             ResolvedPathAtLastPause = TryResolveProcFdPath(_lastFd);
             return OhosMediaInteropMath.AV_ERR_OK;
         }

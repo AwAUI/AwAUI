@@ -116,9 +116,10 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
     bool _looping;
     bool _hasSource;
     bool _prepared;
-    bool _readyNotified;
+    int _readyNotified;
     bool _disposed;
     TimeSpan _lastDuration;
+    MediaVideoSize _lastVideoSize;
     int _lastPositionMs = -1;
 
     internal OhosMediaPlayerInstance(
@@ -147,10 +148,10 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
 
     internal void AttachVideoSurface(IntPtr nativeWindow)
     {
-        if (_disposed || nativeWindow == IntPtr.Zero) return;
+        if (Volatile.Read(ref _disposed) || nativeWindow == IntPtr.Zero) return;
         _nativeWindow = nativeWindow;
         _nativeApi.SetVideoSurface(_player, nativeWindow);
-        if (_hasSource && !_prepared)
+        if (Volatile.Read(ref _hasSource) && !Volatile.Read(ref _prepared))
         {
             PrepareInternal();
         }
@@ -158,15 +159,16 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
 
     public override void Open(MediaSource source)
     {
-        if (_disposed) return;
+        if (Volatile.Read(ref _disposed)) return;
 
         // 先停止回环 HTTP 宿主（如有），避免 Reset 阻塞在挂起的本地 HTTP 读取上
         DisposeLoopbackSourceSession();
 
-        _prepared = false;
-        _readyNotified = false;
-        _hasSource = false;
+        Volatile.Write(ref _prepared, false);
+        Volatile.Write(ref _readyNotified, 0);
+        Volatile.Write(ref _hasSource, false);
         _lastDuration = TimeSpan.Zero;
+        _lastVideoSize = MediaVideoSize.Empty;
         _lastPositionMs = -1;
 
         _nativeApi.Reset(_player);
@@ -213,7 +215,7 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
             }
         }
 
-        _hasSource = true;
+        Volatile.Write(ref _hasSource, true);
 
         if (_kind == MediaKind.Video)
         {
@@ -318,47 +320,70 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
         int rc = _nativeApi.Prepare(_player);
         if (rc != OhosMediaInteropMath.AV_ERR_OK)
         {
+            Volatile.Write(ref _hasSource, false);
             _events.OnError(MediaErrorCode.DecodeError, $"OH_AVPlayer_Prepare failed (err={rc}).");
             return;
         }
-        _prepared = true;
-        ApplyVolume();
-        _nativeApi.SetLooping(_player, _looping);
-        if (Math.Abs(_rate - 1.0) > 0.001)
-            _nativeApi.SetPlaybackSpeed(_player, OhosMediaInteropMath.ToOhosPlaybackSpeed(_rate));
+        CompletePrepared();
+    }
+
+    void CompletePrepared()
+    {
+        Volatile.Write(ref _prepared, true);
+        if (Interlocked.CompareExchange(ref _readyNotified, 1, 0) == 0)
+        {
+            ApplyVolume();
+            _nativeApi.SetLooping(_player, _looping);
+            if (Math.Abs(_rate - 1.0) > 0.001)
+                _nativeApi.SetPlaybackSpeed(_player, OhosMediaInteropMath.ToOhosPlaybackSpeed(_rate));
+            RefreshPreparedMetadata();
+            _events.OnStateChanged(MediaPlaybackState.Ready);
+        }
+        else
+        {
+            RefreshPreparedMetadata();
+        }
+    }
+
+    void RefreshPreparedMetadata()
+    {
         if (_nativeApi.TryGetDuration(_player, out int durMs) && durMs > 0)
         {
-            _lastDuration = TimeSpan.FromMilliseconds(durMs);
-            _events.OnDurationChanged(_lastDuration);
+            var dur = TimeSpan.FromMilliseconds(durMs);
+            if (dur != _lastDuration)
+            {
+                _lastDuration = dur;
+                _events.OnDurationChanged(dur);
+            }
         }
         if (_kind == MediaKind.Video && _nativeApi.TryGetVideoSize(_player, out int w, out int h))
         {
-            _events.OnVideoSizeChanged(new MediaVideoSize(w, h));
-        }
-        if (!_readyNotified)
-        {
-            _readyNotified = true;
-            _events.OnStateChanged(MediaPlaybackState.Ready);
+            var size = new MediaVideoSize(w, h);
+            if (size != _lastVideoSize)
+            {
+                _lastVideoSize = size;
+                _events.OnVideoSizeChanged(size);
+            }
         }
     }
 
     public override void Play()
     {
-        if (_disposed || !_prepared) return;
+        if (Volatile.Read(ref _disposed) || !Volatile.Read(ref _prepared)) return;
         if (_nativeApi.Play(_player) == OhosMediaInteropMath.AV_ERR_OK)
             _events.OnStateChanged(MediaPlaybackState.Playing);
     }
 
     public override void Pause()
     {
-        if (_disposed || !_prepared) return;
+        if (Volatile.Read(ref _disposed) || !Volatile.Read(ref _prepared)) return;
         if (_nativeApi.Pause(_player) == OhosMediaInteropMath.AV_ERR_OK)
             _events.OnStateChanged(MediaPlaybackState.Paused);
     }
 
     public override void Stop()
     {
-        if (_disposed || !_prepared) return;
+        if (Volatile.Read(ref _disposed) || !Volatile.Read(ref _prepared)) return;
         if (_nativeApi.Stop(_player) == OhosMediaInteropMath.AV_ERR_OK)
         {
             _events.OnPositionChanged(TimeSpan.Zero, _lastDuration);
@@ -368,7 +393,7 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
 
     public override void Seek(TimeSpan position)
     {
-        if (_disposed || !_prepared) return;
+        if (Volatile.Read(ref _disposed) || !Volatile.Read(ref _prepared)) return;
         _nativeApi.Seek(_player, OhosMediaInteropMath.ToMilliseconds(position), OhosMediaInteropMath.AV_SEEK_CLOSEST);
     }
 
@@ -387,43 +412,61 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
     public override void SetPlaybackRate(double rate)
     {
         _rate = rate;
-        if (_disposed || !_prepared) return;
+        if (Volatile.Read(ref _disposed) || !Volatile.Read(ref _prepared)) return;
         _nativeApi.SetPlaybackSpeed(_player, OhosMediaInteropMath.ToOhosPlaybackSpeed(rate));
     }
 
     public override void SetLooping(bool looping)
     {
         _looping = looping;
-        if (!_disposed) _nativeApi.SetLooping(_player, looping);
+        if (!Volatile.Read(ref _disposed)) _nativeApi.SetLooping(_player, looping);
     }
 
     public override void SetVideoStretch(VideoStretch stretch)
     {
-        if (!_disposed && _kind == MediaKind.Video)
+        if (!Volatile.Read(ref _disposed) && _kind == MediaKind.Video)
             _hostBridge.UpdateVideoStretch(_mediaTag, stretch);
     }
 
     public override void SelectTrack(MediaTrack track)
     {
-        if (_disposed || !_prepared) return;
+        if (Volatile.Read(ref _disposed) || !Volatile.Read(ref _prepared)) return;
         if (int.TryParse(track.Id, out int idx) && idx >= 0)
             _nativeApi.SelectTrack(_player, idx);
     }
 
     internal void HandleOhosInfo(int infoType, int extra)
     {
-        if (_disposed) return;
+        if (Volatile.Read(ref _disposed)) return;
         switch (infoType)
         {
             case OhosMediaInteropMath.AV_INFO_TYPE_STATE_CHANGE:
-                var mapped = OhosMediaInteropMath.FromOhosState(extra);
-                if (mapped == MediaPlaybackState.Ready)
+                switch (extra)
                 {
-                    _prepared = true;
-                    if (_readyNotified) break;
-                    _readyNotified = true;
+                    case OhosMediaInteropMath.AV_IDLE:
+                    case OhosMediaInteropMath.AV_INITIALIZED:
+                        // Reset / SetSource 的原生状态通知可能晚于 PrepareInternal 或经 UI 调度器晚于 Ready 到达，
+                        // 不应将控制器状态倒退回 Idle / Opening（Issue #328）。
+                        break;
+
+                    case OhosMediaInteropMath.AV_PREPARED:
+                        if (!Volatile.Read(ref _hasSource)) break;
+                        CompletePrepared();
+                        break;
+
+                    case OhosMediaInteropMath.AV_ERROR:
+                        _events.OnStateChanged(MediaPlaybackState.Error);
+                        break;
+
+                    case OhosMediaInteropMath.AV_RELEASED:
+                        _events.OnStateChanged(MediaPlaybackState.Disposed);
+                        break;
+
+                    default:
+                        if (!Volatile.Read(ref _prepared)) break;
+                        _events.OnStateChanged(OhosMediaInteropMath.FromOhosState(extra));
+                        break;
                 }
-                _events.OnStateChanged(mapped);
                 break;
 
             case OhosMediaInteropMath.AV_INFO_TYPE_POSITION_UPDATE:
@@ -445,7 +488,14 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
 
             case OhosMediaInteropMath.AV_INFO_TYPE_RESOLUTION_CHANGE:
                 if (_nativeApi.TryGetVideoSize(_player, out int w, out int h))
-                    _events.OnVideoSizeChanged(new MediaVideoSize(w, h));
+                {
+                    var size = new MediaVideoSize(w, h);
+                    if (size != _lastVideoSize)
+                    {
+                        _lastVideoSize = size;
+                        _events.OnVideoSizeChanged(size);
+                    }
+                }
                 break;
 
             case OhosMediaInteropMath.AV_INFO_TYPE_BUFFERING_UPDATE:
@@ -460,13 +510,13 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
 
     internal void HandleOhosError(int errorCode, string message)
     {
-        if (!_disposed)
+        if (!Volatile.Read(ref _disposed))
             _events.OnError(MediaErrorCode.DecodeError, $"OH_AVPlayer error ({errorCode}): {message}");
     }
 
     void ApplyVolume()
     {
-        if (_disposed) return;
+        if (Volatile.Read(ref _disposed)) return;
         float v = _muted ? 0f : _volume;
         _nativeApi.SetVolume(_player, v, v);
     }
@@ -505,8 +555,8 @@ internal sealed class OhosMediaPlayerInstance : MediaPlayerInstance
 
     public override void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Volatile.Read(ref _disposed)) return;
+        Volatile.Write(ref _disposed, true);
         _backend.Unregister(_mediaTag);
         _nativeApi.ClearCallbacks(_player);
         // 先终止回环数据源会话（如有），避免 Release 阻塞在挂起的本地 HTTP 读取上
