@@ -1002,12 +1002,18 @@ internal sealed class StylesView : Component
         var cls = "dt-decl" + (d.Disabled || d.Status == "inactive" ? " off" : "") + (bad ? " bad" : "");
         var parts = new NodeList();
         if (b.Editable && !b.Inherited)
-            parts.Add(new Div
+        {
+            var check = new Div
             {
                 Class = d.Disabled ? "dt-check" : "dt-check on",
+                Role = AwAUI.UI.Role.CheckBox,
+                AriaLabel = (d.Disabled ? "Enable " : "Disable ") + d.Name,
                 OnClick = _ => _m.ToggleDeclaration(b, i),
                 Children = d.Disabled ? [] : [new AwAUI.UI.Svg(DevToolsIcons.CheckWhite) { Width = 10, Height = 10 }],
-            });
+            };
+            check.Attributes["aria-checked"] = d.Disabled ? "false" : "true";
+            parts.Add(check);
+        }
         else parts.Add(new Div { Style = "width:19px;flex-shrink:0" });
 
         var text = new NodeList
@@ -1029,11 +1035,12 @@ internal sealed class StylesView : Component
             text.Add(value);
         }
         if (!editing) text.Add(new UIText { Class = "dt-colon", Children = [";"] });
-        if (overridden) text.Add(new Div { Class = "dt-strike", Style = "left:0;right:0" });
+        if (!editing && (overridden || d.Disabled)) text.Add(new Div { Class = "dt-strike", Style = "left:0;right:0" });
         parts.Add(new Div { Style = "position:relative;display:flex;align-items:center", Children = text });
         if (bad) parts.Add(new UIText { Class = "dt-warn", Children = [d.Status + (d.Reason is { } r ? ": " + TreeView.Clip(r, 80) : "")] });
         var div = new Div { Key = d.Name + "#" + i.ToString(CultureInfo.InvariantCulture), Class = cls, Children = parts };
         div.Attributes["data-decl"] = d.Name;
+        if (d.Disabled) div.Attributes["data-disabled"] = "true";
         return div;
     }
 

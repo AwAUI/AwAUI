@@ -237,6 +237,51 @@ public partial class DevToolsTests
     }
 
     [Fact]
+    public void Disabling_the_only_declaration_in_a_rule_preserves_it_and_allows_reenabling()
+    {
+        var f = new Fixture();
+        f.Client.Call("Tree.setAttribute", new JsonObject { ["nodeId"] = f.Id("i2"), ["name"] = "class", ["value"] = "item hot" });
+        f.Frame();
+        var r = f.El("i2").BoundingRect;
+        ColorAssert.Near(Color.Parse("#ff0000"), f.Pixel(r.Center.X, r.Center.Y), 0.05f);
+
+        var hotRule = f.Client.Call("Css.getMatchedRules", DevToolsClient.Node(f.Id("i2")))["matched"]!.AsArray()
+            .Single(m => m["rule"]!["selectorText"]!.GetString() == ".item.hot")["rule"]!;
+        string ruleId = hotRule["id"]!.GetString();
+
+        // 禁用单声明规则的唯一声明：规则与未勾选声明保留在 getMatchedRules 中，实际像素回退到 .item 的蓝色
+        f.Client.Call("Css.setStyleText", new JsonObject
+        {
+            ["target"] = new JsonObject { ["ruleId"] = ruleId },
+            ["text"] = "/* background-color: #ff0000; */;",
+        });
+        f.Frame();
+        ColorAssert.Near(Color.Parse("#0000ff"), f.Pixel(r.Center.X, r.Center.Y), 0.05f);
+
+        var matchedAfterDisable = f.Client.Call("Css.getMatchedRules", DevToolsClient.Node(f.Id("i2")))["matched"]!.AsArray();
+        var disabledRule = matchedAfterDisable.Single(m => m["rule"]!["selectorText"]!.GetString() == ".item.hot")["rule"]!;
+        Assert.Equal(ruleId, disabledRule["id"]!.GetString());
+        var disabledDecl = Assert.Single(disabledRule["declarations"]!.AsArray());
+        Assert.Equal("background-color", disabledDecl["name"]!.GetString());
+        Assert.Equal("#ff0000", disabledDecl["value"]!.GetString());
+        Assert.True(disabledDecl["disabled"]!.GetBoolean());
+
+        // 重新启用：实际像素恢复为红色
+        f.Client.Call("Css.setStyleText", new JsonObject
+        {
+            ["target"] = new JsonObject { ["ruleId"] = ruleId },
+            ["text"] = "background-color: #ff0000;",
+        });
+        f.Frame();
+        ColorAssert.Near(Color.Parse("#ff0000"), f.Pixel(r.Center.X, r.Center.Y), 0.05f);
+        var restoredRule = f.Client.Call("Css.getMatchedRules", DevToolsClient.Node(f.Id("i2")))["matched"]!.AsArray()
+            .Single(m => m["rule"]!["selectorText"]!.GetString() == ".item.hot")["rule"]!;
+        var restoredDecl = Assert.Single(restoredRule["declarations"]!.AsArray());
+        Assert.Null(restoredDecl["disabled"]);
+        Assert.Equal("active", restoredDecl["status"]!.GetString());
+    }
+
+    [Fact]
     public void Inline_edits_survive_rebuilds_and_added_rules_win_the_cascade()
     {
         var f = new Fixture();
