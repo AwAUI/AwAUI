@@ -221,7 +221,7 @@ public sealed partial class TreeDataGrid : Control
 
         double rowHeight = RowHeight > 0 && !double.IsInfinity(RowHeight) ? RowHeight : DefaultRowHeight;
         double headerHeight = Math.Max(0, HeaderHeight);
-        double viewportWidth = _scrollController.ViewportSize.Width;
+        double viewportWidth = _scrollController.ClientSize.Width;
         double available = viewportWidth > 0 ? viewportWidth : 0;
 
         var lengths = new List<DataGridLength>(columns.Count);
@@ -662,7 +662,7 @@ public sealed partial class TreeDataGrid : Control
     void OnLayoutCompleted(UIRoot root)
     {
         if (!_hasBuilt) return;
-        double w = _scrollController.ViewportSize.Width;
+        double w = _scrollController.ClientSize.Width;
         double h = _scrollController.ViewportSize.Height;
         bool viewportChanged = !w.Equals(_builtViewportWidth) || !h.Equals(_builtViewportHeight);
         if (!viewportChanged) return;

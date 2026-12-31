@@ -225,6 +225,7 @@ public sealed partial class RenderPipeline
     void UpdateScrollMetrics(Element e, LayoutNode node, int axes, ScrollController c)
     {
         float vw, vh, cw, ch;
+        float gutterW = 0, gutterH = 0;
         if (e.Parent is null)
         {
             // 视口：根元素的边框盒（含外边距）与其可滚动溢出
@@ -242,6 +243,12 @@ public sealed partial class RenderPipeline
             var pb = node.PaddingBox;
             vw = pb.Width;
             vh = pb.Height;
+            if (e.Render is { } box)
+            {
+                var view = box.GetView(this);
+                gutterW = view.GutterLeft + view.GutterRight;
+                gutterH = view.GutterBottom;
+            }
             var ss = node.ScrollSize;
             cw = Math.Max(vw, ss.Width);
             ch = Math.Max(vh, ss.Height);
@@ -259,6 +266,8 @@ public sealed partial class RenderPipeline
         bool metricsChanged = !c._hasMetrics || vw != c._viewportW || vh != c._viewportH || cw != c._contentW || ch != c._contentH;
         c._viewportW = vw;
         c._viewportH = vh;
+        c._gutterW = gutterW;
+        c._gutterH = gutterH;
         c._contentW = cw;
         c._contentH = ch;
         c._hasMetrics = true;

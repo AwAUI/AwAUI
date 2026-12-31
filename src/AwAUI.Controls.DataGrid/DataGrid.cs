@@ -429,7 +429,7 @@ public sealed partial class DataGrid : Control
         double rowHeight = RowHeight > 0 && !double.IsInfinity(RowHeight) ? RowHeight : DefaultRowHeight;
         double headerHeight = ShowsColumnHeaders ? Math.Max(0, HeaderHeight) : 0;
         double rowHeaderWidth = ShowsRowHeaders ? Math.Max(0, RowHeaderWidth) : 0;
-        double viewportWidth = _scrollController.ViewportSize.Width;
+        double viewportWidth = _scrollController.ClientSize.Width;
         double available = viewportWidth > 0 ? Math.Max(0, viewportWidth - rowHeaderWidth) : 0;
 
         var lengths = new List<DataGridLength>(_columns.Count);
@@ -1175,7 +1175,7 @@ public sealed partial class DataGrid : Control
     bool VisibleColumnsChanged()
     {
         int start = 0, end = 0;
-        ComputeVisibleColumns(_scrollController.ViewportSize.Width, ref start, ref end);
+        ComputeVisibleColumns(_scrollController.ClientSize.Width, ref start, ref end);
         return start != _builtColumnStart || end != _builtColumnEnd;
     }
 
@@ -1200,7 +1200,7 @@ public sealed partial class DataGrid : Control
     void OnLayoutCompleted(UIRoot root)
     {
         if (!ReferenceEquals(root, _root) || !_hasBuilt) return;
-        double width = _scrollController.ViewportSize.Width;
+        double width = _scrollController.ClientSize.Width;
         double height = _scrollController.ViewportSize.Height;
         if (Math.Abs(width - _builtViewportWidth) > 0.5 || Math.Abs(height - _builtViewportHeight) > 0.5)
         {

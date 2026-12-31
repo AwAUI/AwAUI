@@ -106,6 +106,22 @@ public class TreeDataGridTests
     }
 
     [Fact]
+    public void Star_columns_leave_room_for_a_classic_vertical_scrollbar()
+    {
+        var items = Enumerable.Range(0, 100).Select(i => new NodeItem { Name = "row " + i }).ToList();
+        var source = new HierarchicalTreeDataGridSource<NodeItem>(items, x => x.Children);
+        source.Columns.Add(new HierarchicalExpanderColumn<NodeItem>(new TextColumn<NodeItem>("Name", x => x.Name)) { Width = DataGridLength.Star(1) });
+        source.Columns.Add(new TextColumn<NodeItem>("Size", x => x.Size) { Width = DataGridLength.Star(1) });
+        var h = new UIHarness(() => new TreeDataGrid { Style = "width:400px;height:240px;", Source = source },
+            beforeMount: root => ((RenderPipeline)root.Pipeline!).ScrollbarStyle = ScrollbarStyle.Classic);
+
+        var scroll = GridTest.GridRoot(h).ScrollController;
+        Assert.Equal(388, scroll.ClientSize.Width, 1);
+        Assert.Equal(0, scroll.MaxOffset.X, 1);
+        Assert.Equal(194, GridTest.HeaderCells(h)[0].GetBoundingClientRect().Width, 1);
+    }
+
+    [Fact]
     public void Keyboard_navigation_moves_rows_and_expands_collapses_branches()
     {
         var source = CreateSource();
