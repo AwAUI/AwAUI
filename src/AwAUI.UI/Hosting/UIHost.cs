@@ -1966,8 +1966,9 @@ public static class AwApp
         if (styleSheets is not null)
             foreach (var sheet in styleSheets)
                 if (sheet is not null) host.AddStyleSheet(sheet);
-        window.Show();
+        // Show 可能同步触发首帧（Metal / WM_PAINT）。与 Window.ShowCore 一样，先挂载，避免只提交清屏色。
         host.Mount(root, configure);
+        window.Show();
         return host;
     }
 }

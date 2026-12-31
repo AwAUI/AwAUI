@@ -998,7 +998,7 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome, IWindowPresen
     bool IWindowPresentationGate.NeedsInitialPresent => _startupPresentation.Pending;
     void IWindowPresentationGate.OnInitialPresent() => _startupPresentation.OnPresented();
 
-    // CreateHost 允许在挂载前 Show，样式请求的空帧不能提前上屏。帧回调还可能隐藏窗口或打开其他窗口。
+    // 直接使用窗口时可能先 Show 再挂载，样式请求的空帧不能提前上屏。帧回调还可能隐藏窗口或打开其他窗口。
     bool CanPresentStartupContent => IsVisible && !_occluded && _lastState == WindowState.Normal
         && _platform.Windows.Count == 1 && Events is { CanPresentInitialFrameEarly: true };
 
@@ -1251,11 +1251,11 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome, IWindowPresen
     void UpdateClock()
     {
         if (_closed) return;
-        bool want = _frameRequested && !_occluded;
+        // 即使读取 FrameClock 已初始化节拍源，首个 Metal 帧也要留给 Show 同步派发。
+        bool want = _clockStartup.NeedsClock(_frameRequested && !_occluded, _mode == MacPresentationMode.MetalLayer);
         if (!_clockStartup.Initialized)
         {
-            // 首次 Show 会同步呈现 Metal 内容。保留请求，若回调请求下一帧再启用节拍。
-            if (!_clockStartup.NeedsClock(want, _mode == MacPresentationMode.MetalLayer)) return;
+            if (!want) return;
             InitializeClock();
         }
         if (_clock == null)
@@ -1485,6 +1485,14 @@ public sealed partial class MacWindow : WindowImpl, IWindowChrome, IWindowPresen
             _lastScale = scale;
             UpdateMetalLayerGeometry();
             Events?.OnResized(size, scale);
+        }
+
+        // 配置窗口尺寸时 AppKit 会同步回调。照常更新布局视口，但把首帧留给 Show，
+        // 否则根节点尚未挂载就会提交空帧，并置位 _metalHasFrame 跳过真正的首帧。
+        if (_clockStartup.DeferFrameUntilShow(_mode == MacPresentationMode.MetalLayer, _visible))
+        {
+            _frameRequested = true;
+            return;
         }
 
         bool noContent = _mode == MacPresentationMode.MetalLayer ? !_metalHasFrame : !_surface.HasRenderedContent;
