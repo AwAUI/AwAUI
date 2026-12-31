@@ -2,6 +2,23 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.4.2] - 2026-12-31
+
+### 修复
+
+- **表单重置（#344）**：`FormContext.Reset()` 取消进行中的校验。即使校验器忽略取消信号，重置前的提交也不会写回旧错误、抢回焦点或触发提交回调。
+- **Windows 最大化窗口（#346）**：切换 `ExcludeFromCapture` 时，根据当前显示器的工作区尺寸调整窗口，并确认客户区尺寸确实发生过变化，避免渲染内容向左上方偏移。
+
+### 新特性
+
+- **DevTools 帧慢放与截图（#347）**：在 Performance 面板选择 0.5x、0.25x、0.1x 或 1 FPS，或暂停后逐帧步进。录制前开启 Screenshots，停止后即可在截图时间轴中查看、回放并定位对应的帧耗时。截图默认关闭。
+- **Markdown 与 Mermaid**：新增 `AwAUI.Markdown` 和 `AwAUI.Markdown.Mermaid` 包，支持流式 Markdown 与 Mermaid 图表。Shadcn 新增 Markdown、MessageResponse 组件和响应式主题状态 `ShadcnThemeState`。
+
+### 性能与体积优化
+
+- 调整彩色字形位图缓存的并发读取策略，精简布局、样式、场景和渲染内部类型的字符串格式化代码。
+- 桌面端极限体积预设下直接向标准错误输出宿主诊断信息，减少 NativeAOT 对 `System.Console` 的依赖。macOS 清理虚拟文件临时目录时直接读取 UTC 修改时间，避免引入本地时区转换代码。
+
 ## [0.4.1] - 2026-12-31
 
 ### 修复
