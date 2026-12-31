@@ -284,4 +284,174 @@ public class FormContextTests
         Assert.Equal("true", h.ById("volume").GetAttribute("aria-invalid"));
         Assert.Equal("true", h.ById("choice").GetAttribute("aria-invalid"));
     }
+
+    [Fact]
+    public async Task Reset_invalidates_inflight_async_validation_that_ignores_cancellation_and_prevents_focus_steal()
+    {
+        var form = new FormContext();
+        var gate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool cancellationObserved = false;
+        bool secondFieldValidated = false;
+        bool submittedCalled = false;
+        bool failedCalled = false;
+        form.Submitted = _ => submittedCalled = true;
+        form.SubmitFailed = _ => failedCalled = true;
+
+        var h = new UIHarness(() => new Form
+        {
+            Context = form,
+            Children =
+            [
+                new TextBox
+                {
+                    Id = "amount",
+                    Name = "amount",
+                    AsyncValidators =
+                    [
+                        (_, ct) =>
+                        {
+                            ct.Register(() => cancellationObserved = true);
+                            // 故意忽略取消信号，模拟外部异步任务稍后返回旧错误（#344）
+                            return gate.Task;
+                        }
+                    ],
+                },
+                new TextBox
+                {
+                    Id = "note",
+                    Name = "note",
+                    Validators =
+                    [
+                        _ =>
+                        {
+                            secondFieldValidated = true;
+                            return "Should not run after reset.";
+                        }
+                    ],
+                },
+                new Button { Id = "other", Children = ["Other"] },
+            ],
+        });
+
+        var amountInput = Input(h, "amount");
+        var otherButton = h.ById("other");
+        otherButton.Focus();
+        h.Frame();
+        Assert.Same(otherButton, h.Focused);
+
+        form.SetValue("amount", "10");
+        var pending = form.SubmitAsync();
+        Assert.True(form.IsValidating);
+
+        form.Reset();
+        h.Frame();
+        Assert.True(cancellationObserved);
+        Assert.False(form.IsSubmitted);
+        Assert.False(form.IsValidating);
+        Assert.Null(form.GetError("amount"));
+        Assert.Null(form.GetError("note"));
+        Assert.Equal("", form.GetValue("amount"));
+
+        gate.SetResult("迟到错误");
+        bool accepted = await pending;
+        h.Frame();
+
+        Assert.False(accepted);
+        Assert.False(form.IsSubmitted);
+        Assert.False(form.IsValidating);
+        Assert.False(secondFieldValidated);
+        Assert.False(submittedCalled);
+        Assert.False(failedCalled);
+        Assert.Null(form.GetError("amount"));
+        Assert.Null(form.GetError("note"));
+        Assert.Null(Input(h, "amount").GetAttribute("aria-invalid"));
+        Assert.Same(otherButton, h.Focused);
+        Assert.NotSame(amountInput, h.Focused);
+    }
+
+    [Fact]
+    public async Task Reset_cancels_cooperative_async_validator_cleanly_without_faulting_submit()
+    {
+        var form = new FormContext();
+        var gate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        form.Register(new FormFieldRegistration
+        {
+            Name = "amount",
+            InitialValue = 5,
+            AsyncValidators =
+            [
+                async (_, ct) =>
+                {
+                    using var reg = ct.Register(() => gate.TrySetCanceled(ct));
+                    return await gate.Task.ConfigureAwait(false);
+                }
+            ],
+        });
+
+        form.SetValue("amount", 10);
+        var pending = form.SubmitAsync();
+        form.Reset();
+
+        Assert.False(await pending);
+        Assert.Null(form.GetError("amount"));
+        Assert.False(form.IsValidating);
+        Assert.False(form.IsSubmitted);
+    }
+
+    [Fact]
+    public async Task Reset_detaches_change_validation_without_swallowing_caller_cancellation()
+    {
+        var form = new FormContext();
+        var gate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        form.Register(new FormFieldRegistration
+        {
+            Name = "name",
+            InitialValue = "initial",
+            AsyncValidators = [(value, _) => Equals(value, "initial") ? Task.FromResult<string?>(null) : gate.Task],
+        });
+        Assert.True(await form.SubmitAsync());
+        form.SetValue("name", "changed");
+        var old = form.WhenValidating();
+        Assert.False(old.IsCompleted);
+        form.Reset();
+        Assert.True(form.WhenValidating().IsCompletedSuccessfully);
+        gate.SetResult("stale");
+        await old;
+        Assert.Null(form.GetError("name"));
+        using var caller = new CancellationTokenSource();
+        caller.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => form.SubmitAsync(caller.Token));
+    }
+
+    [Fact]
+    public async Task Late_validation_from_before_reset_does_not_corrupt_subsequent_submission()
+    {
+        var form = new FormContext();
+        var firstGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int call = 0;
+
+        form.Register(new FormFieldRegistration
+        {
+            Name = "amount",
+            InitialValue = 5,
+            AsyncValidators = [(_, _) => Interlocked.Increment(ref call) == 1 ? firstGate.Task : secondGate.Task],
+        });
+
+        var firstSubmit = form.SubmitAsync();
+        form.Reset();
+        var secondSubmit = form.SubmitAsync();
+        Assert.True(form.IsValidating);
+
+        // 重置前的旧校验迟到返回错误，不应覆盖新一轮提交的校验状态或结果
+        firstGate.SetResult("旧错误");
+        Assert.False(await firstSubmit);
+        Assert.True(form.IsValidating);
+        Assert.Null(form.GetError("amount"));
+
+        secondGate.SetResult(null);
+        Assert.True(await secondSubmit);
+        Assert.False(form.IsValidating);
+        Assert.Null(form.GetError("amount"));
+    }
 }

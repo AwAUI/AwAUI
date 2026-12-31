@@ -21,6 +21,7 @@ public sealed class FormContext
     readonly Dictionary<string, FormFieldState> _fields = new(StringComparer.Ordinal);
     readonly List<string> _order = new();
     readonly State<long> _revision = new(0L);
+    int _resetGeneration;
 
     /// <summary>Invoked after every completed submission, on success and on failure.</summary>
     public Action<FormContext>? Submitted { get; set; }
@@ -138,10 +139,26 @@ public sealed class FormContext
     /// <summary>Removes a field from the model.</summary>
     public bool Unregister(string name)
     {
-        if (!_fields.Remove(name)) return false;
+        if (!_fields.Remove(name, out var field)) return false;
         _order.Remove(name);
+        CancelValidation(InvalidateValidation(field));
         Bump();
         return true;
+    }
+
+    static CancellationTokenSource? InvalidateValidation(FormFieldState field)
+    {
+        field.ValidationVersion++;
+        field.ValidationTask = null;
+        field.IsValidating = false;
+        return Interlocked.Exchange(ref field.ValidationCts, null);
+    }
+
+    // ValidateFieldAsync owns disposal. It may complete between detachment and cancellation.
+    static void CancelValidation(CancellationTokenSource? cts)
+    {
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
     }
 
     internal bool Unregister(string name, object? owner)
@@ -194,24 +211,31 @@ public sealed class FormContext
     {
         if (!_fields.TryGetValue(name, out var field)) return null;
         int version = ++field.ValidationVersion;
-        field.ValidationCts?.Cancel();
-        field.ValidationCts?.Dispose();
+        CancelValidation(Interlocked.Exchange(ref field.ValidationCts, null));
+        if (version != field.ValidationVersion) return null; // A cancellation callback may have reset the form.
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         field.ValidationCts = cts;
         field.IsValidating = true;
         Bump();
         try
         {
-            string? error = await ValidateCore(field, cts.Token).ConfigureAwait(false);
+            string? error = await ValidateCore(field, cts.Token);
             if (version == field.ValidationVersion && _fields.TryGetValue(name, out var current) && ReferenceEquals(current, field))
+            {
                 field.Error = error;
-            return error;
+                return error;
+            }
+            return null;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && version != field.ValidationVersion)
+        {
+            return null;
         }
         finally
         {
+            Interlocked.CompareExchange(ref field.ValidationCts, null, cts);
             if (version == field.ValidationVersion)
             {
-                if (ReferenceEquals(field.ValidationCts, cts)) field.ValidationCts = null;
                 field.IsValidating = false;
                 Bump();
             }
@@ -231,12 +255,14 @@ public sealed class FormContext
     /// <summary>Validates every registered field in registration order. Returns <c>true</c> when there are no errors.</summary>
     public async Task<bool> ValidateAsync(CancellationToken cancellationToken = default)
     {
+        int resetGeneration = _resetGeneration;
         bool valid = true;
         var names = _order.ToArray();
         for (int i = 0; i < names.Length; i++)
         {
             if (!_fields.ContainsKey(names[i])) continue;
-            string? error = await ValidateFieldAsync(names[i], cancellationToken).ConfigureAwait(false);
+            string? error = await ValidateFieldAsync(names[i], cancellationToken);
+            if (resetGeneration != _resetGeneration) return false;
             if (error is not null) valid = false;
         }
         return valid && ErrorCount == 0;
@@ -261,9 +287,11 @@ public sealed class FormContext
     /// </summary>
     public async Task<bool> SubmitAsync(CancellationToken cancellationToken = default)
     {
+        int resetGeneration = _resetGeneration;
         IsSubmitted = true;
         foreach (var field in _fields.Values) field.IsSubmitted = true;
-        bool valid = await ValidateAsync(cancellationToken).ConfigureAwait(false);
+        bool valid = await ValidateAsync(cancellationToken);
+        if (resetGeneration != _resetGeneration) return false;
         if (!valid) FocusFirstError();
         Bump();
         Submitted?.Invoke(this);
@@ -289,18 +317,28 @@ public sealed class FormContext
         Bump();
     }
 
-    /// <summary>Restores the initial values, writes them back to owners, and clears errors and the submitted flag.</summary>
+    /// <summary>Restores the initial values, writes them back to owners, cancels in-flight validations, and clears errors and the submitted flag.</summary>
     public void Reset()
     {
-        foreach (var field in _fields.Values)
+        _resetGeneration++;
+        IsSubmitted = false;
+        var fields = new FormFieldState[_fields.Count];
+        _fields.Values.CopyTo(fields, 0);
+        List<CancellationTokenSource>? toCancel = null;
+        for (int i = 0; i < fields.Length; i++)
         {
-            field.ValueSetter?.Invoke(field.InitialValue);
+            var field = fields[i];
+            if (InvalidateValidation(field) is { } cts)
+                (toCancel ??= new List<CancellationTokenSource>()).Add(cts);
             field.Value = field.InitialValue;
             field.Error = null;
             field.IsDirty = false;
             field.IsSubmitted = false;
         }
-        IsSubmitted = false;
+        // Cancel only after every field is invalidated: callbacks can synchronously finish other validators.
+        if (toCancel is not null)
+            foreach (var cts in toCancel) CancelValidation(cts);
+        foreach (var field in fields) field.ValueSetter?.Invoke(field.InitialValue);
         Bump();
     }
 
