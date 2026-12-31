@@ -677,7 +677,10 @@ internal sealed class StyleInvalidation
     // 保留锚点的必要键和离开它的第一个组合器。嵌套、作用域、过滤序号按保守路径处理。
     internal bool HasAmbiguousAnchor { get; private set; }
     enum AnchorEffect : byte { Subtree, NextSubtree, Siblings, Self }
-    readonly record struct AnchorRule(CompoundFilter Key, AnchorEffect Effect);
+    readonly record struct AnchorRule(CompoundFilter Key, AnchorEffect Effect)
+    {
+        public override string ToString() => nameof(AnchorRule);
+    }
     List<AnchorRule>? _outerHasRules;
 
     void RecordAnchor(ComplexSelector complex, int i, bool forceDeep, int depth)

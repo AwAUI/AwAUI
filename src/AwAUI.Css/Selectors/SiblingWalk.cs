@@ -80,7 +80,10 @@ internal sealed class SiblingWalk
     StyleElement? _indexedParent;
     Dictionary<StyleElement, int>? _ranks;
 
-    internal readonly record struct Entry(object Key, string? Tag, StyleElement? Anchor, int Rank, StyleElement? Witness);
+    internal readonly record struct Entry(object Key, string? Tag, StyleElement? Anchor, int Rank, StyleElement? Witness)
+    {
+        public override string ToString() => nameof(Entry);
+    }
 
     // 只为最近一次完整计数保留一个逆序游标。直接定位槽位，其他查询无需再遍历槽表。
     int _reverseSlot = -1;

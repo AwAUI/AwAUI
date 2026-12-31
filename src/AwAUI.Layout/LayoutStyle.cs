@@ -162,4 +162,7 @@ public sealed record LayoutStyle
     internal bool IsScrollContainer =>
         OverflowX is Overflow.Hidden or Overflow.Scroll or Overflow.Auto ||
         OverflowY is Overflow.Hidden or Overflow.Scroll or Overflow.Auto;
+
+    /// <inheritdoc />
+    public override string ToString() => $"LayoutStyle {{ Display = {Display}, Position = {Position} }}";
 }

@@ -12,7 +12,10 @@ internal sealed partial class RasterContext
     {
         // Each slot either describes a contiguous range of the input, or an
         // offset into the stable ordinal table (for overlapping, unsorted bars).
-        readonly record struct Column(int Start, int Length, bool Indirect);
+        readonly record struct Column(int Start, int Length, bool Indirect)
+        {
+            public override string ToString() => nameof(Column);
+        }
         Column[] _columns = [];
         bool _columnsActive;
         public bool IndexedColumns => _columnsActive;

@@ -220,7 +220,7 @@ public sealed class AwAppBuilder : AppBuilder<AwAppBuilder>, IApplicationRunner
         // 先于窗口与渲染器创建判定：副实例只转发参数，不初始化任何 UI
         if (singleInstance is not null && !singleInstance.TryEnter(arguments))
         {
-            Console.Error.WriteLine($"[AwAUI] Single-instance lock held for '{singleInstance.EffectiveAppId}': forwarded startup arguments to the running instance and exiting.");
+            ConsoleErrorWriter.WriteLine($"[AwAUI] Single-instance lock held for '{singleInstance.EffectiveAppId}': forwarded startup arguments to the running instance and exiting.");
             singleInstance.Dispose();
             Dispose();
             return 0;

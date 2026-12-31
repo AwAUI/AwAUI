@@ -1,10 +1,10 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Numerics;
+using System.Threading;
 using AwAUI.ColorFonts;
 using AwAUI.Graphics;
 using AwAUI.Graphics.Commands;
@@ -84,11 +84,13 @@ internal sealed class ColorGlyphTables
     readonly CpalTable? _cpal;
     readonly SbixReader? _sbix;
     readonly CbdtReader? _cbdt;
+    static readonly Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph> s_emptyResolved = new();
     readonly object _bitmapLock = new();
     readonly Dictionary<(ushort Glyph, int Ppem, BitmapGlyphKind Kind), Bitmap?> _bitmaps = new();
     readonly Queue<(ushort Glyph, int Ppem, BitmapGlyphKind Kind)> _bitmapOrder = new();
-    readonly ConcurrentDictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph> _resolvedBitmaps = new();
-    int _resolvedBitmapCount;
+    // 写时复制只读快照：读路径单次 Volatile.Read + Dictionary.TryGetValue 无锁命中，
+    // 且避免引入 ConcurrentDictionary<..., struct>（会经 ConcurrentDictionaryTypeProps 间接拉入 DateTimeFormat）。
+    Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph> _resolvedBitmaps = s_emptyResolved;
     const int MaxCachedBitmapsPerFace = 256;
 
     readonly struct ResolvedBitmapGlyph
@@ -160,7 +162,10 @@ internal sealed class ColorGlyphTables
 
     // ---------------------------------------------------------------- COLR v1 位图缓存
 
-    readonly record struct ColrV1Key(ushort Glyph, int SizeBucket, byte SubpixelX, bool Oblique, int Palette, uint Foreground, FontVariation Variation);
+    readonly record struct ColrV1Key(ushort Glyph, int SizeBucket, byte SubpixelX, bool Oblique, int Palette, uint Foreground, FontVariation Variation)
+    {
+        public override string ToString() => nameof(ColrV1Key);
+    }
 
     sealed class ColrV1Entry
     {
@@ -299,7 +304,8 @@ internal sealed class ColorGlyphTables
         // 2. 无锁快路径：同字形 + 精确设备字号直接命中，跳过 sbix/CBDT strike 扫描与全局 _bitmapLock 争抢
         if ((_sbix is null && _cbdt is null) || !float.IsFinite(deviceSize) || deviceSize <= 0f) return false;
         var resolvedKey = (glyph, BitConverter.SingleToInt32Bits(deviceSize));
-        if (_resolvedBitmaps.TryGetValue(resolvedKey, out var cached))
+        var resolvedSnap = Volatile.Read(ref _resolvedBitmaps);
+        if (resolvedSnap.TryGetValue(resolvedKey, out var cached))
         {
             if (!cached.Found) return false;
             if (cached.Bitmap is not null && !cached.Bitmap.IsDisposed)
@@ -313,8 +319,21 @@ internal sealed class ColorGlyphTables
                     bitmap.Height * s);
                 return true;
             }
-            if (_resolvedBitmaps.TryRemove(resolvedKey, out _))
-                System.Threading.Interlocked.Decrement(ref _resolvedBitmapCount);
+            lock (_bitmapLock)
+            {
+                var cur = _resolvedBitmaps;
+                if (cur.ContainsKey(resolvedKey))
+                {
+                    if (cur.Count <= 1)
+                        Volatile.Write(ref _resolvedBitmaps, s_emptyResolved);
+                    else
+                    {
+                        var next = new Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph>(cur);
+                        next.Remove(resolvedKey);
+                        Volatile.Write(ref _resolvedBitmaps, next);
+                    }
+                }
+            }
         }
 
         // 3. 检查 sbix / CBDT
@@ -323,16 +342,26 @@ internal sealed class ColorGlyphTables
                   || (_cbdt is not null && _cbdt.TryGetGlyph(glyph, deviceSize, out data));
         if (!found)
         {
-            if (System.Threading.Volatile.Read(ref _resolvedBitmapCount) < MaxCachedBitmapsPerFace
-                && _resolvedBitmaps.TryAdd(resolvedKey, new ResolvedBitmapGlyph(null, 0, 0, 0, found: false)))
-                System.Threading.Interlocked.Increment(ref _resolvedBitmapCount);
+            lock (_bitmapLock)
+            {
+                var cur = _resolvedBitmaps;
+                if (cur.Count < MaxCachedBitmapsPerFace && !cur.ContainsKey(resolvedKey))
+                {
+                    var next = new Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph>(cur.Count + 1);
+                    foreach (var kv in cur) next[kv.Key] = kv.Value;
+                    next[resolvedKey] = new ResolvedBitmapGlyph(null, 0, 0, 0, found: false);
+                    Volatile.Write(ref _resolvedBitmaps, next);
+                }
+            }
             return false;
         }
 
         var key = (glyph, data.Ppem, data.Kind);
-        bool evicted = false;
+        float topStrikeY = data.Kind == BitmapGlyphKind.Sbix ? -(data.OriginY) : -data.OriginY;
+        float ppem = data.Ppem > 0 ? data.Ppem : 1f;
         lock (_bitmapLock)
         {
+            bool evicted = false;
             if (!_bitmaps.TryGetValue(key, out bitmap) || (bitmap is not null && bitmap.IsDisposed))
             {
                 bitmap = DecodeBitmapGlyph(data);
@@ -345,25 +374,27 @@ internal sealed class ColorGlyphTables
                 _bitmaps[key] = bitmap;
                 _bitmapOrder.Enqueue(key);
             }
-        }
-        if (evicted)
-        {
-            _resolvedBitmaps.Clear();
-            System.Threading.Volatile.Write(ref _resolvedBitmapCount, 0);
-        }
-        if (bitmap is null || bitmap.IsDisposed) return false;
+            if (evicted)
+                Volatile.Write(ref _resolvedBitmaps, s_emptyResolved);
 
-        float topStrikeY = data.Kind == BitmapGlyphKind.Sbix
-            ? -(data.OriginY + bitmap.Height)
-            : -data.OriginY;
-        float ppem = data.Ppem > 0 ? data.Ppem : Math.Max(1, Math.Max(bitmap.Width, bitmap.Height));
-        if (System.Threading.Volatile.Read(ref _resolvedBitmapCount) >= MaxCachedBitmapsPerFace)
-        {
-            _resolvedBitmaps.Clear();
-            System.Threading.Volatile.Write(ref _resolvedBitmapCount, 0);
+            if (bitmap is null || bitmap.IsDisposed) return false;
+
+            topStrikeY = data.Kind == BitmapGlyphKind.Sbix
+                ? -(data.OriginY + bitmap.Height)
+                : -data.OriginY;
+            ppem = data.Ppem > 0 ? data.Ppem : Math.Max(1, Math.Max(bitmap.Width, bitmap.Height));
+
+            var cur = _resolvedBitmaps;
+            var next = cur.Count >= MaxCachedBitmapsPerFace
+                ? new Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph>(1)
+                : new Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph>(cur.Count + 1);
+            if (cur.Count < MaxCachedBitmapsPerFace)
+            {
+                foreach (var kv in cur) next[kv.Key] = kv.Value;
+            }
+            next[resolvedKey] = new ResolvedBitmapGlyph(bitmap, data.OriginX, topStrikeY, ppem, found: true);
+            Volatile.Write(ref _resolvedBitmaps, next);
         }
-        if (_resolvedBitmaps.TryAdd(resolvedKey, new ResolvedBitmapGlyph(bitmap, data.OriginX, topStrikeY, ppem, found: true)))
-            System.Threading.Interlocked.Increment(ref _resolvedBitmapCount);
         float scale = logicalSize / ppem;
         logicalDstRelativeToOrigin = new Rect(
             data.OriginX * scale,

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Platform;
@@ -425,7 +427,9 @@ internal sealed class MacPromiseStagingDirectory : IDisposable
     public static int SweepStaleDirectories(string baseRoot, TimeSpan staleAge, DateTimeOffset? utcNow = null)
     {
         if (string.IsNullOrWhiteSpace(baseRoot) || !Directory.Exists(baseRoot) || IsSymbolicLink(baseRoot)) return 0;
-        var now = utcNow ?? DateTimeOffset.UtcNow;
+        // 统一在 UTC DateTime 上相减，macOS 路径用 getattrlist 直接读 mtime，
+        // 避免 DirectoryInfo.LastWriteTimeUtc 内部经本地时区转换拉入整套 TimeZoneInfo / TimeSpanParse（~100 KB）。
+        var nowUtc = (utcNow ?? DateTimeOffset.UtcNow).UtcDateTime;
         int removed = 0;
         try
         {
@@ -438,8 +442,9 @@ internal sealed class MacPromiseStagingDirectory : IDisposable
                     if (separator <= 0 || !int.TryParse(name[..separator], out int pid) || pid <= 0
                         || !Guid.TryParseExact(name[(separator + 1)..], "N", out _) || IsSymbolicLink(entry))
                         continue;
-                    var info = new DirectoryInfo(entry);
-                    if (now - info.LastWriteTimeUtc >= staleAge)
+                    if (!TryGetDirectoryLastWriteTimeUtc(entry, out var lastWriteUtc))
+                        continue;
+                    if (nowUtc - lastWriteUtc >= staleAge)
                     {
                         Directory.Delete(entry, recursive: true);
                         removed++;
@@ -455,6 +460,71 @@ internal sealed class MacPromiseStagingDirectory : IDisposable
         }
         return removed;
     }
+
+    static bool TryGetDirectoryLastWriteTimeUtc(string path, out DateTime utc)
+    {
+#if NET6_0_OR_GREATER
+        if (OperatingSystem.IsMacOS())
+            return TryGetMacDirectoryLastWriteTimeUtc(path, out utc);
+#endif
+        utc = new DirectoryInfo(path).LastWriteTimeUtc;
+        return true;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MacAttrList
+    {
+        public ushort BitmapCount;
+        public ushort Reserved;
+        public uint CommonAttr;
+        public uint VolAttr;
+        public uint DirAttr;
+        public uint FileAttr;
+        public uint ForkAttr;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct MacObjTypeModTimeBuf
+    {
+        public uint Length;
+        public uint ObjType;
+        public long Sec;
+        public long Nsec;
+    }
+
+    static unsafe bool TryGetMacDirectoryLastWriteTimeUtc(string path, out DateTime utc)
+    {
+        const ushort AttrBitMapCount = 5;
+        const uint AttrCmnObjType = 0x00000008u;
+        const uint AttrCmnModTime = 0x00000400u;
+        const uint FsoptNoFollow = 0x00000001u;
+        const uint VDir = 2u;
+        const long UnixEpochTicks = 621355968000000000L;
+
+        utc = default;
+        byte[] utf8 = Encoding.UTF8.GetBytes(path + "\0");
+        var attrList = new MacAttrList
+        {
+            BitmapCount = AttrBitMapCount,
+            CommonAttr = AttrCmnObjType | AttrCmnModTime,
+        };
+        MacObjTypeModTimeBuf buf = default;
+        fixed (byte* pPath = utf8)
+        {
+            if (getattrlist(pPath, &attrList, &buf, (nuint)sizeof(MacObjTypeModTimeBuf), FsoptNoFollow) != 0)
+                return false;
+        }
+        if (buf.ObjType != VDir)
+            return false;
+        long ticks = UnixEpochTicks + buf.Sec * TimeSpan.TicksPerSecond + buf.Nsec / 100L;
+        if ((ulong)ticks > (ulong)DateTime.MaxValue.Ticks)
+            return false;
+        utc = new DateTime(ticks, DateTimeKind.Utc);
+        return true;
+    }
+
+    [DllImport("/usr/lib/libSystem.dylib", SetLastError = true)]
+    static extern unsafe int getattrlist(byte* path, MacAttrList* attrList, MacObjTypeModTimeBuf* attrBuf, nuint attrBufSize, uint options);
 
     static bool IsSymbolicLink(string path)
     {

@@ -159,9 +159,15 @@ internal sealed partial class RasterContext
             return area.Width >= count * 32 && (peakX < peakY || area.Width > area.Height && peakX <= peakY + samples / 16);
         }
 
-        readonly record struct CircleLayout(int Origin, int Extent, int Bands, int Items, int Commands, bool SplitX);
+        readonly record struct CircleLayout(int Origin, int Extent, int Bands, int Items, int Commands, bool SplitX)
+        {
+            public override string ToString() => nameof(CircleLayout);
+        }
         // Axis and radius alone determine bin membership; paint is read live.
-        readonly record struct Projection(float Axis, float Radius);
+        readonly record struct Projection(float Axis, float Radius)
+        {
+            public override string ToString() => nameof(Projection);
+        }
         CircleLayout _circleLayout;
         Projection[] _projections = [];
         int[] _circleLengths = [];

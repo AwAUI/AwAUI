@@ -32,7 +32,10 @@ internal readonly record struct DropShadowPass(int Input, int Input2, int Output
 internal readonly record struct GlassPass(int Input, int Output, float[] Params);
 
 /// <summary>计划中的一张中间图像：设备像素（或 1/<see cref="Scale"/> 分辨率）坐标中的矩形。第 0 张是滤镜的输入。</summary>
-internal readonly record struct FilterImage(PixelRect Rect, int Scale);
+internal readonly record struct FilterImage(PixelRect Rect, int Scale)
+{
+    public override string ToString() => nameof(FilterImage);
+}
 
 /// <summary>
 /// 计划中的一步（零装箱自定义 C# 15 Union）：各变体通过重叠负载共享内存，只暴露对应步骤的强类型字段。

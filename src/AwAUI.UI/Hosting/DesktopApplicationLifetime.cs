@@ -333,7 +333,7 @@ public sealed class DesktopApplicationLifetime : ApplicationLifetime, IWindowHos
         {
             if (!readyTcs.TrySetException(ex))
             {
-                try { Console.Error.WriteLine("[AwAUI.IndependentWindow] Unhandled exception: " + ex); } catch { }
+                try { ConsoleErrorWriter.WriteLine("[AwAUI.IndependentWindow] Unhandled exception: " + ex); } catch { }
             }
         }
         finally

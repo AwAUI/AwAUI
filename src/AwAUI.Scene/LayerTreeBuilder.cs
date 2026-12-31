@@ -101,7 +101,10 @@ public sealed class LayerTreeBuilder
     Dictionary<LayerId, LayerState> _previous = [];
     Dictionary<LayerId, LayerState> _next = [];
     LayerTreeResult? _lastResult;
-    readonly record struct LayerState(LayerNode Node, int Age);
+    readonly record struct LayerState(LayerNode Node, int Age)
+    {
+        public override string ToString() => nameof(LayerState);
+    }
 
     public LayerTreeBuilder(LayerBudget? budget = null) => _budget = budget ?? new LayerBudget();
 

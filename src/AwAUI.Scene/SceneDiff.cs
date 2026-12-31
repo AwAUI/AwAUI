@@ -164,8 +164,14 @@ public static class SceneDiff
         }
     }
 
-    readonly record struct NodeInfo(LayerNode Node, PixelRect DeviceBounds);
-    readonly record struct DeviceSpace(Matrix3x2 Matrix, Rect? Clip);
+    readonly record struct NodeInfo(LayerNode Node, PixelRect DeviceBounds)
+    {
+        public override string ToString() => nameof(NodeInfo);
+    }
+    readonly record struct DeviceSpace(Matrix3x2 Matrix, Rect? Clip)
+    {
+        public override string ToString() => nameof(DeviceSpace);
+    }
 
     static bool SameStructure(LayerNode old, LayerNode current)
     {

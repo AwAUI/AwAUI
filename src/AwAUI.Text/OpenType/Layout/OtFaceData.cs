@@ -6,7 +6,10 @@ using AwAUI.Unicode;
 namespace AwAUI.Text.OpenType.Layout;
 
 /// <summary>命中的 FeatureVariations 记录：序号 + 1，0 表示没有（default 即两张表都没有）。</summary>
-internal readonly record struct FeatureVariationIndices(int Gsub, int Gpos);
+internal readonly record struct FeatureVariationIndices(int Gsub, int Gpos)
+{
+    public override string ToString() => nameof(FeatureVariationIndices);
+}
 
 /// <summary>一个字型的 OpenType 布局数据（GDEF / GSUB / GPOS / kern）与整形计划缓存。损坏的表视为不存在。线程安全。</summary>
 internal sealed class OtFaceData
@@ -56,7 +59,10 @@ internal sealed class OtFaceData
         }
     }
 
-    readonly record struct PlanKey(Script Script, uint Lang, bool Rtl, string? Features, FeatureVariationIndices Variations);
+    readonly record struct PlanKey(Script Script, uint Lang, bool Rtl, string? Features, FeatureVariationIndices Variations)
+    {
+        public override string ToString() => nameof(PlanKey);
+    }
 
     [ThreadStatic] static OtFaceData? t_lastData;
     [ThreadStatic] static PlanKey t_lastKey;

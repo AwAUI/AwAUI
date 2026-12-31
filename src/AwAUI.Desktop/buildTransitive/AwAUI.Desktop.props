@@ -125,11 +125,15 @@
                                     Value="false"
                                     Trim="true"
                                     Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Rhi.Metal.RuntimeShaderCompilation.Enabled')))" />
-    <!-- macOS 后端的内部错误直接写标准错误，不经过 Console.Error（Console.SetError 收不到），以便裁掉 System.Console -->
+    <!-- 桌面宿主与 macOS 后端的内部错误直接写标准错误，不经过 Console.Error（Console.SetError 收不到），以便裁掉 System.Console -->
     <RuntimeHostConfigurationOption Include="AwAUI.MacOS.ConsoleError.Enabled"
                                     Value="false"
                                     Trim="true"
                                     Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.MacOS.ConsoleError.Enabled')))" />
+    <RuntimeHostConfigurationOption Include="AwAUI.Desktop.ConsoleError.Enabled"
+                                    Value="false"
+                                    Trim="true"
+                                    Condition="!('@(RuntimeHostConfigurationOption)' != '' and $([System.String]::Copy('@(RuntimeHostConfigurationOption)').Contains('AwAUI.Desktop.ConsoleError.Enabled')))" />
     <!-- 极限体积预设不保留无窗口调试后端，需开启时传 -p:AwAUIHeadless=true -->
     <RuntimeHostConfigurationOption Include="AwAUI.Desktop.Headless.Enabled"
                                     Value="false"

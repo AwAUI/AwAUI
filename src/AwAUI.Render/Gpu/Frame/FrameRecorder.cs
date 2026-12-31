@@ -204,7 +204,10 @@ internal sealed partial class FrameRecorder
     const int MaxTransformedShadows = 24;
     const int TransformedShadowEvictFrames = 8;
     readonly List<TransformedShadow> _transformedShadows = new();
-    readonly record struct TransformedShadow(ShadowRasterizer.CacheKey Key, PixelRect LocalBounds, AtlasSlot Slot, long Frame);
+    readonly record struct TransformedShadow(ShadowRasterizer.CacheKey Key, PixelRect LocalBounds, AtlasSlot Slot, long Frame)
+    {
+        public override string ToString() => nameof(TransformedShadow);
+    }
     readonly List<NestedRoundClipEntry> _nestedRoundClips = new();
     readonly List<NestedMaskRoundClipEntry> _nestedMaskRoundClips = new();
     readonly List<BackdropClipEntry> _backdropClips = new();
@@ -219,7 +222,10 @@ internal sealed partial class FrameRecorder
         float OuterAaFlag,
         RoundRect InnerShape,
         Matrix3x2 InnerCtm,
-        bool InnerAa);
+        bool InnerAa)
+    {
+        public override string ToString() => nameof(NestedRoundClipKey);
+    }
 
     struct NestedRoundClipEntry
     {
@@ -237,7 +243,10 @@ internal sealed partial class FrameRecorder
         PixelRect OuterMaskRect,
         RoundRect InnerShape,
         Matrix3x2 InnerCtm,
-        bool InnerAa);
+        bool InnerAa)
+    {
+        public override string ToString() => nameof(NestedMaskRoundClipKey);
+    }
 
     struct NestedMaskRoundClipEntry
     {
@@ -246,8 +255,14 @@ internal sealed partial class FrameRecorder
         public long LastUsed;
     }
 
-    readonly record struct BackdropClipKey(RoundRect Shape, Matrix3x2 Transform, PixelRect OuterBounds, bool AntiAlias);
-    readonly record struct BackdropClipEntry(BackdropClipKey Key, PixelRect MaskRect, AtlasSlot Slot, long LastUsed);
+    readonly record struct BackdropClipKey(RoundRect Shape, Matrix3x2 Transform, PixelRect OuterBounds, bool AntiAlias)
+    {
+        public override string ToString() => nameof(BackdropClipKey);
+    }
+    readonly record struct BackdropClipEntry(BackdropClipKey Key, PixelRect MaskRect, AtlasSlot Slot, long LastUsed)
+    {
+        public override string ToString() => nameof(BackdropClipEntry);
+    }
 
     struct ShadowSlotEntry
     {
