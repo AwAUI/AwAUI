@@ -196,16 +196,27 @@ internal readonly struct ImageKey : IEquatable<ImageKey>
 /// </summary>
 internal sealed class ImageLruCache<T> where T : class
 {
-    sealed class Entry
+    class KeyNode : IEquatable<KeyNode>
     {
         public ImageKey Key;
+
+        public bool Equals(KeyNode? other) => other is not null && Key.Equals(other.Key);
+
+        public override bool Equals(object? obj) => obj is KeyNode other && Key.Equals(other.Key);
+
+        public override int GetHashCode() => Key.GetHashCode();
+    }
+
+    sealed class Entry : KeyNode
+    {
         public T Value = null!;
         public long Bytes;
         public long Frame;
         public Entry? Prev, Next;
     }
 
-    readonly Dictionary<ImageKey, Entry> _map = new();
+    readonly Dictionary<KeyNode, Entry> _map = new();
+    readonly KeyNode _probe = new();
     readonly Action<T>? _dispose;
     Entry? _head, _tail;
     long _frame;
@@ -254,23 +265,28 @@ internal sealed class ImageLruCache<T> where T : class
 
     public bool TryGet(in ImageKey key, out T value)
     {
-        if (_map.TryGetValue(key, out var e))
+        _probe.Key = key;
+        if (_map.TryGetValue(_probe, out var e))
         {
+            _probe.Key = default;
             e.Frame = _frame;
             MoveToFront(e);
             value = e.Value;
             return true;
         }
+        _probe.Key = default;
         value = null!;
         return false;
     }
 
     public void Add(in ImageKey key, T value, long bytes)
     {
-        if (_map.TryGetValue(key, out var old)) Remove(old);
+        _probe.Key = key;
+        if (_map.TryGetValue(_probe, out var old)) Remove(old);
+        _probe.Key = default;
         Shrink(Math.Max(0, BudgetBytes - bytes));
         var e = new Entry { Key = key, Value = value, Bytes = bytes, Frame = _frame };
-        _map[key] = e;
+        _map[e] = e;
         Bytes += bytes;
         Builds++;
         MoveToFront(e);
@@ -310,7 +326,7 @@ internal sealed class ImageLruCache<T> where T : class
     void Remove(Entry e)
     {
         Unlink(e);
-        _map.Remove(e.Key);
+        _map.Remove(e);
         Bytes -= e.Bytes;
         _dispose?.Invoke(e.Value);
     }

@@ -36,6 +36,15 @@ internal struct ValueReader
         set => _i = value;
     }
 
+    // 函数和块各自是单个组件，只有顶层逗号分隔列表。简写各列共用一次计数。
+    public readonly int CommaListLength()
+    {
+        int length = 1;
+        for (int i = _i; i < _count; i++)
+            if (At(i) is CssToken { Type: CssTokenType.Comma }) length++;
+        return length;
+    }
+
     public void SkipWhitespace()
     {
         while (_i < _count && At(_i) is CssToken { Type: CssTokenType.Whitespace }) _i++;

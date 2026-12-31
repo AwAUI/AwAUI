@@ -28,15 +28,17 @@ public closed class CssRule
 public sealed class CssDeclaration
 {
     IReadOnlyList<CssComponentValue>? _value;
+    // 声明起点恒为属性名起点，不重复保存位置；末尾可能包含 !important。
+    readonly SourcePosition _end;
 
     internal CssDeclaration(string name, IReadOnlyList<CssComponentValue> value, bool important, string valueText,
-        SourceRange range, SourceRange nameRange, SourceRange valueRange)
+        SourcePosition end, SourceRange nameRange, SourceRange valueRange)
     {
         Name = name;
         _value = value;
         Important = important;
         ValueText = valueText;
-        Range = range;
+        _end = end;
         NameRange = nameRange;
         ValueRange = valueRange;
     }
@@ -59,7 +61,7 @@ public sealed class CssDeclaration
     public string ValueText { get; }
 
     /// <summary>从属性名到值（含 <c>!important</c>）末尾的区间，不含分号。</summary>
-    public SourceRange Range { get; }
+    public SourceRange Range => new(NameRange.Start, _end);
 
     public SourceRange NameRange { get; }
 

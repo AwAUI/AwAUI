@@ -20,18 +20,11 @@ internal sealed class CssSourceText
     {
         Original = original ?? throw new ArgumentNullException(nameof(original));
         _bom = original.Length > 0 && original[0] == '﻿' ? 1 : 0;
-        int lines = 1;
-        bool needsCopy = false;
-        for (int i = _bom; i < original.Length; i++)
-        {
-            char c = original[i];
-            if (c == '\n') lines++;
-            if (c == '\r' || c == '\f' || c == '\0') { needsCopy = true; break; }
-        }
-
-        if (!needsCopy)
+        var input = original.AsSpan(_bom);
+        if (input.IndexOfAny('\r', '\f', '\0') < 0)
         {
             Text = _bom == 0 ? original : original.Substring(1);
+            int lines = 1 + input.Count('\n');
             _lineStarts = lines == 1 ? SingleLine : new int[lines];
             for (int i = 1; i < lines; i++)
                 _lineStarts[i] = Text.IndexOf('\n', _lineStarts[i - 1]) + 1;
@@ -119,12 +112,21 @@ internal sealed class CssSourceText
 
     public SourceRange GetRange(int start, int end)
     {
-        int line = FindLine(start);
-        var a = new SourcePosition(ToOriginalOffset(start), line + 1, start - _lineStarts[line] + 1);
-        // 绝大多数记号不跨行：终点与起点同一行时免去第二次查找
-        if (line + 1 >= _lineStarts.Length || end < _lineStarts[line + 1])
-            return new SourceRange(a, new SourcePosition(ToOriginalOffset(end), line + 1, end - _lineStarts[line] + 1));
-        return new SourceRange(a, GetPosition(end));
+        // 常见内联样式没有换行和 CRLF 映射；BOM 只占原始偏移，不占列号。
+        if (ReferenceEquals(_lineStarts, SingleLine))
+            return new SourceRange(new SourcePosition(start + _bom, 1, start + 1), new SourcePosition(end + _bom, 1, end + 1));
+        // 连续读取的记号大都仍在上一次的位置所在行。CRLF 需要独立的原始偏移映射。
+        int line = _lineHint;
+        if (line + 1 < _lineStarts.Length && _lineStarts[line + 1] <= start)
+        {
+            line++;
+            _lineHint = line;
+        }
+        int first = _lineStarts[line];
+        if (_removedCr is null && first <= start && (line + 1 == _lineStarts.Length || end < _lineStarts[line + 1]))
+            return new SourceRange(new SourcePosition(start + _bom, line + 1, start - first + 1),
+                new SourcePosition(end + _bom, line + 1, end - first + 1));
+        return new SourceRange(GetPosition(start), GetPosition(end));
     }
 
     int FindLine(int p)

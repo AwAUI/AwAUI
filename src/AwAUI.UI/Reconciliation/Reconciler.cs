@@ -30,7 +30,6 @@ internal sealed class Reconciler
     // 因此用栈而不是单个共享实例，任何嵌套深度都拿到独立的一份。
     readonly Stack<Dictionary<MatchKey, Fiber>> _keyedPool = new();
     readonly Stack<Dictionary<Type, int>> _ordinalPool = new();
-    readonly HashSet<MatchKey> _mountSeenKeys = new();
     HashSet<Type>? _reportedMissingGlue;
 
     public Reconciler(UIRoot root) => _root = root;
@@ -461,7 +460,7 @@ internal sealed class Reconciler
             }
             return;
         }
-        HashSet<MatchKey>? seen = null;
+        Dictionary<MatchKey, Fiber>? seen = null;
         try
         {
             for (int i = 0; i < count; i++)
@@ -470,13 +469,14 @@ internal sealed class Reconciler
                 if (n.Key is null) continue;
                 if (seen is null)
                 {
-                    seen = _mountSeenKeys.Count == 0 ? _mountSeenKeys : new HashSet<MatchKey>();
+                    // 重入时单独租用；仅检查键，复用 MatchHashed 的字典和容量。
+                    seen = RentKeyedMap();
 #if !NETSTANDARD2_0
                     seen.EnsureCapacity(count);
 #endif
                 }
                 var type = n.MatchType;
-                if (!seen.Add(new MatchKey(type, n.Key, -1)))
+                if (!seen.TryAdd(new MatchKey(type, n.Key, -1), parent))
                 {
                     parent.HadDuplicateKeys = true;
                     ReportDuplicateKey(type, n.Key, owner);
@@ -485,8 +485,7 @@ internal sealed class Reconciler
         }
         finally
         {
-            if (ReferenceEquals(seen, _mountSeenKeys))
-                _mountSeenKeys.Clear();
+            if (seen is not null) ReturnKeyedMap(seen);
         }
     }
 
@@ -1017,7 +1016,7 @@ internal sealed class Reconciler
                     }
                 }
 
-                // 已有元素的旧位置：若所有保留项已经单调递增（追加 / 头插 / 中间插删占 95%+），完全跳过 LIS 与 positions/keep 租借
+                // 已有元素的旧位置：若所有保留项已经单调递增（追加 / 头插 / 中间插删占 95%+），完全跳过 LIS 与 positions 租借
                 int n = desired.Count;
                 byte[]? rentedKinds = null;
                 Span<byte> kinds = n <= 128
@@ -1051,31 +1050,20 @@ internal sealed class Reconciler
                     if (!monotonic)
                     {
                         int[]? rentedPos = null;
-                        bool[]? rentedKeep = null;
                         Span<int> positions = n <= 128
                             ? stackalloc int[n]
                             : (rentedPos = ArrayPool<int>.Shared.Rent(n)).AsSpan(0, n);
-                        Span<bool> keep = n <= 128
-                            ? stackalloc bool[n]
-                            : (rentedKeep = ArrayPool<bool>.Shared.Rent(n)).AsSpan(0, n);
                         try
                         {
                             for (int i = 0; i < n; i++)
                                 positions[i] = kinds[i] == 0 ? desired[i]._index : -1;
-                            Lis.Compute(positions, keep);
-                            for (int i = 0; i < n; i++)
-                            {
-                                if (kinds[i] == 0 && !keep[i])
-                                {
-                                    kinds[i] = 2;
-                                    anyMoved = true;
-                                }
-                            }
+                            // 旧位置已确认存在逆序，至少一个现有子节点需要移动。
+                            Lis.MarkMoves(positions, kinds);
+                            anyMoved = true;
                         }
                         finally
                         {
                             if (rentedPos is not null) ArrayPool<int>.Shared.Return(rentedPos);
-                            if (rentedKeep is not null) ArrayPool<bool>.Shared.Return(rentedKeep);
                         }
                     }
 

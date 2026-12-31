@@ -169,7 +169,7 @@ internal sealed class BackgroundPositionListValue : CssValue
     /// <summary>不依赖上下文时预先算好的计算值。</summary>
     public CssList<LengthPercentage>? Computed { get; }
 
-    public override string ToString() => BackgroundParsers.Join(Items, static n => n.ToString()!);
+    public override string ToString() => BackgroundParsers.Join(Items);
 }
 
 /// <summary><c>background-size</c> 一个图层的指定值。</summary>
@@ -244,7 +244,7 @@ internal sealed class BackgroundSizeListValue : CssValue
         }
     }
 
-    public override string ToString() => BackgroundParsers.Join(Items, static s => s.ToString());
+    public override string ToString() => BackgroundParsers.Join(Items);
 }
 
 /// <summary>
@@ -259,45 +259,28 @@ internal static class BackgroundParsers
     /// <summary>预计算不依赖上下文的值时用的长度上下文（只含绝对长度与百分比，不读取其中的字体与视口）。</summary>
     internal static LengthContext NeutralContext => new(16, 16, new CssEnvironment());
 
-    internal static string Join<T>(IReadOnlyList<T> items, Func<T, string> format)
+    internal static string Join<T>(T[] items) where T : notnull
     {
         var sb = new StringBuilder();
-        for (int i = 0; i < items.Count; i++)
+        for (int i = 0; i < items.Length; i++)
         {
             if (i > 0) sb.Append(", ");
-            sb.Append(format(items[i]));
+            sb.Append(items[i].ToString());
         }
         return sb.ToString();
     }
 
-    delegate bool ItemParser<T>(ref ValueReader r, out T item);
+    public static CssValue? PositionX(ref ValueReader r) => PositionList(ref r, horizontal: true);
+    public static CssValue? PositionY(ref ValueReader r) => PositionList(ref r, horizontal: false);
 
-    static List<T>? List<T>(ref ValueReader r, ItemParser<T> item)
+    static CssValue? PositionList(ref ValueReader r, bool horizontal)
     {
-        var list = new List<T>();
-        while (true)
-        {
-            if (!item(ref r, out var x) || list.Count >= MaxItems) return null;
-            list.Add(x);
-            if (r.AtEnd) return list;
-            if (!r.TryComma()) return null;
-        }
-    }
-
-    // ------------------------------------------------------------ position
-
-    /// <summary><c>background-position-x: [ center | [ [ left | right | x-start | x-end ]? &lt;length-percentage&gt;? ]! ]#</c></summary>
-    public static CssValue? PositionX(ref ValueReader r)
-    {
-        var items = List(ref r, static (ref ValueReader x, out CalcNode n) => Axis(ref x, horizontal: true, out n));
-        return items is null ? null : new BackgroundPositionListValue(items.ToArray());
-    }
-
-    /// <summary><c>background-position-y: [ center | [ [ top | bottom | y-start | y-end ]? &lt;length-percentage&gt;? ]! ]#</c></summary>
-    public static CssValue? PositionY(ref ValueReader r)
-    {
-        var items = List(ref r, static (ref ValueReader x, out CalcNode n) => Axis(ref x, horizontal: false, out n));
-        return items is null ? null : new BackgroundPositionListValue(items.ToArray());
+        int count = r.CommaListLength();
+        if (count > MaxItems) return null;
+        var items = new CalcNode[count];
+        for (int i = 0; i < count; i++)
+            if ((i != 0 && !r.TryComma()) || !Axis(ref r, horizontal, out items[i])) return null;
+        return r.AtEnd ? new BackgroundPositionListValue(items) : null;
     }
 
     /// <summary>
@@ -448,8 +431,12 @@ internal static class BackgroundParsers
     /// <summary><c>&lt;bg-size&gt;# = [ &lt;length-percentage [0,∞]&gt; | auto ]{1,2} | cover | contain</c></summary>
     public static CssValue? SizeList(ref ValueReader r)
     {
-        var items = List<SpecifiedBackgroundSize>(ref r, Size);
-        return items is null ? null : new BackgroundSizeListValue(items.ToArray());
+        int count = r.CommaListLength();
+        if (count > MaxItems) return null;
+        var items = new SpecifiedBackgroundSize[count];
+        for (int i = 0; i < count; i++)
+            if ((i != 0 && !r.TryComma()) || !Size(ref r, out items[i])) return null;
+        return r.AtEnd ? new BackgroundSizeListValue(items) : null;
     }
 
     internal static bool Size(ref ValueReader r, out SpecifiedBackgroundSize size)
@@ -480,8 +467,12 @@ internal static class BackgroundParsers
     /// <summary><c>&lt;repeat-style&gt;# = repeat-x | repeat-y | [ repeat | space | round | no-repeat ]{1,2}</c></summary>
     public static CssValue? RepeatList(ref ValueReader r)
     {
-        var items = List<CssBackgroundRepeat>(ref r, Repeat);
-        return items is null ? null : new PrecomputedValue<CssList<CssBackgroundRepeat>>(new CssList<CssBackgroundRepeat>(items.ToArray()));
+        int count = r.CommaListLength();
+        if (count > MaxItems) return null;
+        var items = new CssBackgroundRepeat[count];
+        for (int i = 0; i < count; i++)
+            if ((i != 0 && !r.TryComma()) || !Repeat(ref r, out items[i])) return null;
+        return r.AtEnd ? new PrecomputedValue<CssList<CssBackgroundRepeat>>(new CssList<CssBackgroundRepeat>(items)) : null;
     }
 
     internal static bool Repeat(ref ValueReader r, out CssBackgroundRepeat repeat)
@@ -561,14 +552,17 @@ internal static partial class Shorthands
     public static bool Background(IReadOnlyList<CssComponentValue> value, List<PropertyValue> output, CssPropertyId[] longhands)
     {
         var r = new ValueReader(value);
-        var layers = new List<SpecifiedImage?>();
-        var xs = new List<CalcNode>();
-        var ys = new List<CalcNode>();
-        var sizes = new List<SpecifiedBackgroundSize>();
-        var repeats = new List<CssBackgroundRepeat>();
-        var attachments = new List<CssBackgroundAttachment>();
-        var origins = new List<CssBackgroundOrigin>();
-        var clips = new List<CssBackgroundClip>();
+        int length = r.CommaListLength();
+        if (length > 1024) return false;
+        int index = 0;
+        var layers = new SpecifiedImage?[length];
+        var xs = new CalcNode[length];
+        var ys = new CalcNode[length];
+        var sizes = new SpecifiedBackgroundSize[length];
+        var repeats = new CssBackgroundRepeat[length];
+        var attachments = new CssBackgroundAttachment[length];
+        var origins = new CssBackgroundOrigin[length];
+        var clips = new CssBackgroundClip[length];
         CssColor? color = null;
         bool dependent = false;
         while (true)
@@ -616,7 +610,7 @@ internal static partial class Shorthands
                 }
                 return false;
             }
-            if (!any || layers.Count >= 1024) return false;
+            if (!any) return false;
             // 盒关键字：一个时 origin 与 clip 相同（text 只设置 clip），两个时依次为 origin、clip
             var origin = CssBackgroundOrigin.PaddingBox;
             var clip = CssBackgroundClip.BorderBox;
@@ -635,14 +629,15 @@ internal static partial class Shorthands
                 }
             }
             dependent |= image?.IsContextDependent ?? false;
-            layers.Add(image);
-            xs.Add(px ?? CalcLeaf.Percent(0));
-            ys.Add(py ?? CalcLeaf.Percent(0));
-            sizes.Add(size);
-            repeats.Add(repeat ?? CssBackgroundRepeat.Repeat);
-            attachments.Add(attachment ?? CssBackgroundAttachment.Scroll);
-            origins.Add(origin);
-            clips.Add(clip);
+            layers[index] = image;
+            xs[index] = px ?? CalcLeaf.Percent(0);
+            ys[index] = py ?? CalcLeaf.Percent(0);
+            sizes[index] = size;
+            repeats[index] = repeat ?? CssBackgroundRepeat.Repeat;
+            attachments[index] = attachment ?? CssBackgroundAttachment.Scroll;
+            origins[index] = origin;
+            clips[index] = clip;
+            index++;
             if (r.AtEnd) break;
             if (!r.TryComma()) return false;
             // 颜色只能出现在最后一层
@@ -651,20 +646,20 @@ internal static partial class Shorthands
         ImageList? computed = null;
         if (!dependent)
         {
-            var arr = new CssImage?[layers.Count];
+            var arr = new CssImage?[layers.Length];
             var ctx = BackgroundParsers.NeutralContext;
             for (int i = 0; i < arr.Length; i++) arr[i] = layers[i]?.Compute(ctx);
             computed = arr.Length == 1 && arr[0] is null ? ImageList.None : new ImageList(arr);
         }
         output.Add(new PropertyValue(longhands[0], color is { } col ? new ColorValue(col) : CssWideKeywordValue.Initial));
-        output.Add(new PropertyValue(longhands[1], new ImageListValue(layers.ToArray(), computed)));
-        output.Add(new PropertyValue(longhands[2], new BackgroundPositionListValue(xs.ToArray())));
-        output.Add(new PropertyValue(longhands[3], new BackgroundPositionListValue(ys.ToArray())));
-        output.Add(new PropertyValue(longhands[4], new BackgroundSizeListValue(sizes.ToArray())));
-        output.Add(new PropertyValue(longhands[5], new PrecomputedValue<CssList<CssBackgroundRepeat>>(new CssList<CssBackgroundRepeat>(repeats.ToArray()))));
-        output.Add(new PropertyValue(longhands[6], new PrecomputedValue<CssList<CssBackgroundAttachment>>(new CssList<CssBackgroundAttachment>(attachments.ToArray()))));
-        output.Add(new PropertyValue(longhands[7], new PrecomputedValue<CssList<CssBackgroundOrigin>>(new CssList<CssBackgroundOrigin>(origins.ToArray()))));
-        output.Add(new PropertyValue(longhands[8], new PrecomputedValue<CssList<CssBackgroundClip>>(new CssList<CssBackgroundClip>(clips.ToArray()))));
+        output.Add(new PropertyValue(longhands[1], new ImageListValue(layers, computed)));
+        output.Add(new PropertyValue(longhands[2], new BackgroundPositionListValue(xs)));
+        output.Add(new PropertyValue(longhands[3], new BackgroundPositionListValue(ys)));
+        output.Add(new PropertyValue(longhands[4], new BackgroundSizeListValue(sizes)));
+        output.Add(new PropertyValue(longhands[5], new PrecomputedValue<CssList<CssBackgroundRepeat>>(new CssList<CssBackgroundRepeat>(repeats))));
+        output.Add(new PropertyValue(longhands[6], new PrecomputedValue<CssList<CssBackgroundAttachment>>(new CssList<CssBackgroundAttachment>(attachments))));
+        output.Add(new PropertyValue(longhands[7], new PrecomputedValue<CssList<CssBackgroundOrigin>>(new CssList<CssBackgroundOrigin>(origins))));
+        output.Add(new PropertyValue(longhands[8], new PrecomputedValue<CssList<CssBackgroundClip>>(new CssList<CssBackgroundClip>(clips))));
         return true;
     }
 }

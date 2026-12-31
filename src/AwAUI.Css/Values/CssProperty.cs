@@ -1,7 +1,6 @@
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
-using AwAUI.Css.Syntax;
+using System.Text;
 
 namespace AwAUI.Css.Values;
 
@@ -89,22 +88,41 @@ public sealed class CssProperty
 /// <summary>属性表：按 ID 或名称查找属性元数据，以及未支持属性的提示。</summary>
 public static partial class CssProperties
 {
-    static readonly FrozenDictionary<string, CssProperty> s_byName;
-    static readonly FrozenDictionary<string, CssProperty>.AlternateLookup<ReadOnlySpan<char>> s_byNameSpan;
-    static FrozenDictionary<string, int>? s_plannedByName;
-
-    // 字段初始化器分布在多个分部文件中，跨文件的初始化顺序不确定；依赖 s_all 的索引放在静态构造函数里
-    static CssProperties()
+    static CssProperty[] BuildAllProperties(string[] names, string initialsBlob, ReadOnlySpan<byte> meta, ReadOnlySpan<byte> longhandPool)
     {
-        s_byName = BuildNameIndex();
-        s_byNameSpan = s_byName.GetAlternateLookup<ReadOnlySpan<char>>();
-    }
-
-    static FrozenDictionary<string, CssProperty> BuildNameIndex()
-    {
-        var map = new Dictionary<string, CssProperty>(s_all.Length, StringComparer.Ordinal);
-        foreach (var p in s_all) map.Add(p.Name, p);
-        return map.ToFrozenDictionary(StringComparer.Ordinal);
+        var initials = initialsBlob.Split('\0');
+        var all = new CssProperty[Count];
+        for (int i = 0; i < Count; i++)
+        {
+            int o = i * 8;
+            byte flags = meta[o];
+            bool inherited = (flags & 1) != 0;
+            var animatable = (CssAnimatable)((flags >> 1) & 3);
+            int phase = flags >> 3;
+            var affects = (StyleDifference)meta[o + 1];
+            byte groupByte = meta[o + 2];
+            CssPropertyGroup? group = groupByte == 0xFF ? null : (CssPropertyGroup)groupByte;
+            int lhStart = meta[o + 4] | (meta[o + 5] << 8);
+            int lhCount = meta[o + 6] | (meta[o + 7] << 8);
+            CssPropertyId[] longhands;
+            if (lhCount == 0)
+            {
+                longhands = Array.Empty<CssPropertyId>();
+            }
+            else
+            {
+                longhands = new CssPropertyId[lhCount];
+                int pOff = lhStart * 2;
+                for (int j = 0; j < lhCount; j++)
+                {
+                    int idx = pOff + j * 2;
+                    longhands[j] = (CssPropertyId)(longhandPool[idx] | (longhandPool[idx + 1] << 8));
+                }
+            }
+            string? initial = i < LonghandCount ? initials[i] : null;
+            all[i] = new CssProperty((CssPropertyId)i, names[i], inherited, animatable, affects, group, phase, initial, longhands);
+        }
+        return all;
     }
 
     /// <summary>全部属性（长属性在前），下标即 <see cref="CssPropertyId"/>。</summary>
@@ -116,58 +134,37 @@ public static partial class CssProperties
     public static bool TryGet(string name, out CssProperty property)
     {
         if (name is null) throw new ArgumentNullException(nameof(name));
-        if (s_byName.TryGetValue(name, out property!)) return true;
-        return TryGetLowerSpan(s_byNameSpan, name, out property!);
+        int index = IndexOf(name);
+        property = index >= 0 ? s_all[index] : null!;
+        return index >= 0;
     }
 
-    internal static bool TryGetLowerSpan<TValue>(FrozenDictionary<string, TValue>.AlternateLookup<ReadOnlySpan<char>> lookup, ReadOnlySpan<char> text, out TValue value)
-    {
-        if (text.Length > 64)
-        {
-            value = default!;
-            return false;
-        }
-        bool hasUpper = false;
-        for (int i = 0; i < text.Length; i++)
-        {
-            if ((uint)(text[i] - 'A') <= ('Z' - 'A')) { hasUpper = true; break; }
-        }
-        if (!hasUpper)
-        {
-            value = default!;
-            return false;
-        }
-        Span<char> lower = stackalloc char[text.Length];
-        for (int i = 0; i < text.Length; i++)
-        {
-            char c = text[i];
-            lower[i] = (uint)(c - 'A') <= ('Z' - 'A') ? (char)(c | 0x20) : c;
-        }
-        return lookup.TryGetValue(lower, out value!);
-    }
+    // 内省元数据和样式引擎使用相同的清单顺序，下标即 CssPropertyId。
+    internal static int IndexOf(ReadOnlySpan<char> name) => CssNameIndex.Find(name, s_names, NameSlots);
 
     /// <summary>属性是否在清单中计划于后续某期支持；返回期号。</summary>
     public static bool TryGetPlannedPhase(string name, out int phase)
     {
-        var map = s_plannedByName;
-        if (map is null)
+        ArgumentNullException.ThrowIfNull(name);
+        foreach (var item in s_planned)
         {
-            var dict = new Dictionary<string, int>(StringComparer.Ordinal);
-            foreach (var (n, p) in s_planned) dict[n] = p;
-            map = dict.ToFrozenDictionary(StringComparer.Ordinal);
-            s_plannedByName = map;
+            if (Ascii.EqualsIgnoreCase(name, item.Name))
+            {
+                phase = item.Phase;
+                return true;
+            }
         }
-        if (map.TryGetValue(name, out phase)) return true;
-        return TryGetLowerSpan(map.GetAlternateLookup<ReadOnlySpan<char>>(), name, out phase);
+        phase = 0;
+        return false;
     }
 
     /// <summary>明确不支持的属性及其替代写法。</summary>
     public static bool TryGetUnsupportedHint(string name, out string hint)
     {
-        var lower = CssSerializer.ToAsciiLower(name);
+        ArgumentNullException.ThrowIfNull(name);
         foreach (var (n, h) in s_unsupported)
         {
-            if (n == lower)
+            if (Ascii.EqualsIgnoreCase(name, n))
             {
                 hint = h;
                 return true;
@@ -181,84 +178,70 @@ public static partial class CssProperties
     public static string? SuggestName(string name)
     {
         if (name is null) throw new ArgumentNullException(nameof(name));
-        // 名称过长时不做建议：编辑距离是 O(n·m)，攻击者可控的超长名称不应放大开销
+        // 与属性表的长度上限一致，查询串的每个 UTF-16 码元占一位。
         if (name.Length == 0 || name.Length > 64) return null;
-        var lower = CssSerializer.ToAsciiLower(name);
-        string? best = null;
-        int bestDistance = int.MaxValue;
-        int limit = Math.Max(2, lower.Length / 3);
-        Span<int> row = stackalloc int[66];
-        foreach (var p in s_all)
+        Span<ulong> matches = stackalloc ulong[128];
+        matches.Clear();
+        for (int i = 0; i < name.Length; i++)
         {
-            if (Math.Abs(p.Name.Length - lower.Length) > limit || p.Name.Length > 64) continue;
-            int d = EditDistance(lower, p.Name, row, limit);
-            if (d < bestDistance)
+            char c = name[i];
+            if ((uint)(c - 'A') <= 'Z' - 'A') c = (char)(c | 32);
+            // 清单只有小写 ASCII 名称。非 ASCII 码元仍占一位，但永远不能匹配。
+            if (c < matches.Length) matches[c] |= 1UL << i;
+        }
+
+        string? best = null;
+        int bestDistance = Math.Max(2, name.Length / 3) + 1;
+        foreach (string candidate in s_names)
+        {
+            // 严格更近才更新，在等距时保留清单中的第一个属性。
+            if (Math.Abs(candidate.Length - name.Length) >= bestDistance) continue;
+            int distance = EditDistance(matches, name.Length, candidate);
+            if (distance < bestDistance)
             {
-                bestDistance = d;
-                best = p.Name;
+                bestDistance = distance;
+                best = candidate;
+                if (distance == 0) break;
             }
         }
-        return bestDistance <= limit ? best : null;
+        return best;
     }
 
-    /// <summary>Levenshtein 距离（两行滚动），超过 <paramref name="limit"/> 时提前返回。</summary>
-    internal static int EditDistance(string a, string b, Span<int> scratch, int limit)
+    // Myers 位向量 Levenshtein：positive / negative 分别记录当前列相邻行的 +1 / -1。
+    // 每次推进一列，最高有效位决定最后一行的距离增量。加法的进位（含回绕）是算法的一部分。
+    static int EditDistance(ReadOnlySpan<ulong> matches, int length, string candidate)
     {
-        var prev = scratch.Slice(0, b.Length + 1);
-        Span<int> cur = stackalloc int[b.Length + 1];
-        for (int j = 0; j <= b.Length; j++) prev[j] = j;
-        for (int i = 1; i <= a.Length; i++)
+        ulong positive = ulong.MaxValue, negative = 0;
+        ulong last = 1UL << (length - 1);
+        int distance = length;
+        foreach (char c in candidate)
         {
-            cur[0] = i;
-            int rowMin = cur[0];
-            for (int j = 1; j <= b.Length; j++)
-            {
-                int cost = a[i - 1] == b[j - 1] ? 0 : 1;
-                int v = Math.Min(Math.Min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + cost);
-                cur[j] = v;
-                if (v < rowMin) rowMin = v;
-            }
-            if (rowMin > limit) return int.MaxValue;
-            cur.CopyTo(prev);
+            ulong equal = matches[c];
+            ulong vertical = equal | negative;
+            ulong horizontal = (unchecked((equal & positive) + positive) ^ positive) | equal;
+            ulong plus = negative | ~(horizontal | positive);
+            ulong minus = positive & horizontal;
+            if ((plus & last) != 0) distance++;
+            if ((minus & last) != 0) distance--;
+            plus = (plus << 1) | 1;
+            minus <<= 1;
+            positive = minus | ~(vertical | plus);
+            negative = plus & vertical;
         }
-        return prev[b.Length];
+        return distance;
     }
 }
 
-/// <summary>关键字表：名称（ASCII 小写）↔ 枚举值。</summary>
-internal sealed class KeywordTable
+/// <summary>生成的关键字表：start/count 指向规范名称，offset/length 指向该枚举的查找槽（含别名）。</summary>
+internal readonly struct KeywordTable(int start, int count, int offset, int length)
 {
-    readonly FrozenDictionary<string, int> _lookup;
-    readonly FrozenDictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> _spanLookup;
+    public string NameOf(int value) => (uint)value < (uint)count ? KeywordTables.Names[start + value] : string.Empty;
 
-    public KeywordTable(string[] names)
-    {
-        Names = names;
-        var map = new Dictionary<string, int>(names.Length, StringComparer.Ordinal);
-        for (int i = 0; i < names.Length; i++) map.Add(names[i], i);
-        _lookup = map.ToFrozenDictionary(StringComparer.Ordinal);
-        _spanLookup = _lookup.GetAlternateLookup<ReadOnlySpan<char>>();
-    }
-
-    /// <summary>带旧别名（legacy value alias）的关键字表：别名（ASCII 小写）在解析时换成对应的关键字，计算值与序列化都是目标关键字。</summary>
-    public KeywordTable(string[] names, (string Alias, int Value)[] aliases)
-    {
-        Names = names;
-        var map = new Dictionary<string, int>(names.Length + aliases.Length, StringComparer.Ordinal);
-        for (int i = 0; i < names.Length; i++) map.Add(names[i], i);
-        foreach (var (alias, value) in aliases) map.Add(alias, value);
-        _lookup = map.ToFrozenDictionary(StringComparer.Ordinal);
-        _spanLookup = _lookup.GetAlternateLookup<ReadOnlySpan<char>>();
-    }
-
-    public string[] Names { get; }
-
-    public string NameOf(int value) => (uint)value < (uint)Names.Length ? Names[value] : string.Empty;
-
-    /// <summary>按 ASCII 大小写不敏感查找（零字符串分配）。</summary>
     public bool TryGet(string ident, out int value)
     {
-        if (_lookup.TryGetValue(ident, out value)) return true;
-        return CssProperties.TryGetLowerSpan(_spanLookup, ident, out value);
+        var slots = KeywordTables.Index.Slice(offset, length);
+        int i = CssNameIndex.Find(ident, KeywordTables.Names, slots);
+        value = i >= 0 ? KeywordTables.Values[i] : 0;
+        return i >= 0;
     }
 }

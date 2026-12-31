@@ -27,7 +27,7 @@ internal static class MacRoman
         '\u00AF', '\u02D8', '\u02D9', '\u02DA', '\u00B8', '\u02DD', '\u02DB', '\u02C7',
     };
 
-    static Dictionary<int, byte>? _reverse;
+    static Dictionary<int, int>? _reverse;
 
     public static char ToChar(byte b) => b < 0x80 ? (char)b : High[b - 0x80];
 
@@ -49,10 +49,12 @@ internal static class MacRoman
         var map = _reverse;
         if (map is null)
         {
-            map = new Dictionary<int, byte>(128);
-            for (int i = 0; i < High.Length; i++) map[High[i]] = (byte)(0x80 + i);
+            map = new Dictionary<int, int>(128);
+            for (int i = 0; i < High.Length; i++) map[High[i]] = 0x80 + i;
             _reverse = map;
         }
-        return map.TryGetValue(codePoint, out value);
+        bool found = map.TryGetValue(codePoint, out int encoded);
+        value = (byte)encoded;
+        return found;
     }
 }

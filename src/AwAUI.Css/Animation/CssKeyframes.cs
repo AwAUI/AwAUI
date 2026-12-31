@@ -23,7 +23,7 @@ public sealed class CssKeyframes
     {
         Rule = rule;
         List<KeyframeGroup> groups = [with(capacity: rule.Keyframes.Count)];
-        var ids = new HashSet<CssPropertyId>();
+        var ids = new LonghandSet();
         var custom = new HashSet<string>(StringComparer.Ordinal);
         foreach (var frame in rule.Keyframes)
         {
@@ -85,8 +85,7 @@ public sealed class CssKeyframes
             }
         }
         Groups = sorted;
-        var idList = new List<CssPropertyId>(ids);
-        idList.Sort();
+        var idList = ids.ToSortedList();
         Properties = idList;
         var customList = new List<string>(custom);
         customList.Sort(StringComparer.Ordinal);
@@ -131,7 +130,7 @@ public sealed class CssKeyframes
         CanShareSample = simple && !ids.Contains(CssPropertyId.FontSize) && !ids.Contains(CssPropertyId.LineHeight);
     }
 
-    /// <summary>无自定义属性且全部关键帧均为默认 Replace 合成（可跳过 <c>_current</c> 字典与逐帧轨道重建）。</summary>
+    /// <summary>无自定义属性且全部关键帧均为默认 Replace 合成（可跳过合成索引与逐帧轨道重建）。</summary>
     internal bool IsSimpleReplace { get; }
     internal bool CanShareSample { get; }
     internal bool CanSampleValues { get; }

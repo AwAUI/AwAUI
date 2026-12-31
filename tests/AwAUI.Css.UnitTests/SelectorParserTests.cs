@@ -93,6 +93,16 @@ public class SelectorParserTests
         Assert.Equal("a > b, c ~ d e + f", list.ToString());
     }
 
+    [Theory]
+    [InlineData("a, b, c, d, e, f, g, h, i")]
+    [InlineData("main.a.b.c.d.e.f.g.h:is(.foo, .bar, .baz, .qux, .end)")]
+    [InlineData(":has(> a + b ~ c d > e + f g > h i)")]
+    [InlineData("a:not(.one, :where(.two, .three, .four), .five) > b::before")]
+    public void Long_lists_and_nested_buffers_keep_order_and_implicit_anchors(string css)
+    {
+        Assert.Equal(css, P(css).ToString());
+    }
+
     [Fact]
     public void Comments_between_compounds_count_as_nothing()
     {

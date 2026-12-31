@@ -53,11 +53,11 @@ public readonly struct CssAnimationValues
             && basis.BackgroundColor.Equals(BackgroundColor) && basis.Transform.Equals(transform)) return basis;
         var b = new StyleBuilder();
         b.ResetGroupsFrom(basis);
-        AnimationDispatch.SetAnimatedValue(b, CssPropertyId.Opacity, new AnimatedValue(Opacity));
-        AnimationDispatch.SetAnimatedValue(b, CssPropertyId.Width, new AnimatedValue(Width));
-        AnimationDispatch.SetAnimatedValue(b, CssPropertyId.Height, new AnimatedValue(Height));
-        AnimationDispatch.SetAnimatedValue(b, CssPropertyId.BackgroundColor, new AnimatedValue(BackgroundColor));
-        AnimationDispatch.SetAnimatedValue(b, CssPropertyId.Transform, AnimatedValue.FromClass(transform));
+        b.SetOpacity(Opacity);
+        b.SetWidth(Width);
+        b.SetHeight(Height);
+        b.SetBackgroundColor(BackgroundColor);
+        b.SetTransform(transform);
         b.CustomProperties = basis.CustomProperties;
         b.RootFontSize = basis.RootFontSize;
         b.RootLineHeight = basis.RootLineHeight;

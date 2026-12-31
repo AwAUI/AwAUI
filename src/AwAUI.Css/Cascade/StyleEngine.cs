@@ -1348,11 +1348,14 @@ public sealed partial class StyleEngine
         // 自定义属性：先登记声明，按需惰性解析（font-size 中的 var() 用父元素的字体大小换算已注册的长度）
         var parentMap = isRoot && _registry.Count > 0 ? _registry.InitialMap : parent.CustomProperties;
         _vars.Begin(parentMap, Environment, _registry, c);
-        foreach (var kv in _customSlots)
+        if (_customSlots.Count != 0)
         {
-            var s = kv.Value;
-            if (s.State == SlotState.Decided && s.Value is not null) _vars.Declare(kv.Key, s.Value);
-            // revert 到底：等同 unset（自定义属性可继承 → 取父值，无需记录）
+            foreach (var kv in _customSlots)
+            {
+                var s = kv.Value;
+                if (s.State == SlotState.Decided && s.Value is not null) _vars.Declare(kv.Key, s.Value);
+                // revert 到底：等同 unset（自定义属性可继承 → 取父值，无需记录）
+            }
         }
         // 动画中的自定义属性（动画 / 过渡槽高于普通作者声明）
         if (_early?.Custom is { } earlyCustom)
@@ -1554,11 +1557,15 @@ public sealed partial class StyleEngine
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     void ApplySlot(CssPropertyId id, ref Slot slot, ComputedStyle parent)
     {
         // 未决定（含 revert 到底）：保持继承值或初始值，即 unset
-        if (slot.State != SlotState.Decided || slot.Value is null) return;
-        var value = slot.Value;
+        if (slot.State == SlotState.Decided && slot.Value is { } value) ApplyDecided(id, ref slot, value, parent);
+    }
+
+    void ApplyDecided(CssPropertyId id, ref Slot slot, CssValue value, ComputedStyle parent)
+    {
         var b = _builder;
         if (value is UnparsedValue u) value = Substitute(id, u, ref slot);
         else if (value is PendingSubstitutionValue p) value = SubstitutePending(id, p, ref slot);

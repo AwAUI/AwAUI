@@ -84,17 +84,19 @@ internal sealed class ColorGlyphTables
     readonly CpalTable? _cpal;
     readonly SbixReader? _sbix;
     readonly CbdtReader? _cbdt;
-    static readonly Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph> s_emptyResolved = new();
+    static readonly Dictionary<long, ResolvedBitmapGlyph> s_emptyResolved = new();
     readonly object _bitmapLock = new();
-    readonly Dictionary<(ushort Glyph, int Ppem, BitmapGlyphKind Kind), Bitmap?> _bitmaps = new();
-    readonly Queue<(ushort Glyph, int Ppem, BitmapGlyphKind Kind)> _bitmapOrder = new();
-    // 写时复制只读快照：读路径单次 Volatile.Read + Dictionary.TryGetValue 无锁命中，
-    // 且避免引入 ConcurrentDictionary<..., struct>（会经 ConcurrentDictionaryTypeProps 间接拉入 DateTimeFormat）。
-    Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph> _resolvedBitmaps = s_emptyResolved;
+    readonly Dictionary<long, Bitmap?> _bitmaps = new();
+    readonly Queue<long> _bitmapOrder = new();
+    // 写时复制只读快照：读路径单次 Volatile.Read + Dictionary<long, __Canon>.TryGetValue 无锁命中，
+    // 用 long 打包 (glyph, sizeBits) 复用 Dictionary<long, __Canon> 泛型共享代码，避免值类型键膨胀。
+    Dictionary<long, ResolvedBitmapGlyph> _resolvedBitmaps = s_emptyResolved;
     const int MaxCachedBitmapsPerFace = 256;
 
-    readonly struct ResolvedBitmapGlyph
+    sealed class ResolvedBitmapGlyph
     {
+        public static readonly ResolvedBitmapGlyph NotFound = new(null, 0, 0, 0, found: false);
+
         public readonly Bitmap? Bitmap;
         public readonly float OriginX;
         public readonly float TopStrikeY;
@@ -303,7 +305,7 @@ internal sealed class ColorGlyphTables
 
         // 2. 无锁快路径：同字形 + 精确设备字号直接命中，跳过 sbix/CBDT strike 扫描与全局 _bitmapLock 争抢
         if ((_sbix is null && _cbdt is null) || !float.IsFinite(deviceSize) || deviceSize <= 0f) return false;
-        var resolvedKey = (glyph, BitConverter.SingleToInt32Bits(deviceSize));
+        long resolvedKey = ((long)glyph << 32) | (uint)BitConverter.SingleToInt32Bits(deviceSize);
         var resolvedSnap = Volatile.Read(ref _resolvedBitmaps);
         if (resolvedSnap.TryGetValue(resolvedKey, out var cached))
         {
@@ -328,7 +330,7 @@ internal sealed class ColorGlyphTables
                         Volatile.Write(ref _resolvedBitmaps, s_emptyResolved);
                     else
                     {
-                        var next = new Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph>(cur);
+                        var next = new Dictionary<long, ResolvedBitmapGlyph>(cur);
                         next.Remove(resolvedKey);
                         Volatile.Write(ref _resolvedBitmaps, next);
                     }
@@ -347,16 +349,16 @@ internal sealed class ColorGlyphTables
                 var cur = _resolvedBitmaps;
                 if (cur.Count < MaxCachedBitmapsPerFace && !cur.ContainsKey(resolvedKey))
                 {
-                    var next = new Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph>(cur.Count + 1);
+                    var next = new Dictionary<long, ResolvedBitmapGlyph>(cur.Count + 1);
                     foreach (var kv in cur) next[kv.Key] = kv.Value;
-                    next[resolvedKey] = new ResolvedBitmapGlyph(null, 0, 0, 0, found: false);
+                    next[resolvedKey] = ResolvedBitmapGlyph.NotFound;
                     Volatile.Write(ref _resolvedBitmaps, next);
                 }
             }
             return false;
         }
 
-        var key = (glyph, data.Ppem, data.Kind);
+        long key = ((long)glyph << 36) | ((long)(uint)data.Ppem << 4) | (uint)data.Kind;
         float topStrikeY = data.Kind == BitmapGlyphKind.Sbix ? -(data.OriginY) : -data.OriginY;
         float ppem = data.Ppem > 0 ? data.Ppem : 1f;
         lock (_bitmapLock)
@@ -386,8 +388,8 @@ internal sealed class ColorGlyphTables
 
             var cur = _resolvedBitmaps;
             var next = cur.Count >= MaxCachedBitmapsPerFace
-                ? new Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph>(1)
-                : new Dictionary<(ushort Glyph, int SizeBits), ResolvedBitmapGlyph>(cur.Count + 1);
+                ? new Dictionary<long, ResolvedBitmapGlyph>(1)
+                : new Dictionary<long, ResolvedBitmapGlyph>(cur.Count + 1);
             if (cur.Count < MaxCachedBitmapsPerFace)
             {
                 foreach (var kv in cur) next[kv.Key] = kv.Value;

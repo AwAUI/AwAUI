@@ -111,13 +111,12 @@ internal sealed class Fiber
 internal static class Lis
 {
     /// <summary>
-    /// <paramref name="positions"/> 中 &lt; 0 的项不参与；返回的 <paramref name="keep"/>[i] 为 true 表示第 i 项在 LIS 中（不需要移动）。
+    /// <paramref name="positions"/> 中 &lt; 0 的项不参与；复用协调器的 <paramref name="kinds"/>，将已有项标为移动（2），再把 LIS 中的项标为保留（0）。
     /// 零堆分配（小序列用 stackalloc，大序列单次 ArrayPool 租借拆分 tails/prev）。
     /// </summary>
-    public static void Compute(ReadOnlySpan<int> positions, Span<bool> keep)
+    public static void MarkMoves(ReadOnlySpan<int> positions, Span<byte> kinds)
     {
         int count = positions.Length;
-        keep.Slice(0, count).Clear();
         if (count == 0) return;
 
         int[]? rented = null;
@@ -133,6 +132,7 @@ internal static class Lis
             {
                 int p = positions[i];
                 if (p < 0) continue;
+                kinds[i] = 2;
                 int lo = 0, hi = len;
                 while (lo < hi)
                 {
@@ -145,7 +145,7 @@ internal static class Lis
                 if (lo == len) len++;
             }
             if (len == 0) return;
-            for (int i = tails[len - 1]; i >= 0; i = prev[i]) keep[i] = true;
+            for (int i = tails[len - 1]; i >= 0; i = prev[i]) kinds[i] = 0;
         }
         finally
         {

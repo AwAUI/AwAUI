@@ -102,7 +102,7 @@ public sealed class SelectorList
 /// </summary>
 public sealed class ComplexSelector
 {
-    internal ComplexSelector(IReadOnlyList<CompoundSelector> compounds, IReadOnlyList<Combinator> combinators, bool implicitNesting,
+    internal ComplexSelector(CompoundSelector[] compounds, Combinator[] combinators, bool implicitNesting,
         bool explicitLeadingCombinator, SourceRange range)
     {
         Compounds = compounds;
@@ -112,20 +112,20 @@ public sealed class ComplexSelector
         Range = range;
         var spec = Specificity.Zero;
         int inner = 0;
-        for (int i = 0; i < compounds.Count; i++)
+        for (int i = 0; i < compounds.Length; i++)
         {
             var c = compounds[i];
             spec += c.Specificity;
-            for (int j = 0; j < c.Selectors.Count; j++)
-                inner = Math.Max(inner, c.Selectors[j].InnerMatchDepth);
-            for (int j = 0; j < c.PseudoElementStates.Count; j++)
-                inner = Math.Max(inner, c.PseudoElementStates[j].InnerMatchDepth);
+            for (int j = 0; j < c.SimpleItems.Length; j++)
+                inner = Math.Max(inner, c.SimpleItems[j].InnerMatchDepth);
+            for (int j = 0; j < c.StateItems.Length; j++)
+                inner = Math.Max(inner, c.StateItems[j].InnerMatchDepth);
         }
         // :has() 和所有能包含它的子选择器都会增加嵌套深度。平坦选择器无需在建索引时再扫描。
         _containsHas = inner == 0 ? 0 : -1;
         Specificity = spec;
-        MatchDepth = compounds.Count + inner;
-        HasLocalFollowingTest = implicitNesting && combinators.Count == 1
+        MatchDepth = compounds.Length + inner;
+        HasLocalFollowingTest = implicitNesting && combinators.Length == 1
             && combinators[0] == Combinator.SubsequentSibling && SiblingWalk.IsBatchLocal(Subject);
     }
 
@@ -234,28 +234,31 @@ public sealed class ComplexSelector
 /// </summary>
 public sealed class CompoundSelector
 {
-    internal static readonly IReadOnlyList<SimpleSelector> NoSelectors = Array.Empty<SimpleSelector>();
+    internal static readonly SimpleSelector[] NoSelectors = Array.Empty<SimpleSelector>();
 
-    internal CompoundSelector(IReadOnlyList<SimpleSelector> selectors, PseudoElementSelector? pseudoElement,
-        IReadOnlyList<SimpleSelector> pseudoElementStates, bool isImplicit)
+    internal CompoundSelector(SimpleSelector[] selectors, PseudoElementSelector? pseudoElement,
+        SimpleSelector[] pseudoElementStates, bool isImplicit)
     {
-        Selectors = selectors;
+        SimpleItems = selectors;
         PseudoElement = pseudoElement;
-        PseudoElementStates = pseudoElementStates;
+        StateItems = pseudoElementStates;
         IsImplicit = isImplicit;
         var spec = Specificity.Zero;
-        for (int i = 0; i < selectors.Count; i++) spec += selectors[i].Specificity;
+        for (int i = 0; i < selectors.Length; i++) spec += selectors[i].Specificity;
         if (pseudoElement is not null) spec += pseudoElement.Specificity;
-        for (int i = 0; i < pseudoElementStates.Count; i++) spec += pseudoElementStates[i].Specificity;
+        for (int i = 0; i < pseudoElementStates.Length; i++) spec += pseudoElementStates[i].Specificity;
         Specificity = spec;
     }
 
-    public IReadOnlyList<SimpleSelector> Selectors { get; }
+    internal SimpleSelector[] SimpleItems { get; }
+    internal SimpleSelector[] StateItems { get; }
+
+    public IReadOnlyList<SimpleSelector> Selectors => SimpleItems;
 
     public PseudoElementSelector? PseudoElement { get; }
 
     /// <summary>伪元素之后的伪类（如 <c>::part(label):hover</c> 中的 <c>:hover</c>）。</summary>
-    public IReadOnlyList<SimpleSelector> PseudoElementStates { get; }
+    public IReadOnlyList<SimpleSelector> PseudoElementStates => StateItems;
 
     /// <summary>是否为嵌套规则补上的隐式 <c>&amp;</c>。</summary>
     public bool IsImplicit { get; }

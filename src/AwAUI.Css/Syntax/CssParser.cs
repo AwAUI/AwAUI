@@ -49,6 +49,7 @@ internal sealed class CssParser
     static CssComponentValue[] CopyScratch(List<CssComponentValue> scratch, int mark, int count)
     {
         if (count <= 0) return Array.Empty<CssComponentValue>();
+        if (count == 1) return [scratch[mark]];
         var arr = new CssComponentValue[count];
         scratch.CopyTo(mark, arr, 0, count);
         return arr;
@@ -192,9 +193,10 @@ internal sealed class CssParser
     // ================= 组件值 =================
 
     /// <summary>§5.5.7「消费组件值」。</summary>
-    internal CssComponentValue ConsumeComponentValue()
+    internal CssComponentValue ConsumeComponentValue() => ComponentValue(Consume());
+
+    CssComponentValue ComponentValue(CssToken t)
     {
-        var t = Consume();
         switch (t.Type)
         {
             case CssTokenType.LeftBrace:
@@ -276,7 +278,8 @@ internal sealed class CssParser
                 _componentDepth--;
                 return false;
             }
-            values.Add(ConsumeComponentValue());
+            Advance();
+            values.Add(ComponentValue(t));
         }
     }
 
@@ -382,11 +385,17 @@ internal sealed class CssParser
                             return null;
                         }
                         default:
-                            return BuildStyleRule(prelude, brace, parentStyle, nested, out invalid);
+                            return BuildStyleRule(prelude, brace.Range, parentStyle, nested, out invalid);
                     }
                 }
                 default:
-                    prelude.Add(ConsumeComponentValue());
+                    Advance();
+                    prelude.Add(ComponentValue(t));
+                    // 只在可结束选择器的名字后尝试。空序言、尾逗号、坏声明等保留原诊断位置。
+                    if (t.Type is CssTokenType.Ident or CssTokenType.Hash
+                        && ctx is not (BlockContext.Keyframes or BlockContext.Declarations)
+                        && !StartsWithCustomPropertyColon(prelude) && _tokenizer.TryConsumeRuleBrace(out var openRange))
+                        return BuildStyleRule(prelude, openRange, parentStyle, nested, out invalid);
                     continue;
             }
         }
@@ -412,10 +421,10 @@ internal sealed class CssParser
         return i < prelude.Count && prelude[i] is CssToken { Type: CssTokenType.Colon };
     }
 
-    CssRule? BuildStyleRule(List<CssComponentValue> prelude, CssToken brace, CssStyleRule? parentStyle, bool nested, out bool invalid)
+    CssRule? BuildStyleRule(List<CssComponentValue> prelude, SourceRange brace, CssStyleRule? parentStyle, bool nested, out bool invalid)
     {
         invalid = false;
-        var preludeRange = TrimmedRange(prelude, brace.Range.Start);
+        var preludeRange = TrimmedRange(prelude, brace.Start);
         var selectors = SelectorParser.ParseRulePrelude(prelude, parentStyle?.Selectors, nested && parentStyle is not null, _d, preludeRange);
         // 选择器已独立构造，嵌套规则可以复用序言缓冲。关键帧仍保留自己的序言至块结束。
         prelude.Clear();
@@ -423,12 +432,12 @@ internal sealed class CssParser
         if (selectors is null)
         {
             // 选择器无效：整条规则（含嵌套内容）按规范丢弃
-            ConsumeSimpleBlock(brace);
+            ConsumeSimpleBlock(new CssToken(CssTokenType.LeftBrace, brace));
             invalid = true;
             return null;
         }
         var rule = new CssStyleRule(null, _src.Slice(preludeRange.Start, preludeRange.End), selectors, parentStyle, preludeRange,
-            new SourceRange(preludeRange.Start, brace.Range.End));
+            new SourceRange(preludeRange.Start, brace.End));
         var decls = _declScratch ?? new List<CssDeclaration>();
         var children = _ruleScratch ?? new List<CssRule>();
         _declScratch = null;
@@ -529,6 +538,12 @@ internal sealed class CssParser
             while (true)
             {
                 SkipWhitespace();
+                // 右花括号在规则块中只贡献结束位置；顶层多余的 } 仍须产生诊断。
+                if (!topLevelList && _current is null && _tokenizer.TryConsumePunctuation('}'))
+                {
+                    FlushAtEnd();
+                    return _src.GetPosition(_tokenizer.Position);
+                }
                 int start = _tokenizer.Position;
                 if (allowDecls && _current is null && _tokenizer.TryConsumeDeclarationHead(out var name, out var nameRange))
                 {
@@ -665,12 +680,22 @@ internal sealed class CssParser
         {
             while (true)
             {
-                if (_current is null && _tokenizer.TryConsumePunctuation(';')) break;
+                if (_current is null)
+                {
+                    if (_tokenizer.TryConsumePunctuation(';')) break;
+                    if (_tokenizer.TryConsumeSimpleVar() is { } variable)
+                    {
+                        _cvScratch.Add(variable);
+                        sawNonWs = true;
+                        continue;
+                    }
+                }
                 var t = Peek;
                 if (t.Type is CssTokenType.Semicolon or CssTokenType.RightBrace or CssTokenType.EndOfFile) break;
                 if (!custom && t.Type == CssTokenType.LeftBrace && sawNonWs) return null;
-                var v = ConsumeComponentValue();
-                if (v is not CssToken { Type: CssTokenType.Whitespace }) sawNonWs = true;
+                Advance();
+                var v = ComponentValue(t);
+                if (t.Type != CssTokenType.Whitespace) sawNonWs = true;
                 _cvScratch.Add(v);
             }
 
@@ -692,28 +717,21 @@ internal sealed class CssParser
             }
             int count = last - mark + 1;
 
-            if (!custom)
-            {
-                // 顶层 {} 块只能作为非自定义属性的完整值
-                bool hasBrace = false;
-                int nonWs = 0;
-                for (int idx = 0; idx < count; idx++)
-                {
-                    var v = _cvScratch[mark + idx];
-                    if (v is CssToken { Type: CssTokenType.Whitespace }) continue;
-                    nonWs++;
-                    if (v is CssSimpleBlock { Open: '{' }) hasBrace = true;
-                }
-                if (hasBrace && nonWs > 1) return null;
-            }
+            // 非自定义属性的顶层 {} 只能独占整个值。上面的循环已拒绝非首项的 {，
+            // 且首尾空白、!important 已剥离，所以只需检查第一项。
+            if (!custom && count > 1 && _cvScratch[mark] is CssSimpleBlock { Open: '{' }) return null;
 
             var valueRange = count > 0
                 ? new SourceRange(_cvScratch[mark].Range.Start, _cvScratch[mark + count - 1].Range.End)
                 : _src.GetRange(colonEnd, colonEnd);
             string name = custom ? property : CssSerializer.ToAsciiLower(property);
             var valArr = CopyScratch(_cvScratch, mark, count);
-            return new CssDeclaration(name, valArr, important, _src.Slice(valueRange.Start, valueRange.End),
-                new SourceRange(nameRange.Start, declEnd), nameRange, valueRange);
+            // 保留源码拼写；只在单一标识符和原字符串逐字相等时复用已分词的名字。
+            string raw = count == 1 && valArr[0] is CssToken { Type: CssTokenType.Ident } id
+                && _src.Original.AsSpan(valueRange.Start.Offset, valueRange.Length).SequenceEqual(id.Value)
+                ? id.Value : _src.Slice(valueRange.Start, valueRange.End);
+            return new CssDeclaration(name, valArr, important, raw,
+                declEnd, nameRange, valueRange);
         }
         finally
         {

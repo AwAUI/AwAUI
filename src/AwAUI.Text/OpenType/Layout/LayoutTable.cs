@@ -437,7 +437,7 @@ internal sealed class LayoutTable
     /// </para>
     /// </summary>
     public bool MayTriggerGsubOnGlyphSet(OtLookup lookup, ushort glyph, ReadOnlySpan<ushort> allowedGlyphs,
-        System.Collections.Generic.HashSet<ushort> allowedSet)
+        System.Collections.Generic.HashSet<int> allowedSet)
     {
         if (_isGpos || lookup.Broken || !lookup.Digest.MayHave(glyph)) return false;
         int type = lookup.Type;

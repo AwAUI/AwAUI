@@ -66,13 +66,17 @@ internal sealed class ItemVariationStore
 
         var items = new ItemData[dataCount];
         // 多个条目可以指向同一数据块：按偏移只校验一次，避免平方级的解析开销
-        var seen = new Dictionary<int, ItemData>();
+        var seen = new Dictionary<int, int>();
         for (int i = 0; i < dataCount; i++)
         {
             int p = Be.Offset32(s, 8 + i * 4);
             if (p == 0) continue;
-            if (!seen.TryGetValue(p, out var item)) seen[p] = item = ParseItemData(s, p, regionCount);
-            items[i] = item;
+            if (seen.TryGetValue(p, out int first)) items[i] = items[first];
+            else
+            {
+                items[i] = ParseItemData(s, p, regionCount);
+                seen.Add(p, i);
+            }
         }
         return new ItemVariationStore(data, items, axisCount, regionsPos, regionCount);
     }

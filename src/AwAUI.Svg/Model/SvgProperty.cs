@@ -21,57 +21,33 @@ internal static class SvgProperties
 {
     public const int Count = (int)SvgProperty.Filter + 1;
 
-    static readonly Dictionary<string, SvgProperty> ByName = new(StringComparer.Ordinal)
-    {
-        ["fill"] = SvgProperty.Fill,
-        ["fill-opacity"] = SvgProperty.FillOpacity,
-        ["fill-rule"] = SvgProperty.FillRule,
-        ["stroke"] = SvgProperty.Stroke,
-        ["stroke-width"] = SvgProperty.StrokeWidth,
-        ["stroke-opacity"] = SvgProperty.StrokeOpacity,
-        ["stroke-linecap"] = SvgProperty.StrokeLinecap,
-        ["stroke-linejoin"] = SvgProperty.StrokeLinejoin,
-        ["stroke-miterlimit"] = SvgProperty.StrokeMiterlimit,
-        ["stroke-dasharray"] = SvgProperty.StrokeDasharray,
-        ["stroke-dashoffset"] = SvgProperty.StrokeDashoffset,
-        ["opacity"] = SvgProperty.Opacity,
-        ["color"] = SvgProperty.Color,
-        ["display"] = SvgProperty.Display,
-        ["visibility"] = SvgProperty.Visibility,
-        ["overflow"] = SvgProperty.Overflow,
-        ["clip-path"] = SvgProperty.ClipPath,
-        ["clip-rule"] = SvgProperty.ClipRule,
-        ["stop-color"] = SvgProperty.StopColor,
-        ["stop-opacity"] = SvgProperty.StopOpacity,
-        ["font-size"] = SvgProperty.FontSize,
-        ["font-family"] = SvgProperty.FontFamily,
-        ["font-weight"] = SvgProperty.FontWeight,
-        ["font-style"] = SvgProperty.FontStyle,
-        ["text-anchor"] = SvgProperty.TextAnchor,
-        ["dominant-baseline"] = SvgProperty.DominantBaseline,
-        ["letter-spacing"] = SvgProperty.LetterSpacing,
-        ["text-decoration"] = SvgProperty.TextDecoration,
-        ["paint-order"] = SvgProperty.PaintOrder,
-        ["shape-rendering"] = SvgProperty.ShapeRendering,
-        ["image-rendering"] = SvgProperty.ImageRendering,
-        ["mask"] = SvgProperty.Mask,
-        ["filter"] = SvgProperty.Filter,
-        ["marker-start"] = SvgProperty.MarkerStart,
-        ["marker-mid"] = SvgProperty.MarkerMid,
-        ["marker-end"] = SvgProperty.MarkerEnd,
-        ["marker"] = SvgProperty.Marker,
-    };
+    // 与 SvgProperty 的值顺序一致，前向和反向查询共享同一份名字。
+    static readonly string[] Names =
+    [
+        "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width",
+        "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray",
+        "stroke-dashoffset", "opacity", "color", "display", "visibility",
+        "overflow", "clip-path", "clip-rule", "stop-color", "stop-opacity",
+        "font-size", "font-family", "font-weight", "font-style", "text-anchor",
+        "dominant-baseline", "letter-spacing", "text-decoration", "paint-order", "shape-rendering",
+        "image-rendering", "marker-start", "marker-mid", "marker-end", "marker",
+        "mask", "filter",
+    ];
+    static readonly Dictionary<string, int> ByName = BuildIndex();
 
-    static readonly string[] Names = BuildNames();
-
-    static string[] BuildNames()
+    static Dictionary<string, int> BuildIndex()
     {
-        var names = new string[Count];
-        foreach (var kv in ByName) names[(int)kv.Value] = kv.Key;
-        return names;
+        var index = new Dictionary<string, int>(Count, StringComparer.Ordinal);
+        for (int i = 0; i < Names.Length; i++) index.Add(Names[i], i);
+        return index;
     }
 
-    public static bool TryGet(string name, out SvgProperty property) => ByName.TryGetValue(name, out property);
+    public static bool TryGet(string name, out SvgProperty property)
+    {
+        bool found = ByName.TryGetValue(name, out int id);
+        property = (SvgProperty)id;
+        return found;
+    }
 
     public static string NameOf(SvgProperty p) => Names[(int)p];
 

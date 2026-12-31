@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using AwAUI.Css.Syntax;
 
@@ -493,21 +495,35 @@ internal static class AnimationParsers
     }
 
     /// <summary>逗号分隔的关键字列表（<c>animation-direction</c> 等）。</summary>
-    public static CssValue? KeywordList<T>(ref ValueReader r, KeywordTable table, Func<int, T> convert)
+    public static CssValue? KeywordList<T>(ref ValueReader r, KeywordTable table) where T : unmanaged, Enum
     {
-        if (r.Next() is not CssToken { Type: CssTokenType.Ident } t0 || !table.TryGet(t0.Value, out int k0)) return null;
-        var first = convert(k0);
-        if (r.AtEnd) return new PrecomputedValue<CssList<T>>(CssList<T>.Single(first));
-        if (!r.TryComma()) return null;
-        var list = new List<T>(4) { first };
-        while (true)
+        // GenKeywords emits byte enums. Share the parser instead of cloning Func<int,T> and List<T> per enum.
+        if (Unsafe.SizeOf<T>() != 1) throw new InvalidOperationException();
+        if (!ReadKeyword(ref r, table, out byte first)) return null;
+        if (r.AtEnd) return new PrecomputedValue<CssList<T>>(CssList<T>.Single(Unsafe.As<byte, T>(ref first)));
+        var items = new T[r.CommaListLength()];
+        if (!ReadRemaining(ref r, table, first, MemoryMarshal.AsBytes(items.AsSpan()))) return null;
+        return new PrecomputedValue<CssList<T>>(new CssList<T>(items));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static bool ReadKeyword(ref ValueReader r, KeywordTable table, out byte value)
+    {
+        if (r.Next() is CssToken { Type: CssTokenType.Ident } t && table.TryGet(t.Value, out int k))
         {
-            if (r.Next() is not CssToken { Type: CssTokenType.Ident } t || !table.TryGet(t.Value, out int k)) return null;
-            list.Add(convert(k));
-            if (r.AtEnd) break;
-            if (!r.TryComma()) return null;
+            value = checked((byte)k);
+            return true;
         }
-        return new PrecomputedValue<CssList<T>>(new CssList<T>(list.ToArray()));
+        value = 0;
+        return false;
+    }
+
+    static bool ReadRemaining(ref ValueReader r, KeywordTable table, byte first, Span<byte> items)
+    {
+        items[0] = first;
+        for (int i = 1; i < items.Length; i++)
+            if (!r.TryComma() || !ReadKeyword(ref r, table, out items[i])) return false;
+        return r.AtEnd;
     }
 }
 
@@ -522,13 +538,14 @@ internal static partial class Shorthands
     public static bool Transition(IReadOnlyList<CssComponentValue> value, List<PropertyValue> output, CssPropertyId[] longhands)
     {
         var r = new ValueReader(value);
-        var props = new List<string>();
-        var durations = new List<float>();
-        var easings = new List<CssEasingFunction>();
-        var delays = new List<float>();
-        var behaviors = new List<CssTransitionBehavior>();
+        int length = r.CommaListLength();
+        int index = 0;
+        var props = new string[length];
+        var durations = new float[length];
+        var easings = new CssEasingFunction[length];
+        var delays = new float[length];
+        var behaviors = new CssTransitionBehavior[length];
         bool sawNone = false;
-        int items = 0;
         while (true)
         {
             string? prop = null;
@@ -558,24 +575,24 @@ internal static partial class Shorthands
                 return false;
             }
             if (!any) return false;
-            items++;
             if (none) sawNone = true;
-            props.Add(prop ?? (none ? string.Empty : "all"));
-            durations.Add(duration ?? 0);
-            easings.Add(easing ?? CssEasingFunction.Ease);
-            delays.Add(delay ?? 0);
-            behaviors.Add(behavior ?? CssTransitionBehavior.Normal);
+            props[index] = prop ?? (none ? string.Empty : "all");
+            durations[index] = duration ?? 0;
+            easings[index] = easing ?? CssEasingFunction.Ease;
+            delays[index] = delay ?? 0;
+            behaviors[index] = behavior ?? CssTransitionBehavior.Normal;
+            index++;
             if (r.AtEnd) break;
             if (!r.TryComma()) return false;
         }
         // none 只能单独出现
-        if (sawNone && items > 1) return false;
-        var propList = sawNone ? CssList<string>.Empty : new CssList<string>(props.ToArray());
+        if (sawNone && length > 1) return false;
+        var propList = sawNone ? CssList<string>.Empty : new CssList<string>(props);
         output.Add(new PropertyValue(longhands[0], new PrecomputedValue<CssList<string>>(propList)));
-        output.Add(new PropertyValue(longhands[1], new PrecomputedValue<CssList<float>>(new CssList<float>(durations.ToArray()))));
-        output.Add(new PropertyValue(longhands[2], new PrecomputedValue<CssList<CssEasingFunction>>(new CssList<CssEasingFunction>(easings.ToArray()))));
-        output.Add(new PropertyValue(longhands[3], new PrecomputedValue<CssList<float>>(new CssList<float>(delays.ToArray()))));
-        output.Add(new PropertyValue(longhands[4], new PrecomputedValue<CssList<CssTransitionBehavior>>(new CssList<CssTransitionBehavior>(behaviors.ToArray()))));
+        output.Add(new PropertyValue(longhands[1], new PrecomputedValue<CssList<float>>(new CssList<float>(durations))));
+        output.Add(new PropertyValue(longhands[2], new PrecomputedValue<CssList<CssEasingFunction>>(new CssList<CssEasingFunction>(easings))));
+        output.Add(new PropertyValue(longhands[3], new PrecomputedValue<CssList<float>>(new CssList<float>(delays))));
+        output.Add(new PropertyValue(longhands[4], new PrecomputedValue<CssList<CssTransitionBehavior>>(new CssList<CssTransitionBehavior>(behaviors))));
         return true;
     }
 
@@ -586,15 +603,17 @@ internal static partial class Shorthands
     public static bool Animation(IReadOnlyList<CssComponentValue> value, List<PropertyValue> output, CssPropertyId[] longhands)
     {
         var r = new ValueReader(value);
-        var names = new List<string>();
-        var durations = new List<float>();
-        var easings = new List<CssEasingFunction>();
-        var delays = new List<float>();
-        var counts = new List<float>();
-        var directions = new List<CssAnimationDirection>();
-        var fills = new List<CssAnimationFillMode>();
-        var states = new List<CssAnimationPlayState>();
-        var compositions = new List<CssAnimationComposition>();
+        int length = r.CommaListLength();
+        int index = 0;
+        var names = new string[length];
+        var durations = new float[length];
+        var easings = new CssEasingFunction[length];
+        var delays = new float[length];
+        var counts = new float[length];
+        var directions = new CssAnimationDirection[length];
+        var fills = new CssAnimationFillMode[length];
+        var states = new CssAnimationPlayState[length];
+        var compositions = new CssAnimationComposition[length];
         while (true)
         {
             string? name = null;
@@ -628,27 +647,28 @@ internal static partial class Shorthands
                 return false;
             }
             if (!any) return false;
-            names.Add(name ?? string.Empty);
-            durations.Add(duration ?? 0);
-            easings.Add(easing ?? CssEasingFunction.Ease);
-            delays.Add(delay ?? 0);
-            counts.Add(count ?? 1);
-            directions.Add(direction ?? CssAnimationDirection.Normal);
-            fills.Add(fill ?? CssAnimationFillMode.None);
-            states.Add(state ?? CssAnimationPlayState.Running);
-            compositions.Add(CssAnimationComposition.Replace);
+            names[index] = name ?? string.Empty;
+            durations[index] = duration ?? 0;
+            easings[index] = easing ?? CssEasingFunction.Ease;
+            delays[index] = delay ?? 0;
+            counts[index] = count ?? 1;
+            directions[index] = direction ?? CssAnimationDirection.Normal;
+            fills[index] = fill ?? CssAnimationFillMode.None;
+            states[index] = state ?? CssAnimationPlayState.Running;
+            compositions[index] = CssAnimationComposition.Replace;
+            index++;
             if (r.AtEnd) break;
             if (!r.TryComma()) return false;
         }
-        output.Add(new PropertyValue(longhands[0], new PrecomputedValue<CssList<string>>(new CssList<string>(names.ToArray()))));
-        output.Add(new PropertyValue(longhands[1], new PrecomputedValue<CssList<float>>(new CssList<float>(durations.ToArray()))));
-        output.Add(new PropertyValue(longhands[2], new PrecomputedValue<CssList<CssEasingFunction>>(new CssList<CssEasingFunction>(easings.ToArray()))));
-        output.Add(new PropertyValue(longhands[3], new PrecomputedValue<CssList<float>>(new CssList<float>(delays.ToArray()))));
-        output.Add(new PropertyValue(longhands[4], new PrecomputedValue<CssList<float>>(new CssList<float>(counts.ToArray()))));
-        output.Add(new PropertyValue(longhands[5], new PrecomputedValue<CssList<CssAnimationDirection>>(new CssList<CssAnimationDirection>(directions.ToArray()))));
-        output.Add(new PropertyValue(longhands[6], new PrecomputedValue<CssList<CssAnimationFillMode>>(new CssList<CssAnimationFillMode>(fills.ToArray()))));
-        output.Add(new PropertyValue(longhands[7], new PrecomputedValue<CssList<CssAnimationPlayState>>(new CssList<CssAnimationPlayState>(states.ToArray()))));
-        output.Add(new PropertyValue(longhands[8], new PrecomputedValue<CssList<CssAnimationComposition>>(new CssList<CssAnimationComposition>(compositions.ToArray()))));
+        output.Add(new PropertyValue(longhands[0], new PrecomputedValue<CssList<string>>(new CssList<string>(names))));
+        output.Add(new PropertyValue(longhands[1], new PrecomputedValue<CssList<float>>(new CssList<float>(durations))));
+        output.Add(new PropertyValue(longhands[2], new PrecomputedValue<CssList<CssEasingFunction>>(new CssList<CssEasingFunction>(easings))));
+        output.Add(new PropertyValue(longhands[3], new PrecomputedValue<CssList<float>>(new CssList<float>(delays))));
+        output.Add(new PropertyValue(longhands[4], new PrecomputedValue<CssList<float>>(new CssList<float>(counts))));
+        output.Add(new PropertyValue(longhands[5], new PrecomputedValue<CssList<CssAnimationDirection>>(new CssList<CssAnimationDirection>(directions))));
+        output.Add(new PropertyValue(longhands[6], new PrecomputedValue<CssList<CssAnimationFillMode>>(new CssList<CssAnimationFillMode>(fills))));
+        output.Add(new PropertyValue(longhands[7], new PrecomputedValue<CssList<CssAnimationPlayState>>(new CssList<CssAnimationPlayState>(states))));
+        output.Add(new PropertyValue(longhands[8], new PrecomputedValue<CssList<CssAnimationComposition>>(new CssList<CssAnimationComposition>(compositions))));
         return true;
     }
 }

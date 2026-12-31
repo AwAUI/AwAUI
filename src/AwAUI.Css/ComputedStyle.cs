@@ -155,7 +155,9 @@ public sealed partial class ComputedStyle
         return new ComputedStyle(b);
     }
 
-    public override string ToString() => $"ComputedStyle(display: {GetPropertyValueText(CssPropertyId.Display)}, font-size: {GetPropertyValueText(CssPropertyId.FontSize)})";
+    // 只格式化这两个属性，避免 ToString 在 NativeAOT 下保留整个 GetPropertyValueText 分派表。
+    public override string ToString() =>
+        $"ComputedStyle(display: {KeywordTables.CssDisplay.NameOf((int)BoxGroup.Display)}, font-size: {ValueText.Px(FontGroup.FontSize)})";
 }
 
 /// <summary>构造 <see cref="ComputedStyle"/> 的可变缓冲：分组写时复制，可复用。</summary>

@@ -16,47 +16,61 @@ public sealed partial class BoxStyleGroup : IEquatable<BoxStyleGroup>
     /// <summary><c>box-sizing</c></summary>
     public CssBoxSizing BoxSizing { get; internal set; }
 
+    internal SizeValue _Width;
     /// <summary><c>width</c></summary>
-    public SizeValue Width { get; internal set; }
+    public SizeValue Width { get => _Width; internal set => _Width = value; }
 
+    internal SizeValue _Height;
     /// <summary><c>height</c></summary>
-    public SizeValue Height { get; internal set; }
+    public SizeValue Height { get => _Height; internal set => _Height = value; }
 
+    internal SizeValue _MinWidth;
     /// <summary><c>min-width</c></summary>
-    public SizeValue MinWidth { get; internal set; }
+    public SizeValue MinWidth { get => _MinWidth; internal set => _MinWidth = value; }
 
+    internal SizeValue _MinHeight;
     /// <summary><c>min-height</c></summary>
-    public SizeValue MinHeight { get; internal set; }
+    public SizeValue MinHeight { get => _MinHeight; internal set => _MinHeight = value; }
 
+    internal SizeValue _MaxWidth;
     /// <summary><c>max-width</c></summary>
-    public SizeValue MaxWidth { get; internal set; }
+    public SizeValue MaxWidth { get => _MaxWidth; internal set => _MaxWidth = value; }
 
+    internal SizeValue _MaxHeight;
     /// <summary><c>max-height</c></summary>
-    public SizeValue MaxHeight { get; internal set; }
+    public SizeValue MaxHeight { get => _MaxHeight; internal set => _MaxHeight = value; }
 
+    internal SizeValue _MarginTop;
     /// <summary><c>margin-top</c></summary>
-    public SizeValue MarginTop { get; internal set; }
+    public SizeValue MarginTop { get => _MarginTop; internal set => _MarginTop = value; }
 
+    internal SizeValue _MarginRight;
     /// <summary><c>margin-right</c></summary>
-    public SizeValue MarginRight { get; internal set; }
+    public SizeValue MarginRight { get => _MarginRight; internal set => _MarginRight = value; }
 
+    internal SizeValue _MarginBottom;
     /// <summary><c>margin-bottom</c></summary>
-    public SizeValue MarginBottom { get; internal set; }
+    public SizeValue MarginBottom { get => _MarginBottom; internal set => _MarginBottom = value; }
 
+    internal SizeValue _MarginLeft;
     /// <summary><c>margin-left</c></summary>
-    public SizeValue MarginLeft { get; internal set; }
+    public SizeValue MarginLeft { get => _MarginLeft; internal set => _MarginLeft = value; }
 
+    internal LengthPercentage _PaddingTop;
     /// <summary><c>padding-top</c></summary>
-    public LengthPercentage PaddingTop { get; internal set; }
+    public LengthPercentage PaddingTop { get => _PaddingTop; internal set => _PaddingTop = value; }
 
+    internal LengthPercentage _PaddingRight;
     /// <summary><c>padding-right</c></summary>
-    public LengthPercentage PaddingRight { get; internal set; }
+    public LengthPercentage PaddingRight { get => _PaddingRight; internal set => _PaddingRight = value; }
 
+    internal LengthPercentage _PaddingBottom;
     /// <summary><c>padding-bottom</c></summary>
-    public LengthPercentage PaddingBottom { get; internal set; }
+    public LengthPercentage PaddingBottom { get => _PaddingBottom; internal set => _PaddingBottom = value; }
 
+    internal LengthPercentage _PaddingLeft;
     /// <summary><c>padding-left</c></summary>
-    public LengthPercentage PaddingLeft { get; internal set; }
+    public LengthPercentage PaddingLeft { get => _PaddingLeft; internal set => _PaddingLeft = value; }
 
     /// <summary><c>overflow-x</c></summary>
     public CssOverflow OverflowX { get; internal set; }
@@ -64,11 +78,13 @@ public sealed partial class BoxStyleGroup : IEquatable<BoxStyleGroup>
     /// <summary><c>overflow-y</c></summary>
     public CssOverflow OverflowY { get; internal set; }
 
+    internal AspectRatioValue _AspectRatio;
     /// <summary><c>aspect-ratio</c></summary>
-    public AspectRatioValue AspectRatio { get; internal set; }
+    public AspectRatioValue AspectRatio { get => _AspectRatio; internal set => _AspectRatio = value; }
 
+    internal CssVerticalAlign _VerticalAlign;
     /// <summary><c>vertical-align</c></summary>
-    public CssVerticalAlign VerticalAlign { get; internal set; }
+    public CssVerticalAlign VerticalAlign { get => _VerticalAlign; internal set => _VerticalAlign = value; }
 
     /// <summary><c>field-sizing</c></summary>
     public CssFieldSizing FieldSizing { get; internal set; }
@@ -237,20 +253,25 @@ public sealed partial class PositionStyleGroup : IEquatable<PositionStyleGroup>
     /// <summary><c>position</c></summary>
     public CssPosition Position { get; internal set; }
 
+    internal SizeValue _Top;
     /// <summary><c>top</c></summary>
-    public SizeValue Top { get; internal set; }
+    public SizeValue Top { get => _Top; internal set => _Top = value; }
 
+    internal SizeValue _Right;
     /// <summary><c>right</c></summary>
-    public SizeValue Right { get; internal set; }
+    public SizeValue Right { get => _Right; internal set => _Right = value; }
 
+    internal SizeValue _Bottom;
     /// <summary><c>bottom</c></summary>
-    public SizeValue Bottom { get; internal set; }
+    public SizeValue Bottom { get => _Bottom; internal set => _Bottom = value; }
 
+    internal SizeValue _Left;
     /// <summary><c>left</c></summary>
-    public SizeValue Left { get; internal set; }
+    public SizeValue Left { get => _Left; internal set => _Left = value; }
 
+    internal IntegerOrAuto _ZIndex;
     /// <summary><c>z-index</c></summary>
-    public IntegerOrAuto ZIndex { get; internal set; }
+    public IntegerOrAuto ZIndex { get => _ZIndex; internal set => _ZIndex = value; }
 
     /// <summary><c>isolation</c></summary>
     public CssIsolation Isolation { get; internal set; }
@@ -314,8 +335,9 @@ public sealed partial class FlexStyleGroup : IEquatable<FlexStyleGroup>
     /// <summary><c>flex-shrink</c></summary>
     public float FlexShrink { get; internal set; }
 
+    internal SizeValue _FlexBasis;
     /// <summary><c>flex-basis</c></summary>
-    public SizeValue FlexBasis { get; internal set; }
+    public SizeValue FlexBasis { get => _FlexBasis; internal set => _FlexBasis = value; }
 
     /// <summary><c>justify-content</c></summary>
     public CssJustifyContent JustifyContent { get; internal set; }
@@ -329,11 +351,13 @@ public sealed partial class FlexStyleGroup : IEquatable<FlexStyleGroup>
     /// <summary><c>align-content</c></summary>
     public CssAlignContent AlignContent { get; internal set; }
 
+    internal SizeValue _RowGap;
     /// <summary><c>row-gap</c></summary>
-    public SizeValue RowGap { get; internal set; }
+    public SizeValue RowGap { get => _RowGap; internal set => _RowGap = value; }
 
+    internal SizeValue _ColumnGap;
     /// <summary><c>column-gap</c></summary>
-    public SizeValue ColumnGap { get; internal set; }
+    public SizeValue ColumnGap { get => _ColumnGap; internal set => _ColumnGap = value; }
 
     /// <summary><c>order</c></summary>
     public int Order { get; internal set; }
@@ -362,17 +386,21 @@ public sealed partial class FlexStyleGroup : IEquatable<FlexStyleGroup>
     /// <summary><c>grid-auto-flow</c></summary>
     public CssGridAutoFlow GridAutoFlow { get; internal set; }
 
+    internal CssGridLine _GridRowStart;
     /// <summary><c>grid-row-start</c></summary>
-    public CssGridLine GridRowStart { get; internal set; }
+    public CssGridLine GridRowStart { get => _GridRowStart; internal set => _GridRowStart = value; }
 
+    internal CssGridLine _GridRowEnd;
     /// <summary><c>grid-row-end</c></summary>
-    public CssGridLine GridRowEnd { get; internal set; }
+    public CssGridLine GridRowEnd { get => _GridRowEnd; internal set => _GridRowEnd = value; }
 
+    internal CssGridLine _GridColumnStart;
     /// <summary><c>grid-column-start</c></summary>
-    public CssGridLine GridColumnStart { get; internal set; }
+    public CssGridLine GridColumnStart { get => _GridColumnStart; internal set => _GridColumnStart = value; }
 
+    internal CssGridLine _GridColumnEnd;
     /// <summary><c>grid-column-end</c></summary>
-    public CssGridLine GridColumnEnd { get; internal set; }
+    public CssGridLine GridColumnEnd { get => _GridColumnEnd; internal set => _GridColumnEnd = value; }
 
     internal FlexStyleGroup Clone() => (FlexStyleGroup)MemberwiseClone();
 
@@ -496,44 +524,56 @@ public sealed partial class BorderStyleGroup : IEquatable<BorderStyleGroup>
     /// <summary><c>border-left-style</c></summary>
     public CssLineStyle BorderLeftStyle { get; internal set; }
 
+    internal CssColor _BorderTopColor;
     /// <summary><c>border-top-color</c></summary>
-    public CssColor BorderTopColor { get; internal set; }
+    public CssColor BorderTopColor { get => _BorderTopColor; internal set => _BorderTopColor = value; }
 
+    internal CssColor _BorderRightColor;
     /// <summary><c>border-right-color</c></summary>
-    public CssColor BorderRightColor { get; internal set; }
+    public CssColor BorderRightColor { get => _BorderRightColor; internal set => _BorderRightColor = value; }
 
+    internal CssColor _BorderBottomColor;
     /// <summary><c>border-bottom-color</c></summary>
-    public CssColor BorderBottomColor { get; internal set; }
+    public CssColor BorderBottomColor { get => _BorderBottomColor; internal set => _BorderBottomColor = value; }
 
+    internal CssColor _BorderLeftColor;
     /// <summary><c>border-left-color</c></summary>
-    public CssColor BorderLeftColor { get; internal set; }
+    public CssColor BorderLeftColor { get => _BorderLeftColor; internal set => _BorderLeftColor = value; }
 
+    internal CornerRadius _BorderTopLeftRadius;
     /// <summary><c>border-top-left-radius</c></summary>
-    public CornerRadius BorderTopLeftRadius { get; internal set; }
+    public CornerRadius BorderTopLeftRadius { get => _BorderTopLeftRadius; internal set => _BorderTopLeftRadius = value; }
 
+    internal CornerRadius _BorderTopRightRadius;
     /// <summary><c>border-top-right-radius</c></summary>
-    public CornerRadius BorderTopRightRadius { get; internal set; }
+    public CornerRadius BorderTopRightRadius { get => _BorderTopRightRadius; internal set => _BorderTopRightRadius = value; }
 
+    internal CornerRadius _BorderBottomRightRadius;
     /// <summary><c>border-bottom-right-radius</c></summary>
-    public CornerRadius BorderBottomRightRadius { get; internal set; }
+    public CornerRadius BorderBottomRightRadius { get => _BorderBottomRightRadius; internal set => _BorderBottomRightRadius = value; }
 
+    internal CornerRadius _BorderBottomLeftRadius;
     /// <summary><c>border-bottom-left-radius</c></summary>
-    public CornerRadius BorderBottomLeftRadius { get; internal set; }
+    public CornerRadius BorderBottomLeftRadius { get => _BorderBottomLeftRadius; internal set => _BorderBottomLeftRadius = value; }
 
     /// <summary><c>border-image-source</c></summary>
     public ImageList BorderImageSource { get; internal set; } = null!;
 
+    internal CssBorderImageSlice _BorderImageSlice;
     /// <summary><c>border-image-slice</c></summary>
-    public CssBorderImageSlice BorderImageSlice { get; internal set; }
+    public CssBorderImageSlice BorderImageSlice { get => _BorderImageSlice; internal set => _BorderImageSlice = value; }
 
+    internal CssBorderImageSides _BorderImageWidth;
     /// <summary><c>border-image-width</c></summary>
-    public CssBorderImageSides BorderImageWidth { get; internal set; }
+    public CssBorderImageSides BorderImageWidth { get => _BorderImageWidth; internal set => _BorderImageWidth = value; }
 
+    internal CssBorderImageSides _BorderImageOutset;
     /// <summary><c>border-image-outset</c></summary>
-    public CssBorderImageSides BorderImageOutset { get; internal set; }
+    public CssBorderImageSides BorderImageOutset { get => _BorderImageOutset; internal set => _BorderImageOutset = value; }
 
+    internal CssBorderImageRepeat _BorderImageRepeat;
     /// <summary><c>border-image-repeat</c></summary>
-    public CssBorderImageRepeat BorderImageRepeat { get; internal set; }
+    public CssBorderImageRepeat BorderImageRepeat { get => _BorderImageRepeat; internal set => _BorderImageRepeat = value; }
 
     internal BorderStyleGroup Clone() => (BorderStyleGroup)MemberwiseClone();
 
@@ -624,8 +664,9 @@ public sealed partial class BorderStyleGroup : IEquatable<BorderStyleGroup>
 /// <summary>背景。不可变（对外），在多个 <see cref="ComputedStyle"/> 之间按引用共享。</summary>
 public sealed partial class BackgroundStyleGroup : IEquatable<BackgroundStyleGroup>
 {
+    internal CssColor _BackgroundColor;
     /// <summary><c>background-color</c></summary>
-    public CssColor BackgroundColor { get; internal set; }
+    public CssColor BackgroundColor { get => _BackgroundColor; internal set => _BackgroundColor = value; }
 
     /// <summary><c>background-image</c></summary>
     public ImageList BackgroundImage { get; internal set; } = null!;
@@ -725,17 +766,20 @@ public sealed partial class EffectsStyleGroup : IEquatable<EffectsStyleGroup>
     /// <summary><c>outline-style</c></summary>
     public CssLineStyle OutlineStyle { get; internal set; }
 
+    internal CssColor _OutlineColor;
     /// <summary><c>outline-color</c></summary>
-    public CssColor OutlineColor { get; internal set; }
+    public CssColor OutlineColor { get => _OutlineColor; internal set => _OutlineColor = value; }
 
+    internal LengthPercentage _OutlineOffset;
     /// <summary><c>outline-offset</c></summary>
-    public LengthPercentage OutlineOffset { get; internal set; }
+    public LengthPercentage OutlineOffset { get => _OutlineOffset; internal set => _OutlineOffset = value; }
 
     /// <summary><c>object-fit</c></summary>
     public CssObjectFit ObjectFit { get; internal set; }
 
+    internal PositionValue _ObjectPosition;
     /// <summary><c>object-position</c></summary>
-    public PositionValue ObjectPosition { get; internal set; }
+    public PositionValue ObjectPosition { get => _ObjectPosition; internal set => _ObjectPosition = value; }
 
     /// <summary><c>filter</c></summary>
     public CssFilterList Filter { get; internal set; } = null!;
@@ -755,11 +799,13 @@ public sealed partial class EffectsStyleGroup : IEquatable<EffectsStyleGroup>
     /// <summary><c>text-decoration-style</c></summary>
     public CssTextDecorationStyle TextDecorationStyle { get; internal set; }
 
+    internal CssColor _TextDecorationColor;
     /// <summary><c>text-decoration-color</c></summary>
-    public CssColor TextDecorationColor { get; internal set; }
+    public CssColor TextDecorationColor { get => _TextDecorationColor; internal set => _TextDecorationColor = value; }
 
+    internal CssDecorationThickness _TextDecorationThickness;
     /// <summary><c>text-decoration-thickness</c></summary>
-    public CssDecorationThickness TextDecorationThickness { get; internal set; }
+    public CssDecorationThickness TextDecorationThickness { get => _TextDecorationThickness; internal set => _TextDecorationThickness = value; }
 
     /// <summary><c>mask-image</c></summary>
     public ImageList MaskImage { get; internal set; } = null!;
@@ -895,26 +941,31 @@ public sealed partial class TransformStyleGroup : IEquatable<TransformStyleGroup
     /// <summary><c>transform</c></summary>
     public CssTransformList Transform { get; internal set; } = null!;
 
+    internal CssTransformOrigin _TransformOrigin;
     /// <summary><c>transform-origin</c></summary>
-    public CssTransformOrigin TransformOrigin { get; internal set; }
+    public CssTransformOrigin TransformOrigin { get => _TransformOrigin; internal set => _TransformOrigin = value; }
 
     /// <summary><c>transform-box</c></summary>
     public CssTransformBox TransformBox { get; internal set; }
 
+    internal CssTranslate _Translate;
     /// <summary><c>translate</c></summary>
-    public CssTranslate Translate { get; internal set; }
+    public CssTranslate Translate { get => _Translate; internal set => _Translate = value; }
 
+    internal CssRotate _Rotate;
     /// <summary><c>rotate</c></summary>
-    public CssRotate Rotate { get; internal set; }
+    public CssRotate Rotate { get => _Rotate; internal set => _Rotate = value; }
 
+    internal CssScale _Scale;
     /// <summary><c>scale</c></summary>
-    public CssScale Scale { get; internal set; }
+    public CssScale Scale { get => _Scale; internal set => _Scale = value; }
 
     /// <summary><c>perspective</c></summary>
     public float Perspective { get; internal set; }
 
+    internal PositionValue _PerspectiveOrigin;
     /// <summary><c>perspective-origin</c></summary>
-    public PositionValue PerspectiveOrigin { get; internal set; }
+    public PositionValue PerspectiveOrigin { get => _PerspectiveOrigin; internal set => _PerspectiveOrigin = value; }
 
     /// <summary><c>backface-visibility</c></summary>
     public CssBackfaceVisibility BackfaceVisibility { get; internal set; }
@@ -1106,11 +1157,13 @@ public sealed partial class BehaviorStyleGroup : IEquatable<BehaviorStyleGroup>
     /// <summary><c>overscroll-behavior-y</c></summary>
     public CssOverscrollBehavior OverscrollBehaviorY { get; internal set; }
 
+    internal CssScrollSnapType _ScrollSnapType;
     /// <summary><c>scroll-snap-type</c></summary>
-    public CssScrollSnapType ScrollSnapType { get; internal set; }
+    public CssScrollSnapType ScrollSnapType { get => _ScrollSnapType; internal set => _ScrollSnapType = value; }
 
+    internal CssScrollSnapAlign _ScrollSnapAlign;
     /// <summary><c>scroll-snap-align</c></summary>
-    public CssScrollSnapAlign ScrollSnapAlign { get; internal set; }
+    public CssScrollSnapAlign ScrollSnapAlign { get => _ScrollSnapAlign; internal set => _ScrollSnapAlign = value; }
 
     /// <summary><c>scroll-snap-stop</c></summary>
     public CssScrollSnapStop ScrollSnapStop { get; internal set; }
@@ -1127,17 +1180,21 @@ public sealed partial class BehaviorStyleGroup : IEquatable<BehaviorStyleGroup>
     /// <summary><c>scroll-margin-left</c></summary>
     public float ScrollMarginLeft { get; internal set; }
 
+    internal SizeValue _ScrollPaddingTop;
     /// <summary><c>scroll-padding-top</c></summary>
-    public SizeValue ScrollPaddingTop { get; internal set; }
+    public SizeValue ScrollPaddingTop { get => _ScrollPaddingTop; internal set => _ScrollPaddingTop = value; }
 
+    internal SizeValue _ScrollPaddingRight;
     /// <summary><c>scroll-padding-right</c></summary>
-    public SizeValue ScrollPaddingRight { get; internal set; }
+    public SizeValue ScrollPaddingRight { get => _ScrollPaddingRight; internal set => _ScrollPaddingRight = value; }
 
+    internal SizeValue _ScrollPaddingBottom;
     /// <summary><c>scroll-padding-bottom</c></summary>
-    public SizeValue ScrollPaddingBottom { get; internal set; }
+    public SizeValue ScrollPaddingBottom { get => _ScrollPaddingBottom; internal set => _ScrollPaddingBottom = value; }
 
+    internal SizeValue _ScrollPaddingLeft;
     /// <summary><c>scroll-padding-left</c></summary>
-    public SizeValue ScrollPaddingLeft { get; internal set; }
+    public SizeValue ScrollPaddingLeft { get => _ScrollPaddingLeft; internal set => _ScrollPaddingLeft = value; }
 
     /// <summary><c>scrollbar-width</c></summary>
     public CssScrollbarWidth ScrollbarWidth { get; internal set; }
@@ -1243,8 +1300,9 @@ public sealed partial class FontStyleGroup : IEquatable<FontStyleGroup>
     /// <summary><c>font-stretch</c></summary>
     public float FontStretch { get; internal set; }
 
+    internal LineHeight _LineHeight;
     /// <summary><c>line-height</c></summary>
-    public LineHeight LineHeight { get; internal set; }
+    public LineHeight LineHeight { get => _LineHeight; internal set => _LineHeight = value; }
 
     /// <summary><c>font-feature-settings</c></summary>
     public CssList<CssFontFeature> FontFeatureSettings { get; internal set; } = null!;
@@ -1338,8 +1396,9 @@ public sealed partial class FontStyleGroup : IEquatable<FontStyleGroup>
 /// <summary>文本与颜色（继承）。不可变（对外），在多个 <see cref="ComputedStyle"/> 之间按引用共享；子元素未覆盖时与父元素共享同一实例。</summary>
 public sealed partial class TextStyleGroup : IEquatable<TextStyleGroup>
 {
+    internal CssColor _Color;
     /// <summary><c>color</c></summary>
-    public CssColor Color { get; internal set; }
+    public CssColor Color { get => _Color; internal set => _Color = value; }
 
     /// <summary><c>text-align</c></summary>
     public CssTextAlign TextAlign { get; internal set; }
@@ -1368,11 +1427,13 @@ public sealed partial class TextStyleGroup : IEquatable<TextStyleGroup>
     /// <summary><c>word-spacing</c></summary>
     public float WordSpacing { get; internal set; }
 
+    internal CssTextIndent _TextIndent;
     /// <summary><c>text-indent</c></summary>
-    public CssTextIndent TextIndent { get; internal set; }
+    public CssTextIndent TextIndent { get => _TextIndent; internal set => _TextIndent = value; }
 
+    internal CssTabSize _TabSize;
     /// <summary><c>tab-size</c></summary>
-    public CssTabSize TabSize { get; internal set; }
+    public CssTabSize TabSize { get => _TabSize; internal set => _TabSize = value; }
 
     /// <summary><c>text-wrap-mode</c></summary>
     public CssTextWrapMode TextWrapMode { get; internal set; }
@@ -1386,8 +1447,9 @@ public sealed partial class TextStyleGroup : IEquatable<TextStyleGroup>
     /// <summary><c>text-shadow</c></summary>
     public ShadowList TextShadow { get; internal set; } = null!;
 
+    internal SizeValue _TextUnderlineOffset;
     /// <summary><c>text-underline-offset</c></summary>
-    public SizeValue TextUnderlineOffset { get; internal set; }
+    public SizeValue TextUnderlineOffset { get => _TextUnderlineOffset; internal set => _TextUnderlineOffset = value; }
 
     /// <summary><c>text-underline-position</c></summary>
     public CssTextUnderlinePosition TextUnderlinePosition { get; internal set; }
@@ -1395,14 +1457,16 @@ public sealed partial class TextStyleGroup : IEquatable<TextStyleGroup>
     /// <summary><c>hyphens</c></summary>
     public CssHyphens Hyphens { get; internal set; }
 
+    internal CssColor _WebkitTextFillColor;
     /// <summary><c>-webkit-text-fill-color</c></summary>
-    public CssColor WebkitTextFillColor { get; internal set; }
+    public CssColor WebkitTextFillColor { get => _WebkitTextFillColor; internal set => _WebkitTextFillColor = value; }
 
     /// <summary><c>quotes</c></summary>
     public CssQuotes Quotes { get; internal set; } = null!;
 
+    internal CssListStyleType _ListStyleType;
     /// <summary><c>list-style-type</c></summary>
-    public CssListStyleType ListStyleType { get; internal set; }
+    public CssListStyleType ListStyleType { get => _ListStyleType; internal set => _ListStyleType = value; }
 
     /// <summary><c>list-style-position</c></summary>
     public CssListStylePosition ListStylePosition { get; internal set; }
@@ -1413,8 +1477,9 @@ public sealed partial class TextStyleGroup : IEquatable<TextStyleGroup>
     /// <summary><c>border-collapse</c></summary>
     public CssBorderCollapse BorderCollapse { get; internal set; }
 
+    internal CssBorderSpacing _BorderSpacing;
     /// <summary><c>border-spacing</c></summary>
-    public CssBorderSpacing BorderSpacing { get; internal set; }
+    public CssBorderSpacing BorderSpacing { get => _BorderSpacing; internal set => _BorderSpacing = value; }
 
     /// <summary><c>caption-side</c></summary>
     public CssCaptionSide CaptionSide { get; internal set; }
@@ -1422,26 +1487,32 @@ public sealed partial class TextStyleGroup : IEquatable<TextStyleGroup>
     /// <summary><c>empty-cells</c></summary>
     public CssEmptyCells EmptyCells { get; internal set; }
 
+    internal CssAutoColor _CaretColor;
     /// <summary><c>caret-color</c></summary>
-    public CssAutoColor CaretColor { get; internal set; }
+    public CssAutoColor CaretColor { get => _CaretColor; internal set => _CaretColor = value; }
 
+    internal CssAutoColor _AccentColor;
     /// <summary><c>accent-color</c></summary>
-    public CssAutoColor AccentColor { get; internal set; }
+    public CssAutoColor AccentColor { get => _AccentColor; internal set => _AccentColor = value; }
 
+    internal CssScrollbarColor _ScrollbarColor;
     /// <summary><c>scrollbar-color</c></summary>
-    public CssScrollbarColor ScrollbarColor { get; internal set; }
+    public CssScrollbarColor ScrollbarColor { get => _ScrollbarColor; internal set => _ScrollbarColor = value; }
 
     /// <summary><c>color-scheme</c></summary>
     public CssColorScheme ColorScheme { get; internal set; }
 
+    internal CssSvgPaint _Fill;
     /// <summary><c>fill</c></summary>
-    public CssSvgPaint Fill { get; internal set; }
+    public CssSvgPaint Fill { get => _Fill; internal set => _Fill = value; }
 
+    internal CssSvgPaint _Stroke;
     /// <summary><c>stroke</c></summary>
-    public CssSvgPaint Stroke { get; internal set; }
+    public CssSvgPaint Stroke { get => _Stroke; internal set => _Stroke = value; }
 
+    internal LengthPercentage _StrokeWidth;
     /// <summary><c>stroke-width</c></summary>
-    public LengthPercentage StrokeWidth { get; internal set; }
+    public LengthPercentage StrokeWidth { get => _StrokeWidth; internal set => _StrokeWidth = value; }
 
     /// <summary><c>forced-color-adjust</c></summary>
     public CssForcedColorAdjust ForcedColorAdjust { get; internal set; }
@@ -2413,39 +2484,39 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffBox(BoxStyleGroup x, BoxStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (x.Display != y.Display) d |= StyleDifference.Structure;
-        if (x.BoxSizing != y.BoxSizing) d |= StyleDifference.Layout;
-        if (!x.Width.Equals(y.Width)) d |= StyleDifference.Layout;
-        if (!x.Height.Equals(y.Height)) d |= StyleDifference.Layout;
-        if (!x.MinWidth.Equals(y.MinWidth)) d |= StyleDifference.Layout;
-        if (!x.MinHeight.Equals(y.MinHeight)) d |= StyleDifference.Layout;
-        if (!x.MaxWidth.Equals(y.MaxWidth)) d |= StyleDifference.Layout;
-        if (!x.MaxHeight.Equals(y.MaxHeight)) d |= StyleDifference.Layout;
-        if (!x.MarginTop.Equals(y.MarginTop)) d |= StyleDifference.Layout;
-        if (!x.MarginRight.Equals(y.MarginRight)) d |= StyleDifference.Layout;
-        if (!x.MarginBottom.Equals(y.MarginBottom)) d |= StyleDifference.Layout;
-        if (!x.MarginLeft.Equals(y.MarginLeft)) d |= StyleDifference.Layout;
-        if (!x.PaddingTop.Equals(y.PaddingTop)) d |= StyleDifference.Layout;
-        if (!x.PaddingRight.Equals(y.PaddingRight)) d |= StyleDifference.Layout;
-        if (!x.PaddingBottom.Equals(y.PaddingBottom)) d |= StyleDifference.Layout;
-        if (!x.PaddingLeft.Equals(y.PaddingLeft)) d |= StyleDifference.Layout;
-        if (x.OverflowX != y.OverflowX) d |= StyleDifference.Structure;
-        if (x.OverflowY != y.OverflowY) d |= StyleDifference.Structure;
-        if (!x.AspectRatio.Equals(y.AspectRatio)) d |= StyleDifference.Layout;
-        if (!x.VerticalAlign.Equals(y.VerticalAlign)) d |= StyleDifference.Layout;
-        if (x.FieldSizing != y.FieldSizing) d |= StyleDifference.Layout;
-        if (x.ContainerType != y.ContainerType) d |= StyleDifference.Layout;
-        if (!object.Equals(x.ContainerName, y.ContainerName)) d |= StyleDifference.Layout;
-        if (x.WebkitLineClamp != y.WebkitLineClamp) d |= StyleDifference.Layout;
-        if (x.WebkitBoxOrient != y.WebkitBoxOrient) d |= StyleDifference.Layout;
-        if (!object.Equals(x.Content, y.Content)) d |= StyleDifference.Structure;
-        if (!object.Equals(x.CounterReset, y.CounterReset)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.CounterIncrement, y.CounterIncrement)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.CounterSet, y.CounterSet)) d |= StyleDifference.Behavior;
-        if (x.TableLayout != y.TableLayout) d |= StyleDifference.Layout;
+        if (x.Display != y.Display
+            || x.OverflowX != y.OverflowX
+            || x.OverflowY != y.OverflowY
+            || !object.Equals(x.Content, y.Content)) d |= StyleDifference.Structure;
+        if (x.BoxSizing != y.BoxSizing
+            || !x.Width.Equals(y.Width)
+            || !x.Height.Equals(y.Height)
+            || !x.MinWidth.Equals(y.MinWidth)
+            || !x.MinHeight.Equals(y.MinHeight)
+            || !x.MaxWidth.Equals(y.MaxWidth)
+            || !x.MaxHeight.Equals(y.MaxHeight)
+            || !x.MarginTop.Equals(y.MarginTop)
+            || !x.MarginRight.Equals(y.MarginRight)
+            || !x.MarginBottom.Equals(y.MarginBottom)
+            || !x.MarginLeft.Equals(y.MarginLeft)
+            || !x.PaddingTop.Equals(y.PaddingTop)
+            || !x.PaddingRight.Equals(y.PaddingRight)
+            || !x.PaddingBottom.Equals(y.PaddingBottom)
+            || !x.PaddingLeft.Equals(y.PaddingLeft)
+            || !x.AspectRatio.Equals(y.AspectRatio)
+            || !x.VerticalAlign.Equals(y.VerticalAlign)
+            || x.FieldSizing != y.FieldSizing
+            || x.ContainerType != y.ContainerType
+            || !object.Equals(x.ContainerName, y.ContainerName)
+            || x.WebkitLineClamp != y.WebkitLineClamp
+            || x.WebkitBoxOrient != y.WebkitBoxOrient
+            || x.TableLayout != y.TableLayout
+            || x.Contain != y.Contain) d |= StyleDifference.Layout;
+        if (!object.Equals(x.CounterReset, y.CounterReset)
+            || !object.Equals(x.CounterIncrement, y.CounterIncrement)
+            || !object.Equals(x.CounterSet, y.CounterSet)
+            || x.Resize != y.Resize) d |= StyleDifference.Behavior;
         if (x.Appearance != y.Appearance) d |= StyleDifference.Paint;
-        if (x.Resize != y.Resize) d |= StyleDifference.Behavior;
-        if (x.Contain != y.Contain) d |= StyleDifference.Layout;
         return d;
     }
 
@@ -2453,13 +2524,13 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffPosition(PositionStyleGroup x, PositionStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (x.Position != y.Position) d |= StyleDifference.Structure;
-        if (!x.Top.Equals(y.Top)) d |= StyleDifference.Layout;
-        if (!x.Right.Equals(y.Right)) d |= StyleDifference.Layout;
-        if (!x.Bottom.Equals(y.Bottom)) d |= StyleDifference.Layout;
-        if (!x.Left.Equals(y.Left)) d |= StyleDifference.Layout;
-        if (!x.ZIndex.Equals(y.ZIndex)) d |= StyleDifference.Structure;
-        if (x.Isolation != y.Isolation) d |= StyleDifference.Structure;
+        if (x.Position != y.Position
+            || !x.ZIndex.Equals(y.ZIndex)
+            || x.Isolation != y.Isolation) d |= StyleDifference.Structure;
+        if (!x.Top.Equals(y.Top)
+            || !x.Right.Equals(y.Right)
+            || !x.Bottom.Equals(y.Bottom)
+            || !x.Left.Equals(y.Left)) d |= StyleDifference.Layout;
         return d;
     }
 
@@ -2467,30 +2538,30 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffFlex(FlexStyleGroup x, FlexStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (x.FlexDirection != y.FlexDirection) d |= StyleDifference.Layout;
-        if (x.FlexWrap != y.FlexWrap) d |= StyleDifference.Layout;
-        if (x.FlexGrow != y.FlexGrow) d |= StyleDifference.Layout;
-        if (x.FlexShrink != y.FlexShrink) d |= StyleDifference.Layout;
-        if (!x.FlexBasis.Equals(y.FlexBasis)) d |= StyleDifference.Layout;
-        if (x.JustifyContent != y.JustifyContent) d |= StyleDifference.Layout;
-        if (x.AlignItems != y.AlignItems) d |= StyleDifference.Layout;
-        if (x.AlignSelf != y.AlignSelf) d |= StyleDifference.Layout;
-        if (x.AlignContent != y.AlignContent) d |= StyleDifference.Layout;
-        if (!x.RowGap.Equals(y.RowGap)) d |= StyleDifference.Layout;
-        if (!x.ColumnGap.Equals(y.ColumnGap)) d |= StyleDifference.Layout;
-        if (x.Order != y.Order) d |= StyleDifference.Layout;
-        if (x.JustifyItems != y.JustifyItems) d |= StyleDifference.Layout;
-        if (x.JustifySelf != y.JustifySelf) d |= StyleDifference.Layout;
-        if (!object.Equals(x.GridTemplateColumns, y.GridTemplateColumns)) d |= StyleDifference.Layout;
-        if (!object.Equals(x.GridTemplateRows, y.GridTemplateRows)) d |= StyleDifference.Layout;
-        if (!object.Equals(x.GridTemplateAreas, y.GridTemplateAreas)) d |= StyleDifference.Layout;
-        if (!object.Equals(x.GridAutoColumns, y.GridAutoColumns)) d |= StyleDifference.Layout;
-        if (!object.Equals(x.GridAutoRows, y.GridAutoRows)) d |= StyleDifference.Layout;
-        if (x.GridAutoFlow != y.GridAutoFlow) d |= StyleDifference.Layout;
-        if (x.GridRowStart != y.GridRowStart) d |= StyleDifference.Layout;
-        if (x.GridRowEnd != y.GridRowEnd) d |= StyleDifference.Layout;
-        if (x.GridColumnStart != y.GridColumnStart) d |= StyleDifference.Layout;
-        if (x.GridColumnEnd != y.GridColumnEnd) d |= StyleDifference.Layout;
+        if (x.FlexDirection != y.FlexDirection
+            || x.FlexWrap != y.FlexWrap
+            || x.FlexGrow != y.FlexGrow
+            || x.FlexShrink != y.FlexShrink
+            || !x.FlexBasis.Equals(y.FlexBasis)
+            || x.JustifyContent != y.JustifyContent
+            || x.AlignItems != y.AlignItems
+            || x.AlignSelf != y.AlignSelf
+            || x.AlignContent != y.AlignContent
+            || !x.RowGap.Equals(y.RowGap)
+            || !x.ColumnGap.Equals(y.ColumnGap)
+            || x.Order != y.Order
+            || x.JustifyItems != y.JustifyItems
+            || x.JustifySelf != y.JustifySelf
+            || !object.Equals(x.GridTemplateColumns, y.GridTemplateColumns)
+            || !object.Equals(x.GridTemplateRows, y.GridTemplateRows)
+            || !object.Equals(x.GridTemplateAreas, y.GridTemplateAreas)
+            || !object.Equals(x.GridAutoColumns, y.GridAutoColumns)
+            || !object.Equals(x.GridAutoRows, y.GridAutoRows)
+            || x.GridAutoFlow != y.GridAutoFlow
+            || x.GridRowStart != y.GridRowStart
+            || x.GridRowEnd != y.GridRowEnd
+            || x.GridColumnStart != y.GridColumnStart
+            || x.GridColumnEnd != y.GridColumnEnd) d |= StyleDifference.Layout;
         return d;
     }
 
@@ -2498,27 +2569,27 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffBorder(BorderStyleGroup x, BorderStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (x.BorderTopWidth != y.BorderTopWidth) d |= StyleDifference.Layout;
-        if (x.BorderRightWidth != y.BorderRightWidth) d |= StyleDifference.Layout;
-        if (x.BorderBottomWidth != y.BorderBottomWidth) d |= StyleDifference.Layout;
-        if (x.BorderLeftWidth != y.BorderLeftWidth) d |= StyleDifference.Layout;
-        if (x.BorderTopStyle != y.BorderTopStyle) d |= StyleDifference.Paint;
-        if (x.BorderRightStyle != y.BorderRightStyle) d |= StyleDifference.Paint;
-        if (x.BorderBottomStyle != y.BorderBottomStyle) d |= StyleDifference.Paint;
-        if (x.BorderLeftStyle != y.BorderLeftStyle) d |= StyleDifference.Paint;
-        if (!x.BorderTopColor.Equals(y.BorderTopColor)) d |= StyleDifference.Paint;
-        if (!x.BorderRightColor.Equals(y.BorderRightColor)) d |= StyleDifference.Paint;
-        if (!x.BorderBottomColor.Equals(y.BorderBottomColor)) d |= StyleDifference.Paint;
-        if (!x.BorderLeftColor.Equals(y.BorderLeftColor)) d |= StyleDifference.Paint;
-        if (!x.BorderTopLeftRadius.Equals(y.BorderTopLeftRadius)) d |= StyleDifference.Paint;
-        if (!x.BorderTopRightRadius.Equals(y.BorderTopRightRadius)) d |= StyleDifference.Paint;
-        if (!x.BorderBottomRightRadius.Equals(y.BorderBottomRightRadius)) d |= StyleDifference.Paint;
-        if (!x.BorderBottomLeftRadius.Equals(y.BorderBottomLeftRadius)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BorderImageSource, y.BorderImageSource)) d |= StyleDifference.Paint;
-        if (!x.BorderImageSlice.Equals(y.BorderImageSlice)) d |= StyleDifference.Paint;
-        if (!x.BorderImageWidth.Equals(y.BorderImageWidth)) d |= StyleDifference.Paint;
-        if (!x.BorderImageOutset.Equals(y.BorderImageOutset)) d |= StyleDifference.Paint;
-        if (!x.BorderImageRepeat.Equals(y.BorderImageRepeat)) d |= StyleDifference.Paint;
+        if (x.BorderTopWidth != y.BorderTopWidth
+            || x.BorderRightWidth != y.BorderRightWidth
+            || x.BorderBottomWidth != y.BorderBottomWidth
+            || x.BorderLeftWidth != y.BorderLeftWidth) d |= StyleDifference.Layout;
+        if (x.BorderTopStyle != y.BorderTopStyle
+            || x.BorderRightStyle != y.BorderRightStyle
+            || x.BorderBottomStyle != y.BorderBottomStyle
+            || x.BorderLeftStyle != y.BorderLeftStyle
+            || !x.BorderTopColor.Equals(y.BorderTopColor)
+            || !x.BorderRightColor.Equals(y.BorderRightColor)
+            || !x.BorderBottomColor.Equals(y.BorderBottomColor)
+            || !x.BorderLeftColor.Equals(y.BorderLeftColor)
+            || !x.BorderTopLeftRadius.Equals(y.BorderTopLeftRadius)
+            || !x.BorderTopRightRadius.Equals(y.BorderTopRightRadius)
+            || !x.BorderBottomRightRadius.Equals(y.BorderBottomRightRadius)
+            || !x.BorderBottomLeftRadius.Equals(y.BorderBottomLeftRadius)
+            || !object.Equals(x.BorderImageSource, y.BorderImageSource)
+            || !x.BorderImageSlice.Equals(y.BorderImageSlice)
+            || !x.BorderImageWidth.Equals(y.BorderImageWidth)
+            || !x.BorderImageOutset.Equals(y.BorderImageOutset)
+            || !x.BorderImageRepeat.Equals(y.BorderImageRepeat)) d |= StyleDifference.Paint;
         return d;
     }
 
@@ -2526,16 +2597,16 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffBackground(BackgroundStyleGroup x, BackgroundStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (!x.BackgroundColor.Equals(y.BackgroundColor)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BackgroundImage, y.BackgroundImage)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BackgroundBlendMode, y.BackgroundBlendMode)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BackgroundPositionX, y.BackgroundPositionX)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BackgroundPositionY, y.BackgroundPositionY)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BackgroundSize, y.BackgroundSize)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BackgroundRepeat, y.BackgroundRepeat)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BackgroundAttachment, y.BackgroundAttachment)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BackgroundOrigin, y.BackgroundOrigin)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BackgroundClip, y.BackgroundClip)) d |= StyleDifference.Paint;
+        if (!x.BackgroundColor.Equals(y.BackgroundColor)
+            || !object.Equals(x.BackgroundImage, y.BackgroundImage)
+            || !object.Equals(x.BackgroundBlendMode, y.BackgroundBlendMode)
+            || !object.Equals(x.BackgroundPositionX, y.BackgroundPositionX)
+            || !object.Equals(x.BackgroundPositionY, y.BackgroundPositionY)
+            || !object.Equals(x.BackgroundSize, y.BackgroundSize)
+            || !object.Equals(x.BackgroundRepeat, y.BackgroundRepeat)
+            || !object.Equals(x.BackgroundAttachment, y.BackgroundAttachment)
+            || !object.Equals(x.BackgroundOrigin, y.BackgroundOrigin)
+            || !object.Equals(x.BackgroundClip, y.BackgroundClip)) d |= StyleDifference.Paint;
         return d;
     }
 
@@ -2544,31 +2615,31 @@ public sealed partial class ComputedStyle
     {
         var d = StyleDifference.None;
         if (x.Opacity != y.Opacity) d |= StyleDifference.Composite;
-        if (!object.Equals(x.BoxShadow, y.BoxShadow)) d |= StyleDifference.Paint;
-        if (x.TextOverflow != y.TextOverflow) d |= StyleDifference.Paint;
-        if (x.OutlineWidth != y.OutlineWidth) d |= StyleDifference.Paint;
-        if (x.OutlineStyle != y.OutlineStyle) d |= StyleDifference.Paint;
-        if (!x.OutlineColor.Equals(y.OutlineColor)) d |= StyleDifference.Paint;
-        if (!x.OutlineOffset.Equals(y.OutlineOffset)) d |= StyleDifference.Paint;
-        if (x.ObjectFit != y.ObjectFit) d |= StyleDifference.Paint;
-        if (!x.ObjectPosition.Equals(y.ObjectPosition)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.Filter, y.Filter)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.BackdropFilter, y.BackdropFilter)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.ClipPath, y.ClipPath)) d |= StyleDifference.Paint;
+        if (!object.Equals(x.BoxShadow, y.BoxShadow)
+            || x.TextOverflow != y.TextOverflow
+            || x.OutlineWidth != y.OutlineWidth
+            || x.OutlineStyle != y.OutlineStyle
+            || !x.OutlineColor.Equals(y.OutlineColor)
+            || !x.OutlineOffset.Equals(y.OutlineOffset)
+            || x.ObjectFit != y.ObjectFit
+            || !x.ObjectPosition.Equals(y.ObjectPosition)
+            || !object.Equals(x.Filter, y.Filter)
+            || !object.Equals(x.BackdropFilter, y.BackdropFilter)
+            || !object.Equals(x.ClipPath, y.ClipPath)
+            || x.TextDecorationLine != y.TextDecorationLine
+            || x.TextDecorationStyle != y.TextDecorationStyle
+            || !x.TextDecorationColor.Equals(y.TextDecorationColor)
+            || !x.TextDecorationThickness.Equals(y.TextDecorationThickness)
+            || !object.Equals(x.MaskImage, y.MaskImage)
+            || !object.Equals(x.MaskMode, y.MaskMode)
+            || x.MaskRepeat != y.MaskRepeat
+            || x.MaskPosition != y.MaskPosition
+            || !object.Equals(x.MaskClip, y.MaskClip)
+            || !object.Equals(x.MaskOrigin, y.MaskOrigin)
+            || x.MaskSize != y.MaskSize
+            || !object.Equals(x.MaskComposite, y.MaskComposite)
+            || x.MaskType != y.MaskType) d |= StyleDifference.Paint;
         if (x.MixBlendMode != y.MixBlendMode) d |= StyleDifference.Structure;
-        if (x.TextDecorationLine != y.TextDecorationLine) d |= StyleDifference.Paint;
-        if (x.TextDecorationStyle != y.TextDecorationStyle) d |= StyleDifference.Paint;
-        if (!x.TextDecorationColor.Equals(y.TextDecorationColor)) d |= StyleDifference.Paint;
-        if (!x.TextDecorationThickness.Equals(y.TextDecorationThickness)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.MaskImage, y.MaskImage)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.MaskMode, y.MaskMode)) d |= StyleDifference.Paint;
-        if (x.MaskRepeat != y.MaskRepeat) d |= StyleDifference.Paint;
-        if (x.MaskPosition != y.MaskPosition) d |= StyleDifference.Paint;
-        if (!object.Equals(x.MaskClip, y.MaskClip)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.MaskOrigin, y.MaskOrigin)) d |= StyleDifference.Paint;
-        if (x.MaskSize != y.MaskSize) d |= StyleDifference.Paint;
-        if (!object.Equals(x.MaskComposite, y.MaskComposite)) d |= StyleDifference.Paint;
-        if (x.MaskType != y.MaskType) d |= StyleDifference.Paint;
         return d;
     }
 
@@ -2576,16 +2647,16 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffTransform(TransformStyleGroup x, TransformStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (!object.Equals(x.Transform, y.Transform)) d |= StyleDifference.Composite;
-        if (!x.TransformOrigin.Equals(y.TransformOrigin)) d |= StyleDifference.Composite;
-        if (x.TransformBox != y.TransformBox) d |= StyleDifference.Composite;
-        if (!x.Translate.Equals(y.Translate)) d |= StyleDifference.Composite;
-        if (!x.Rotate.Equals(y.Rotate)) d |= StyleDifference.Composite;
-        if (!x.Scale.Equals(y.Scale)) d |= StyleDifference.Composite;
-        if (x.Perspective != y.Perspective) d |= StyleDifference.Composite;
-        if (!x.PerspectiveOrigin.Equals(y.PerspectiveOrigin)) d |= StyleDifference.Composite;
-        if (x.BackfaceVisibility != y.BackfaceVisibility) d |= StyleDifference.Composite;
-        if (x.TransformStyle != y.TransformStyle) d |= StyleDifference.Composite;
+        if (!object.Equals(x.Transform, y.Transform)
+            || !x.TransformOrigin.Equals(y.TransformOrigin)
+            || x.TransformBox != y.TransformBox
+            || !x.Translate.Equals(y.Translate)
+            || !x.Rotate.Equals(y.Rotate)
+            || !x.Scale.Equals(y.Scale)
+            || x.Perspective != y.Perspective
+            || !x.PerspectiveOrigin.Equals(y.PerspectiveOrigin)
+            || x.BackfaceVisibility != y.BackfaceVisibility
+            || x.TransformStyle != y.TransformStyle) d |= StyleDifference.Composite;
         return d;
     }
 
@@ -2593,20 +2664,20 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffAnimation(AnimationStyleGroup x, AnimationStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (!object.Equals(x.TransitionProperty, y.TransitionProperty)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.TransitionDuration, y.TransitionDuration)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.TransitionTimingFunction, y.TransitionTimingFunction)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.TransitionDelay, y.TransitionDelay)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.TransitionBehavior, y.TransitionBehavior)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.AnimationName, y.AnimationName)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.AnimationDuration, y.AnimationDuration)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.AnimationTimingFunction, y.AnimationTimingFunction)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.AnimationDelay, y.AnimationDelay)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.AnimationIterationCount, y.AnimationIterationCount)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.AnimationDirection, y.AnimationDirection)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.AnimationFillMode, y.AnimationFillMode)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.AnimationPlayState, y.AnimationPlayState)) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.AnimationComposition, y.AnimationComposition)) d |= StyleDifference.Behavior;
+        if (!object.Equals(x.TransitionProperty, y.TransitionProperty)
+            || !object.Equals(x.TransitionDuration, y.TransitionDuration)
+            || !object.Equals(x.TransitionTimingFunction, y.TransitionTimingFunction)
+            || !object.Equals(x.TransitionDelay, y.TransitionDelay)
+            || !object.Equals(x.TransitionBehavior, y.TransitionBehavior)
+            || !object.Equals(x.AnimationName, y.AnimationName)
+            || !object.Equals(x.AnimationDuration, y.AnimationDuration)
+            || !object.Equals(x.AnimationTimingFunction, y.AnimationTimingFunction)
+            || !object.Equals(x.AnimationDelay, y.AnimationDelay)
+            || !object.Equals(x.AnimationIterationCount, y.AnimationIterationCount)
+            || !object.Equals(x.AnimationDirection, y.AnimationDirection)
+            || !object.Equals(x.AnimationFillMode, y.AnimationFillMode)
+            || !object.Equals(x.AnimationPlayState, y.AnimationPlayState)
+            || !object.Equals(x.AnimationComposition, y.AnimationComposition)) d |= StyleDifference.Behavior;
         return d;
     }
 
@@ -2614,25 +2685,25 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffBehavior(BehaviorStyleGroup x, BehaviorStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (x.UserSelect != y.UserSelect) d |= StyleDifference.Behavior;
-        if (x.TouchAction != y.TouchAction) d |= StyleDifference.Behavior;
-        if (!object.Equals(x.WillChange, y.WillChange)) d |= StyleDifference.Behavior;
-        if (x.ScrollBehavior != y.ScrollBehavior) d |= StyleDifference.Behavior;
-        if (x.OverscrollBehaviorX != y.OverscrollBehaviorX) d |= StyleDifference.Behavior;
-        if (x.OverscrollBehaviorY != y.OverscrollBehaviorY) d |= StyleDifference.Behavior;
-        if (!x.ScrollSnapType.Equals(y.ScrollSnapType)) d |= StyleDifference.Behavior;
-        if (!x.ScrollSnapAlign.Equals(y.ScrollSnapAlign)) d |= StyleDifference.Behavior;
-        if (x.ScrollSnapStop != y.ScrollSnapStop) d |= StyleDifference.Behavior;
-        if (x.ScrollMarginTop != y.ScrollMarginTop) d |= StyleDifference.Behavior;
-        if (x.ScrollMarginRight != y.ScrollMarginRight) d |= StyleDifference.Behavior;
-        if (x.ScrollMarginBottom != y.ScrollMarginBottom) d |= StyleDifference.Behavior;
-        if (x.ScrollMarginLeft != y.ScrollMarginLeft) d |= StyleDifference.Behavior;
-        if (!x.ScrollPaddingTop.Equals(y.ScrollPaddingTop)) d |= StyleDifference.Behavior;
-        if (!x.ScrollPaddingRight.Equals(y.ScrollPaddingRight)) d |= StyleDifference.Behavior;
-        if (!x.ScrollPaddingBottom.Equals(y.ScrollPaddingBottom)) d |= StyleDifference.Behavior;
-        if (!x.ScrollPaddingLeft.Equals(y.ScrollPaddingLeft)) d |= StyleDifference.Behavior;
-        if (x.ScrollbarWidth != y.ScrollbarWidth) d |= StyleDifference.Layout;
-        if (x.ScrollbarGutter != y.ScrollbarGutter) d |= StyleDifference.Layout;
+        if (x.UserSelect != y.UserSelect
+            || x.TouchAction != y.TouchAction
+            || !object.Equals(x.WillChange, y.WillChange)
+            || x.ScrollBehavior != y.ScrollBehavior
+            || x.OverscrollBehaviorX != y.OverscrollBehaviorX
+            || x.OverscrollBehaviorY != y.OverscrollBehaviorY
+            || !x.ScrollSnapType.Equals(y.ScrollSnapType)
+            || !x.ScrollSnapAlign.Equals(y.ScrollSnapAlign)
+            || x.ScrollSnapStop != y.ScrollSnapStop
+            || x.ScrollMarginTop != y.ScrollMarginTop
+            || x.ScrollMarginRight != y.ScrollMarginRight
+            || x.ScrollMarginBottom != y.ScrollMarginBottom
+            || x.ScrollMarginLeft != y.ScrollMarginLeft
+            || !x.ScrollPaddingTop.Equals(y.ScrollPaddingTop)
+            || !x.ScrollPaddingRight.Equals(y.ScrollPaddingRight)
+            || !x.ScrollPaddingBottom.Equals(y.ScrollPaddingBottom)
+            || !x.ScrollPaddingLeft.Equals(y.ScrollPaddingLeft)) d |= StyleDifference.Behavior;
+        if (x.ScrollbarWidth != y.ScrollbarWidth
+            || x.ScrollbarGutter != y.ScrollbarGutter) d |= StyleDifference.Layout;
         return d;
     }
 
@@ -2640,20 +2711,20 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffFont(FontStyleGroup x, FontStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (!object.Equals(x.FontFamily, y.FontFamily)) d |= StyleDifference.Layout;
-        if (x.FontSize != y.FontSize) d |= StyleDifference.Layout;
-        if (x.FontWeight != y.FontWeight) d |= StyleDifference.Layout;
-        if (x.FontStyle != y.FontStyle) d |= StyleDifference.Layout;
-        if (x.FontStretch != y.FontStretch) d |= StyleDifference.Layout;
-        if (!x.LineHeight.Equals(y.LineHeight)) d |= StyleDifference.Layout;
-        if (!object.Equals(x.FontFeatureSettings, y.FontFeatureSettings)) d |= StyleDifference.Layout;
-        if (!object.Equals(x.FontVariationSettings, y.FontVariationSettings)) d |= StyleDifference.Layout;
-        if (x.FontVariantNumeric != y.FontVariantNumeric) d |= StyleDifference.Layout;
-        if (x.FontVariantCaps != y.FontVariantCaps) d |= StyleDifference.Layout;
-        if (x.FontKerning != y.FontKerning) d |= StyleDifference.Layout;
-        if (x.FontOpticalSizing != y.FontOpticalSizing) d |= StyleDifference.Layout;
-        if (x.WebkitFontSmoothing != y.WebkitFontSmoothing) d |= StyleDifference.Paint;
-        if (x.MozOsxFontSmoothing != y.MozOsxFontSmoothing) d |= StyleDifference.Paint;
+        if (!object.Equals(x.FontFamily, y.FontFamily)
+            || x.FontSize != y.FontSize
+            || x.FontWeight != y.FontWeight
+            || x.FontStyle != y.FontStyle
+            || x.FontStretch != y.FontStretch
+            || !x.LineHeight.Equals(y.LineHeight)
+            || !object.Equals(x.FontFeatureSettings, y.FontFeatureSettings)
+            || !object.Equals(x.FontVariationSettings, y.FontVariationSettings)
+            || x.FontVariantNumeric != y.FontVariantNumeric
+            || x.FontVariantCaps != y.FontVariantCaps
+            || x.FontKerning != y.FontKerning
+            || x.FontOpticalSizing != y.FontOpticalSizing) d |= StyleDifference.Layout;
+        if (x.WebkitFontSmoothing != y.WebkitFontSmoothing
+            || x.MozOsxFontSmoothing != y.MozOsxFontSmoothing) d |= StyleDifference.Paint;
         return d;
     }
 
@@ -2661,42 +2732,42 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffText(TextStyleGroup x, TextStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (!x.Color.Equals(y.Color)) d |= StyleDifference.Paint;
-        if (x.TextAlign != y.TextAlign) d |= StyleDifference.Layout;
-        if (x.Direction != y.Direction) d |= StyleDifference.Layout;
-        if (x.WhiteSpace != y.WhiteSpace) d |= StyleDifference.Layout;
-        if (x.WordBreak != y.WordBreak) d |= StyleDifference.Layout;
-        if (x.OverflowWrap != y.OverflowWrap) d |= StyleDifference.Layout;
-        if (x.Visibility != y.Visibility) d |= StyleDifference.Paint;
-        if (x.ImageRendering != y.ImageRendering) d |= StyleDifference.Paint;
-        if (x.LetterSpacing != y.LetterSpacing) d |= StyleDifference.Layout;
-        if (x.WordSpacing != y.WordSpacing) d |= StyleDifference.Layout;
-        if (!x.TextIndent.Equals(y.TextIndent)) d |= StyleDifference.Layout;
-        if (!x.TabSize.Equals(y.TabSize)) d |= StyleDifference.Layout;
-        if (x.TextWrapMode != y.TextWrapMode) d |= StyleDifference.Layout;
-        if (x.TextWrapStyle != y.TextWrapStyle) d |= StyleDifference.Layout;
-        if (x.TextTransform != y.TextTransform) d |= StyleDifference.Layout;
-        if (!object.Equals(x.TextShadow, y.TextShadow)) d |= StyleDifference.Paint;
-        if (!x.TextUnderlineOffset.Equals(y.TextUnderlineOffset)) d |= StyleDifference.Paint;
-        if (x.TextUnderlinePosition != y.TextUnderlinePosition) d |= StyleDifference.Paint;
-        if (x.Hyphens != y.Hyphens) d |= StyleDifference.Layout;
-        if (!x.WebkitTextFillColor.Equals(y.WebkitTextFillColor)) d |= StyleDifference.Paint;
-        if (!object.Equals(x.Quotes, y.Quotes)) d |= StyleDifference.Layout;
-        if (!x.ListStyleType.Equals(y.ListStyleType)) d |= StyleDifference.Layout;
-        if (x.ListStylePosition != y.ListStylePosition) d |= StyleDifference.Layout;
-        if (!object.Equals(x.ListStyleImage, y.ListStyleImage)) d |= StyleDifference.Layout;
-        if (x.BorderCollapse != y.BorderCollapse) d |= StyleDifference.Layout;
-        if (!x.BorderSpacing.Equals(y.BorderSpacing)) d |= StyleDifference.Layout;
-        if (x.CaptionSide != y.CaptionSide) d |= StyleDifference.Layout;
-        if (x.EmptyCells != y.EmptyCells) d |= StyleDifference.Paint;
-        if (!x.CaretColor.Equals(y.CaretColor)) d |= StyleDifference.Paint;
-        if (!x.AccentColor.Equals(y.AccentColor)) d |= StyleDifference.Paint;
-        if (!x.ScrollbarColor.Equals(y.ScrollbarColor)) d |= StyleDifference.Paint;
-        if (x.ColorScheme != y.ColorScheme) d |= StyleDifference.Paint;
-        if (!x.Fill.Equals(y.Fill)) d |= StyleDifference.Paint;
-        if (!x.Stroke.Equals(y.Stroke)) d |= StyleDifference.Paint;
-        if (!x.StrokeWidth.Equals(y.StrokeWidth)) d |= StyleDifference.Paint;
-        if (x.ForcedColorAdjust != y.ForcedColorAdjust) d |= StyleDifference.Paint;
+        if (!x.Color.Equals(y.Color)
+            || x.Visibility != y.Visibility
+            || x.ImageRendering != y.ImageRendering
+            || !object.Equals(x.TextShadow, y.TextShadow)
+            || !x.TextUnderlineOffset.Equals(y.TextUnderlineOffset)
+            || x.TextUnderlinePosition != y.TextUnderlinePosition
+            || !x.WebkitTextFillColor.Equals(y.WebkitTextFillColor)
+            || x.EmptyCells != y.EmptyCells
+            || !x.CaretColor.Equals(y.CaretColor)
+            || !x.AccentColor.Equals(y.AccentColor)
+            || !x.ScrollbarColor.Equals(y.ScrollbarColor)
+            || x.ColorScheme != y.ColorScheme
+            || !x.Fill.Equals(y.Fill)
+            || !x.Stroke.Equals(y.Stroke)
+            || !x.StrokeWidth.Equals(y.StrokeWidth)
+            || x.ForcedColorAdjust != y.ForcedColorAdjust) d |= StyleDifference.Paint;
+        if (x.TextAlign != y.TextAlign
+            || x.Direction != y.Direction
+            || x.WhiteSpace != y.WhiteSpace
+            || x.WordBreak != y.WordBreak
+            || x.OverflowWrap != y.OverflowWrap
+            || x.LetterSpacing != y.LetterSpacing
+            || x.WordSpacing != y.WordSpacing
+            || !x.TextIndent.Equals(y.TextIndent)
+            || !x.TabSize.Equals(y.TabSize)
+            || x.TextWrapMode != y.TextWrapMode
+            || x.TextWrapStyle != y.TextWrapStyle
+            || x.TextTransform != y.TextTransform
+            || x.Hyphens != y.Hyphens
+            || !object.Equals(x.Quotes, y.Quotes)
+            || !x.ListStyleType.Equals(y.ListStyleType)
+            || x.ListStylePosition != y.ListStylePosition
+            || !object.Equals(x.ListStyleImage, y.ListStyleImage)
+            || x.BorderCollapse != y.BorderCollapse
+            || !x.BorderSpacing.Equals(y.BorderSpacing)
+            || x.CaptionSide != y.CaptionSide) d |= StyleDifference.Layout;
         return d;
     }
 
@@ -2704,9 +2775,9 @@ public sealed partial class ComputedStyle
     static StyleDifference DiffInteraction(InteractionStyleGroup x, InteractionStyleGroup y)
     {
         var d = StyleDifference.None;
-        if (x.Cursor != y.Cursor) d |= StyleDifference.Behavior;
-        if (x.PointerEvents != y.PointerEvents) d |= StyleDifference.Behavior;
-        if (x.InterpolateSize != y.InterpolateSize) d |= StyleDifference.Behavior;
+        if (x.Cursor != y.Cursor
+            || x.PointerEvents != y.PointerEvents
+            || x.InterpolateSize != y.InterpolateSize) d |= StyleDifference.Behavior;
         return d;
     }
 
@@ -3318,884 +3389,896 @@ internal sealed partial class StyleBuilder
     {
         switch (id)
         {
-            case CssPropertyId.Display: CopyDisplay(source); return;
-            case CssPropertyId.BoxSizing: CopyBoxSizing(source); return;
-            case CssPropertyId.Width: CopyWidth(source); return;
-            case CssPropertyId.Height: CopyHeight(source); return;
-            case CssPropertyId.MinWidth: CopyMinWidth(source); return;
-            case CssPropertyId.MinHeight: CopyMinHeight(source); return;
-            case CssPropertyId.MaxWidth: CopyMaxWidth(source); return;
-            case CssPropertyId.MaxHeight: CopyMaxHeight(source); return;
-            case CssPropertyId.MarginTop: CopyMarginTop(source); return;
-            case CssPropertyId.MarginRight: CopyMarginRight(source); return;
-            case CssPropertyId.MarginBottom: CopyMarginBottom(source); return;
-            case CssPropertyId.MarginLeft: CopyMarginLeft(source); return;
-            case CssPropertyId.PaddingTop: CopyPaddingTop(source); return;
-            case CssPropertyId.PaddingRight: CopyPaddingRight(source); return;
-            case CssPropertyId.PaddingBottom: CopyPaddingBottom(source); return;
-            case CssPropertyId.PaddingLeft: CopyPaddingLeft(source); return;
-            case CssPropertyId.OverflowX: CopyOverflowX(source); return;
-            case CssPropertyId.OverflowY: CopyOverflowY(source); return;
-            case CssPropertyId.AspectRatio: CopyAspectRatio(source); return;
-            case CssPropertyId.VerticalAlign: CopyVerticalAlign(source); return;
-            case CssPropertyId.FieldSizing: CopyFieldSizing(source); return;
-            case CssPropertyId.ContainerType: CopyContainerType(source); return;
-            case CssPropertyId.ContainerName: CopyContainerName(source); return;
-            case CssPropertyId.WebkitLineClamp: CopyWebkitLineClamp(source); return;
-            case CssPropertyId.WebkitBoxOrient: CopyWebkitBoxOrient(source); return;
-            case CssPropertyId.Content: CopyContent(source); return;
-            case CssPropertyId.CounterReset: CopyCounterReset(source); return;
-            case CssPropertyId.CounterIncrement: CopyCounterIncrement(source); return;
-            case CssPropertyId.CounterSet: CopyCounterSet(source); return;
-            case CssPropertyId.TableLayout: CopyTableLayout(source); return;
-            case CssPropertyId.Appearance: CopyAppearance(source); return;
-            case CssPropertyId.Resize: CopyResize(source); return;
-            case CssPropertyId.Contain: CopyContain(source); return;
-            case CssPropertyId.Position: CopyPosition(source); return;
-            case CssPropertyId.Top: CopyTop(source); return;
-            case CssPropertyId.Right: CopyRight(source); return;
-            case CssPropertyId.Bottom: CopyBottom(source); return;
-            case CssPropertyId.Left: CopyLeft(source); return;
-            case CssPropertyId.ZIndex: CopyZIndex(source); return;
-            case CssPropertyId.Isolation: CopyIsolation(source); return;
-            case CssPropertyId.FlexDirection: CopyFlexDirection(source); return;
-            case CssPropertyId.FlexWrap: CopyFlexWrap(source); return;
-            case CssPropertyId.FlexGrow: CopyFlexGrow(source); return;
-            case CssPropertyId.FlexShrink: CopyFlexShrink(source); return;
-            case CssPropertyId.FlexBasis: CopyFlexBasis(source); return;
-            case CssPropertyId.JustifyContent: CopyJustifyContent(source); return;
-            case CssPropertyId.AlignItems: CopyAlignItems(source); return;
-            case CssPropertyId.AlignSelf: CopyAlignSelf(source); return;
-            case CssPropertyId.AlignContent: CopyAlignContent(source); return;
-            case CssPropertyId.RowGap: CopyRowGap(source); return;
-            case CssPropertyId.ColumnGap: CopyColumnGap(source); return;
-            case CssPropertyId.Order: CopyOrder(source); return;
-            case CssPropertyId.JustifyItems: CopyJustifyItems(source); return;
-            case CssPropertyId.JustifySelf: CopyJustifySelf(source); return;
-            case CssPropertyId.GridTemplateColumns: CopyGridTemplateColumns(source); return;
-            case CssPropertyId.GridTemplateRows: CopyGridTemplateRows(source); return;
-            case CssPropertyId.GridTemplateAreas: CopyGridTemplateAreas(source); return;
-            case CssPropertyId.GridAutoColumns: CopyGridAutoColumns(source); return;
-            case CssPropertyId.GridAutoRows: CopyGridAutoRows(source); return;
-            case CssPropertyId.GridAutoFlow: CopyGridAutoFlow(source); return;
-            case CssPropertyId.GridRowStart: CopyGridRowStart(source); return;
-            case CssPropertyId.GridRowEnd: CopyGridRowEnd(source); return;
-            case CssPropertyId.GridColumnStart: CopyGridColumnStart(source); return;
-            case CssPropertyId.GridColumnEnd: CopyGridColumnEnd(source); return;
-            case CssPropertyId.BorderTopWidth: CopyBorderTopWidth(source); return;
-            case CssPropertyId.BorderRightWidth: CopyBorderRightWidth(source); return;
-            case CssPropertyId.BorderBottomWidth: CopyBorderBottomWidth(source); return;
-            case CssPropertyId.BorderLeftWidth: CopyBorderLeftWidth(source); return;
-            case CssPropertyId.BorderTopStyle: CopyBorderTopStyle(source); return;
-            case CssPropertyId.BorderRightStyle: CopyBorderRightStyle(source); return;
-            case CssPropertyId.BorderBottomStyle: CopyBorderBottomStyle(source); return;
-            case CssPropertyId.BorderLeftStyle: CopyBorderLeftStyle(source); return;
-            case CssPropertyId.BorderTopColor: CopyBorderTopColor(source); return;
-            case CssPropertyId.BorderRightColor: CopyBorderRightColor(source); return;
-            case CssPropertyId.BorderBottomColor: CopyBorderBottomColor(source); return;
-            case CssPropertyId.BorderLeftColor: CopyBorderLeftColor(source); return;
-            case CssPropertyId.BorderTopLeftRadius: CopyBorderTopLeftRadius(source); return;
-            case CssPropertyId.BorderTopRightRadius: CopyBorderTopRightRadius(source); return;
-            case CssPropertyId.BorderBottomRightRadius: CopyBorderBottomRightRadius(source); return;
-            case CssPropertyId.BorderBottomLeftRadius: CopyBorderBottomLeftRadius(source); return;
-            case CssPropertyId.BackgroundColor: CopyBackgroundColor(source); return;
-            case CssPropertyId.BackgroundImage: CopyBackgroundImage(source); return;
-            case CssPropertyId.BackgroundBlendMode: CopyBackgroundBlendMode(source); return;
-            case CssPropertyId.BackgroundPositionX: CopyBackgroundPositionX(source); return;
-            case CssPropertyId.BackgroundPositionY: CopyBackgroundPositionY(source); return;
-            case CssPropertyId.BackgroundSize: CopyBackgroundSize(source); return;
-            case CssPropertyId.BackgroundRepeat: CopyBackgroundRepeat(source); return;
-            case CssPropertyId.BackgroundAttachment: CopyBackgroundAttachment(source); return;
-            case CssPropertyId.BackgroundOrigin: CopyBackgroundOrigin(source); return;
-            case CssPropertyId.BackgroundClip: CopyBackgroundClip(source); return;
-            case CssPropertyId.Opacity: CopyOpacity(source); return;
-            case CssPropertyId.BoxShadow: CopyBoxShadow(source); return;
-            case CssPropertyId.TextOverflow: CopyTextOverflow(source); return;
-            case CssPropertyId.OutlineWidth: CopyOutlineWidth(source); return;
-            case CssPropertyId.OutlineStyle: CopyOutlineStyle(source); return;
-            case CssPropertyId.OutlineColor: CopyOutlineColor(source); return;
-            case CssPropertyId.OutlineOffset: CopyOutlineOffset(source); return;
-            case CssPropertyId.ObjectFit: CopyObjectFit(source); return;
-            case CssPropertyId.ObjectPosition: CopyObjectPosition(source); return;
-            case CssPropertyId.Filter: CopyFilter(source); return;
-            case CssPropertyId.BackdropFilter: CopyBackdropFilter(source); return;
-            case CssPropertyId.ClipPath: CopyClipPath(source); return;
-            case CssPropertyId.MixBlendMode: CopyMixBlendMode(source); return;
-            case CssPropertyId.TextDecorationLine: CopyTextDecorationLine(source); return;
-            case CssPropertyId.TextDecorationStyle: CopyTextDecorationStyle(source); return;
-            case CssPropertyId.TextDecorationColor: CopyTextDecorationColor(source); return;
-            case CssPropertyId.TextDecorationThickness: CopyTextDecorationThickness(source); return;
-            case CssPropertyId.MaskImage: CopyMaskImage(source); return;
-            case CssPropertyId.MaskMode: CopyMaskMode(source); return;
-            case CssPropertyId.MaskRepeat: CopyMaskRepeat(source); return;
-            case CssPropertyId.MaskPosition: CopyMaskPosition(source); return;
-            case CssPropertyId.MaskClip: CopyMaskClip(source); return;
-            case CssPropertyId.MaskOrigin: CopyMaskOrigin(source); return;
-            case CssPropertyId.MaskSize: CopyMaskSize(source); return;
-            case CssPropertyId.MaskComposite: CopyMaskComposite(source); return;
-            case CssPropertyId.MaskType: CopyMaskType(source); return;
-            case CssPropertyId.Transform: CopyTransform(source); return;
-            case CssPropertyId.TransformOrigin: CopyTransformOrigin(source); return;
-            case CssPropertyId.TransformBox: CopyTransformBox(source); return;
-            case CssPropertyId.Translate: CopyTranslate(source); return;
-            case CssPropertyId.Rotate: CopyRotate(source); return;
-            case CssPropertyId.Scale: CopyScale(source); return;
-            case CssPropertyId.Perspective: CopyPerspective(source); return;
-            case CssPropertyId.PerspectiveOrigin: CopyPerspectiveOrigin(source); return;
-            case CssPropertyId.BackfaceVisibility: CopyBackfaceVisibility(source); return;
-            case CssPropertyId.TransformStyle: CopyTransformStyle(source); return;
-            case CssPropertyId.TransitionProperty: CopyTransitionProperty(source); return;
-            case CssPropertyId.TransitionDuration: CopyTransitionDuration(source); return;
-            case CssPropertyId.TransitionTimingFunction: CopyTransitionTimingFunction(source); return;
-            case CssPropertyId.TransitionDelay: CopyTransitionDelay(source); return;
-            case CssPropertyId.TransitionBehavior: CopyTransitionBehavior(source); return;
-            case CssPropertyId.AnimationName: CopyAnimationName(source); return;
-            case CssPropertyId.AnimationDuration: CopyAnimationDuration(source); return;
-            case CssPropertyId.AnimationTimingFunction: CopyAnimationTimingFunction(source); return;
-            case CssPropertyId.AnimationDelay: CopyAnimationDelay(source); return;
-            case CssPropertyId.AnimationIterationCount: CopyAnimationIterationCount(source); return;
-            case CssPropertyId.AnimationDirection: CopyAnimationDirection(source); return;
-            case CssPropertyId.AnimationFillMode: CopyAnimationFillMode(source); return;
-            case CssPropertyId.AnimationPlayState: CopyAnimationPlayState(source); return;
-            case CssPropertyId.AnimationComposition: CopyAnimationComposition(source); return;
-            case CssPropertyId.UserSelect: CopyUserSelect(source); return;
-            case CssPropertyId.TouchAction: CopyTouchAction(source); return;
-            case CssPropertyId.WillChange: CopyWillChange(source); return;
-            case CssPropertyId.ScrollBehavior: CopyScrollBehavior(source); return;
-            case CssPropertyId.OverscrollBehaviorX: CopyOverscrollBehaviorX(source); return;
-            case CssPropertyId.OverscrollBehaviorY: CopyOverscrollBehaviorY(source); return;
-            case CssPropertyId.ScrollSnapType: CopyScrollSnapType(source); return;
-            case CssPropertyId.ScrollSnapAlign: CopyScrollSnapAlign(source); return;
-            case CssPropertyId.ScrollSnapStop: CopyScrollSnapStop(source); return;
-            case CssPropertyId.ScrollMarginTop: CopyScrollMarginTop(source); return;
-            case CssPropertyId.ScrollMarginRight: CopyScrollMarginRight(source); return;
-            case CssPropertyId.ScrollMarginBottom: CopyScrollMarginBottom(source); return;
-            case CssPropertyId.ScrollMarginLeft: CopyScrollMarginLeft(source); return;
-            case CssPropertyId.ScrollPaddingTop: CopyScrollPaddingTop(source); return;
-            case CssPropertyId.ScrollPaddingRight: CopyScrollPaddingRight(source); return;
-            case CssPropertyId.ScrollPaddingBottom: CopyScrollPaddingBottom(source); return;
-            case CssPropertyId.ScrollPaddingLeft: CopyScrollPaddingLeft(source); return;
-            case CssPropertyId.ScrollbarWidth: CopyScrollbarWidth(source); return;
-            case CssPropertyId.ScrollbarGutter: CopyScrollbarGutter(source); return;
-            case CssPropertyId.FontFamily: CopyFontFamily(source); return;
-            case CssPropertyId.FontSize: CopyFontSize(source); return;
-            case CssPropertyId.FontWeight: CopyFontWeight(source); return;
-            case CssPropertyId.FontStyle: CopyFontStyle(source); return;
-            case CssPropertyId.FontStretch: CopyFontStretch(source); return;
-            case CssPropertyId.LineHeight: CopyLineHeight(source); return;
-            case CssPropertyId.FontFeatureSettings: CopyFontFeatureSettings(source); return;
-            case CssPropertyId.FontVariationSettings: CopyFontVariationSettings(source); return;
-            case CssPropertyId.FontVariantNumeric: CopyFontVariantNumeric(source); return;
-            case CssPropertyId.FontVariantCaps: CopyFontVariantCaps(source); return;
-            case CssPropertyId.FontKerning: CopyFontKerning(source); return;
-            case CssPropertyId.FontOpticalSizing: CopyFontOpticalSizing(source); return;
-            case CssPropertyId.WebkitFontSmoothing: CopyWebkitFontSmoothing(source); return;
-            case CssPropertyId.MozOsxFontSmoothing: CopyMozOsxFontSmoothing(source); return;
-            case CssPropertyId.Color: CopyColor(source); return;
-            case CssPropertyId.TextAlign: CopyTextAlign(source); return;
-            case CssPropertyId.Direction: CopyDirection(source); return;
-            case CssPropertyId.WhiteSpace: CopyWhiteSpace(source); return;
-            case CssPropertyId.WordBreak: CopyWordBreak(source); return;
-            case CssPropertyId.OverflowWrap: CopyOverflowWrap(source); return;
-            case CssPropertyId.Visibility: CopyVisibility(source); return;
-            case CssPropertyId.ImageRendering: CopyImageRendering(source); return;
-            case CssPropertyId.LetterSpacing: CopyLetterSpacing(source); return;
-            case CssPropertyId.WordSpacing: CopyWordSpacing(source); return;
-            case CssPropertyId.TextIndent: CopyTextIndent(source); return;
-            case CssPropertyId.TabSize: CopyTabSize(source); return;
-            case CssPropertyId.TextWrapMode: CopyTextWrapMode(source); return;
-            case CssPropertyId.TextWrapStyle: CopyTextWrapStyle(source); return;
-            case CssPropertyId.TextTransform: CopyTextTransform(source); return;
-            case CssPropertyId.TextShadow: CopyTextShadow(source); return;
-            case CssPropertyId.TextUnderlineOffset: CopyTextUnderlineOffset(source); return;
-            case CssPropertyId.TextUnderlinePosition: CopyTextUnderlinePosition(source); return;
-            case CssPropertyId.Hyphens: CopyHyphens(source); return;
-            case CssPropertyId.WebkitTextFillColor: CopyWebkitTextFillColor(source); return;
-            case CssPropertyId.Quotes: CopyQuotes(source); return;
-            case CssPropertyId.ListStyleType: CopyListStyleType(source); return;
-            case CssPropertyId.ListStylePosition: CopyListStylePosition(source); return;
-            case CssPropertyId.ListStyleImage: CopyListStyleImage(source); return;
-            case CssPropertyId.BorderCollapse: CopyBorderCollapse(source); return;
-            case CssPropertyId.BorderSpacing: CopyBorderSpacing(source); return;
-            case CssPropertyId.CaptionSide: CopyCaptionSide(source); return;
-            case CssPropertyId.EmptyCells: CopyEmptyCells(source); return;
-            case CssPropertyId.CaretColor: CopyCaretColor(source); return;
-            case CssPropertyId.AccentColor: CopyAccentColor(source); return;
-            case CssPropertyId.ScrollbarColor: CopyScrollbarColor(source); return;
-            case CssPropertyId.ColorScheme: CopyColorScheme(source); return;
-            case CssPropertyId.Fill: CopyFill(source); return;
-            case CssPropertyId.Stroke: CopyStroke(source); return;
-            case CssPropertyId.StrokeWidth: CopyStrokeWidth(source); return;
-            case CssPropertyId.ForcedColorAdjust: CopyForcedColorAdjust(source); return;
-            case CssPropertyId.Cursor: CopyCursor(source); return;
-            case CssPropertyId.PointerEvents: CopyPointerEvents(source); return;
-            case CssPropertyId.InterpolateSize: CopyInterpolateSize(source); return;
-            case CssPropertyId.BorderImageSource: CopyBorderImageSource(source); return;
-            case CssPropertyId.BorderImageSlice: CopyBorderImageSlice(source); return;
-            case CssPropertyId.BorderImageWidth: CopyBorderImageWidth(source); return;
-            case CssPropertyId.BorderImageOutset: CopyBorderImageOutset(source); return;
-            case CssPropertyId.BorderImageRepeat: CopyBorderImageRepeat(source); return;
+            case CssPropertyId.Display: SetDisplay(source.BoxGroup.Display); return;
+            case CssPropertyId.BoxSizing: SetBoxSizing(source.BoxGroup.BoxSizing); return;
+            case CssPropertyId.Width: SetWidth(in source.BoxGroup._Width); return;
+            case CssPropertyId.Height: SetHeight(in source.BoxGroup._Height); return;
+            case CssPropertyId.MinWidth: SetMinWidth(in source.BoxGroup._MinWidth); return;
+            case CssPropertyId.MinHeight: SetMinHeight(in source.BoxGroup._MinHeight); return;
+            case CssPropertyId.MaxWidth: SetMaxWidth(in source.BoxGroup._MaxWidth); return;
+            case CssPropertyId.MaxHeight: SetMaxHeight(in source.BoxGroup._MaxHeight); return;
+            case CssPropertyId.MarginTop: SetMarginTop(in source.BoxGroup._MarginTop); return;
+            case CssPropertyId.MarginRight: SetMarginRight(in source.BoxGroup._MarginRight); return;
+            case CssPropertyId.MarginBottom: SetMarginBottom(in source.BoxGroup._MarginBottom); return;
+            case CssPropertyId.MarginLeft: SetMarginLeft(in source.BoxGroup._MarginLeft); return;
+            case CssPropertyId.PaddingTop: SetPaddingTop(in source.BoxGroup._PaddingTop); return;
+            case CssPropertyId.PaddingRight: SetPaddingRight(in source.BoxGroup._PaddingRight); return;
+            case CssPropertyId.PaddingBottom: SetPaddingBottom(in source.BoxGroup._PaddingBottom); return;
+            case CssPropertyId.PaddingLeft: SetPaddingLeft(in source.BoxGroup._PaddingLeft); return;
+            case CssPropertyId.OverflowX: SetOverflowX(source.BoxGroup.OverflowX); return;
+            case CssPropertyId.OverflowY: SetOverflowY(source.BoxGroup.OverflowY); return;
+            case CssPropertyId.AspectRatio: SetAspectRatio(in source.BoxGroup._AspectRatio); return;
+            case CssPropertyId.VerticalAlign: SetVerticalAlign(in source.BoxGroup._VerticalAlign); return;
+            case CssPropertyId.FieldSizing: SetFieldSizing(source.BoxGroup.FieldSizing); return;
+            case CssPropertyId.ContainerType: SetContainerType(source.BoxGroup.ContainerType); return;
+            case CssPropertyId.ContainerName: SetContainerName(source.BoxGroup.ContainerName); return;
+            case CssPropertyId.WebkitLineClamp: SetWebkitLineClamp(source.BoxGroup.WebkitLineClamp); return;
+            case CssPropertyId.WebkitBoxOrient: SetWebkitBoxOrient(source.BoxGroup.WebkitBoxOrient); return;
+            case CssPropertyId.Content: SetContent(source.BoxGroup.Content); return;
+            case CssPropertyId.CounterReset: SetCounterReset(source.BoxGroup.CounterReset); return;
+            case CssPropertyId.CounterIncrement: SetCounterIncrement(source.BoxGroup.CounterIncrement); return;
+            case CssPropertyId.CounterSet: SetCounterSet(source.BoxGroup.CounterSet); return;
+            case CssPropertyId.TableLayout: SetTableLayout(source.BoxGroup.TableLayout); return;
+            case CssPropertyId.Appearance: SetAppearance(source.BoxGroup.Appearance); return;
+            case CssPropertyId.Resize: SetResize(source.BoxGroup.Resize); return;
+            case CssPropertyId.Contain: SetContain(source.BoxGroup.Contain); return;
+            case CssPropertyId.Position: SetPosition(source.PositionGroup.Position); return;
+            case CssPropertyId.Top: SetTop(in source.PositionGroup._Top); return;
+            case CssPropertyId.Right: SetRight(in source.PositionGroup._Right); return;
+            case CssPropertyId.Bottom: SetBottom(in source.PositionGroup._Bottom); return;
+            case CssPropertyId.Left: SetLeft(in source.PositionGroup._Left); return;
+            case CssPropertyId.ZIndex: SetZIndex(in source.PositionGroup._ZIndex); return;
+            case CssPropertyId.Isolation: SetIsolation(source.PositionGroup.Isolation); return;
+            case CssPropertyId.FlexDirection: SetFlexDirection(source.FlexGroup.FlexDirection); return;
+            case CssPropertyId.FlexWrap: SetFlexWrap(source.FlexGroup.FlexWrap); return;
+            case CssPropertyId.FlexGrow: SetFlexGrow(source.FlexGroup.FlexGrow); return;
+            case CssPropertyId.FlexShrink: SetFlexShrink(source.FlexGroup.FlexShrink); return;
+            case CssPropertyId.FlexBasis: SetFlexBasis(in source.FlexGroup._FlexBasis); return;
+            case CssPropertyId.JustifyContent: SetJustifyContent(source.FlexGroup.JustifyContent); return;
+            case CssPropertyId.AlignItems: SetAlignItems(source.FlexGroup.AlignItems); return;
+            case CssPropertyId.AlignSelf: SetAlignSelf(source.FlexGroup.AlignSelf); return;
+            case CssPropertyId.AlignContent: SetAlignContent(source.FlexGroup.AlignContent); return;
+            case CssPropertyId.RowGap: SetRowGap(in source.FlexGroup._RowGap); return;
+            case CssPropertyId.ColumnGap: SetColumnGap(in source.FlexGroup._ColumnGap); return;
+            case CssPropertyId.Order: SetOrder(source.FlexGroup.Order); return;
+            case CssPropertyId.JustifyItems: SetJustifyItems(source.FlexGroup.JustifyItems); return;
+            case CssPropertyId.JustifySelf: SetJustifySelf(source.FlexGroup.JustifySelf); return;
+            case CssPropertyId.GridTemplateColumns: SetGridTemplateColumns(source.FlexGroup.GridTemplateColumns); return;
+            case CssPropertyId.GridTemplateRows: SetGridTemplateRows(source.FlexGroup.GridTemplateRows); return;
+            case CssPropertyId.GridTemplateAreas: SetGridTemplateAreas(source.FlexGroup.GridTemplateAreas); return;
+            case CssPropertyId.GridAutoColumns: SetGridAutoColumns(source.FlexGroup.GridAutoColumns); return;
+            case CssPropertyId.GridAutoRows: SetGridAutoRows(source.FlexGroup.GridAutoRows); return;
+            case CssPropertyId.GridAutoFlow: SetGridAutoFlow(source.FlexGroup.GridAutoFlow); return;
+            case CssPropertyId.GridRowStart: SetGridRowStart(in source.FlexGroup._GridRowStart); return;
+            case CssPropertyId.GridRowEnd: SetGridRowEnd(in source.FlexGroup._GridRowEnd); return;
+            case CssPropertyId.GridColumnStart: SetGridColumnStart(in source.FlexGroup._GridColumnStart); return;
+            case CssPropertyId.GridColumnEnd: SetGridColumnEnd(in source.FlexGroup._GridColumnEnd); return;
+            case CssPropertyId.BorderTopWidth: SetBorderTopWidth(source.BorderGroup.BorderTopWidth); return;
+            case CssPropertyId.BorderRightWidth: SetBorderRightWidth(source.BorderGroup.BorderRightWidth); return;
+            case CssPropertyId.BorderBottomWidth: SetBorderBottomWidth(source.BorderGroup.BorderBottomWidth); return;
+            case CssPropertyId.BorderLeftWidth: SetBorderLeftWidth(source.BorderGroup.BorderLeftWidth); return;
+            case CssPropertyId.BorderTopStyle: SetBorderTopStyle(source.BorderGroup.BorderTopStyle); return;
+            case CssPropertyId.BorderRightStyle: SetBorderRightStyle(source.BorderGroup.BorderRightStyle); return;
+            case CssPropertyId.BorderBottomStyle: SetBorderBottomStyle(source.BorderGroup.BorderBottomStyle); return;
+            case CssPropertyId.BorderLeftStyle: SetBorderLeftStyle(source.BorderGroup.BorderLeftStyle); return;
+            case CssPropertyId.BorderTopColor: SetBorderTopColor(in source.BorderGroup._BorderTopColor); return;
+            case CssPropertyId.BorderRightColor: SetBorderRightColor(in source.BorderGroup._BorderRightColor); return;
+            case CssPropertyId.BorderBottomColor: SetBorderBottomColor(in source.BorderGroup._BorderBottomColor); return;
+            case CssPropertyId.BorderLeftColor: SetBorderLeftColor(in source.BorderGroup._BorderLeftColor); return;
+            case CssPropertyId.BorderTopLeftRadius: SetBorderTopLeftRadius(in source.BorderGroup._BorderTopLeftRadius); return;
+            case CssPropertyId.BorderTopRightRadius: SetBorderTopRightRadius(in source.BorderGroup._BorderTopRightRadius); return;
+            case CssPropertyId.BorderBottomRightRadius: SetBorderBottomRightRadius(in source.BorderGroup._BorderBottomRightRadius); return;
+            case CssPropertyId.BorderBottomLeftRadius: SetBorderBottomLeftRadius(in source.BorderGroup._BorderBottomLeftRadius); return;
+            case CssPropertyId.BackgroundColor: SetBackgroundColor(in source.BackgroundGroup._BackgroundColor); return;
+            case CssPropertyId.BackgroundImage: SetBackgroundImage(source.BackgroundGroup.BackgroundImage); return;
+            case CssPropertyId.BackgroundBlendMode: SetBackgroundBlendMode(source.BackgroundGroup.BackgroundBlendMode); return;
+            case CssPropertyId.BackgroundPositionX: SetBackgroundPositionX(source.BackgroundGroup.BackgroundPositionX); return;
+            case CssPropertyId.BackgroundPositionY: SetBackgroundPositionY(source.BackgroundGroup.BackgroundPositionY); return;
+            case CssPropertyId.BackgroundSize: SetBackgroundSize(source.BackgroundGroup.BackgroundSize); return;
+            case CssPropertyId.BackgroundRepeat: SetBackgroundRepeat(source.BackgroundGroup.BackgroundRepeat); return;
+            case CssPropertyId.BackgroundAttachment: SetBackgroundAttachment(source.BackgroundGroup.BackgroundAttachment); return;
+            case CssPropertyId.BackgroundOrigin: SetBackgroundOrigin(source.BackgroundGroup.BackgroundOrigin); return;
+            case CssPropertyId.BackgroundClip: SetBackgroundClip(source.BackgroundGroup.BackgroundClip); return;
+            case CssPropertyId.Opacity: SetOpacity(source.EffectsGroup.Opacity); return;
+            case CssPropertyId.BoxShadow: SetBoxShadow(source.EffectsGroup.BoxShadow); return;
+            case CssPropertyId.TextOverflow: SetTextOverflow(source.EffectsGroup.TextOverflow); return;
+            case CssPropertyId.OutlineWidth: SetOutlineWidth(source.EffectsGroup.OutlineWidth); return;
+            case CssPropertyId.OutlineStyle: SetOutlineStyle(source.EffectsGroup.OutlineStyle); return;
+            case CssPropertyId.OutlineColor: SetOutlineColor(in source.EffectsGroup._OutlineColor); return;
+            case CssPropertyId.OutlineOffset: SetOutlineOffset(in source.EffectsGroup._OutlineOffset); return;
+            case CssPropertyId.ObjectFit: SetObjectFit(source.EffectsGroup.ObjectFit); return;
+            case CssPropertyId.ObjectPosition: SetObjectPosition(in source.EffectsGroup._ObjectPosition); return;
+            case CssPropertyId.Filter: SetFilter(source.EffectsGroup.Filter); return;
+            case CssPropertyId.BackdropFilter: SetBackdropFilter(source.EffectsGroup.BackdropFilter); return;
+            case CssPropertyId.ClipPath: SetClipPath(source.EffectsGroup.ClipPath); return;
+            case CssPropertyId.MixBlendMode: SetMixBlendMode(source.EffectsGroup.MixBlendMode); return;
+            case CssPropertyId.TextDecorationLine: SetTextDecorationLine(source.EffectsGroup.TextDecorationLine); return;
+            case CssPropertyId.TextDecorationStyle: SetTextDecorationStyle(source.EffectsGroup.TextDecorationStyle); return;
+            case CssPropertyId.TextDecorationColor: SetTextDecorationColor(in source.EffectsGroup._TextDecorationColor); return;
+            case CssPropertyId.TextDecorationThickness: SetTextDecorationThickness(in source.EffectsGroup._TextDecorationThickness); return;
+            case CssPropertyId.MaskImage: SetMaskImage(source.EffectsGroup.MaskImage); return;
+            case CssPropertyId.MaskMode: SetMaskMode(source.EffectsGroup.MaskMode); return;
+            case CssPropertyId.MaskRepeat: SetMaskRepeat(source.EffectsGroup.MaskRepeat); return;
+            case CssPropertyId.MaskPosition: SetMaskPosition(source.EffectsGroup.MaskPosition); return;
+            case CssPropertyId.MaskClip: SetMaskClip(source.EffectsGroup.MaskClip); return;
+            case CssPropertyId.MaskOrigin: SetMaskOrigin(source.EffectsGroup.MaskOrigin); return;
+            case CssPropertyId.MaskSize: SetMaskSize(source.EffectsGroup.MaskSize); return;
+            case CssPropertyId.MaskComposite: SetMaskComposite(source.EffectsGroup.MaskComposite); return;
+            case CssPropertyId.MaskType: SetMaskType(source.EffectsGroup.MaskType); return;
+            case CssPropertyId.Transform: SetTransform(source.TransformGroup.Transform); return;
+            case CssPropertyId.TransformOrigin: SetTransformOrigin(in source.TransformGroup._TransformOrigin); return;
+            case CssPropertyId.TransformBox: SetTransformBox(source.TransformGroup.TransformBox); return;
+            case CssPropertyId.Translate: SetTranslate(in source.TransformGroup._Translate); return;
+            case CssPropertyId.Rotate: SetRotate(in source.TransformGroup._Rotate); return;
+            case CssPropertyId.Scale: SetScale(in source.TransformGroup._Scale); return;
+            case CssPropertyId.Perspective: SetPerspective(source.TransformGroup.Perspective); return;
+            case CssPropertyId.PerspectiveOrigin: SetPerspectiveOrigin(in source.TransformGroup._PerspectiveOrigin); return;
+            case CssPropertyId.BackfaceVisibility: SetBackfaceVisibility(source.TransformGroup.BackfaceVisibility); return;
+            case CssPropertyId.TransformStyle: SetTransformStyle(source.TransformGroup.TransformStyle); return;
+            case CssPropertyId.TransitionProperty: SetTransitionProperty(source.AnimationGroup.TransitionProperty); return;
+            case CssPropertyId.TransitionDuration: SetTransitionDuration(source.AnimationGroup.TransitionDuration); return;
+            case CssPropertyId.TransitionTimingFunction: SetTransitionTimingFunction(source.AnimationGroup.TransitionTimingFunction); return;
+            case CssPropertyId.TransitionDelay: SetTransitionDelay(source.AnimationGroup.TransitionDelay); return;
+            case CssPropertyId.TransitionBehavior: SetTransitionBehavior(source.AnimationGroup.TransitionBehavior); return;
+            case CssPropertyId.AnimationName: SetAnimationName(source.AnimationGroup.AnimationName); return;
+            case CssPropertyId.AnimationDuration: SetAnimationDuration(source.AnimationGroup.AnimationDuration); return;
+            case CssPropertyId.AnimationTimingFunction: SetAnimationTimingFunction(source.AnimationGroup.AnimationTimingFunction); return;
+            case CssPropertyId.AnimationDelay: SetAnimationDelay(source.AnimationGroup.AnimationDelay); return;
+            case CssPropertyId.AnimationIterationCount: SetAnimationIterationCount(source.AnimationGroup.AnimationIterationCount); return;
+            case CssPropertyId.AnimationDirection: SetAnimationDirection(source.AnimationGroup.AnimationDirection); return;
+            case CssPropertyId.AnimationFillMode: SetAnimationFillMode(source.AnimationGroup.AnimationFillMode); return;
+            case CssPropertyId.AnimationPlayState: SetAnimationPlayState(source.AnimationGroup.AnimationPlayState); return;
+            case CssPropertyId.AnimationComposition: SetAnimationComposition(source.AnimationGroup.AnimationComposition); return;
+            case CssPropertyId.UserSelect: SetUserSelect(source.BehaviorGroup.UserSelect); return;
+            case CssPropertyId.TouchAction: SetTouchAction(source.BehaviorGroup.TouchAction); return;
+            case CssPropertyId.WillChange: SetWillChange(source.BehaviorGroup.WillChange); return;
+            case CssPropertyId.ScrollBehavior: SetScrollBehavior(source.BehaviorGroup.ScrollBehavior); return;
+            case CssPropertyId.OverscrollBehaviorX: SetOverscrollBehaviorX(source.BehaviorGroup.OverscrollBehaviorX); return;
+            case CssPropertyId.OverscrollBehaviorY: SetOverscrollBehaviorY(source.BehaviorGroup.OverscrollBehaviorY); return;
+            case CssPropertyId.ScrollSnapType: SetScrollSnapType(in source.BehaviorGroup._ScrollSnapType); return;
+            case CssPropertyId.ScrollSnapAlign: SetScrollSnapAlign(in source.BehaviorGroup._ScrollSnapAlign); return;
+            case CssPropertyId.ScrollSnapStop: SetScrollSnapStop(source.BehaviorGroup.ScrollSnapStop); return;
+            case CssPropertyId.ScrollMarginTop: SetScrollMarginTop(source.BehaviorGroup.ScrollMarginTop); return;
+            case CssPropertyId.ScrollMarginRight: SetScrollMarginRight(source.BehaviorGroup.ScrollMarginRight); return;
+            case CssPropertyId.ScrollMarginBottom: SetScrollMarginBottom(source.BehaviorGroup.ScrollMarginBottom); return;
+            case CssPropertyId.ScrollMarginLeft: SetScrollMarginLeft(source.BehaviorGroup.ScrollMarginLeft); return;
+            case CssPropertyId.ScrollPaddingTop: SetScrollPaddingTop(in source.BehaviorGroup._ScrollPaddingTop); return;
+            case CssPropertyId.ScrollPaddingRight: SetScrollPaddingRight(in source.BehaviorGroup._ScrollPaddingRight); return;
+            case CssPropertyId.ScrollPaddingBottom: SetScrollPaddingBottom(in source.BehaviorGroup._ScrollPaddingBottom); return;
+            case CssPropertyId.ScrollPaddingLeft: SetScrollPaddingLeft(in source.BehaviorGroup._ScrollPaddingLeft); return;
+            case CssPropertyId.ScrollbarWidth: SetScrollbarWidth(source.BehaviorGroup.ScrollbarWidth); return;
+            case CssPropertyId.ScrollbarGutter: SetScrollbarGutter(source.BehaviorGroup.ScrollbarGutter); return;
+            case CssPropertyId.FontFamily: SetFontFamily(source.FontGroup.FontFamily); return;
+            case CssPropertyId.FontSize: SetFontSize(source.FontGroup.FontSize); return;
+            case CssPropertyId.FontWeight: SetFontWeight(source.FontGroup.FontWeight); return;
+            case CssPropertyId.FontStyle: SetFontStyle(source.FontGroup.FontStyle); return;
+            case CssPropertyId.FontStretch: SetFontStretch(source.FontGroup.FontStretch); return;
+            case CssPropertyId.LineHeight: SetLineHeight(in source.FontGroup._LineHeight); return;
+            case CssPropertyId.FontFeatureSettings: SetFontFeatureSettings(source.FontGroup.FontFeatureSettings); return;
+            case CssPropertyId.FontVariationSettings: SetFontVariationSettings(source.FontGroup.FontVariationSettings); return;
+            case CssPropertyId.FontVariantNumeric: SetFontVariantNumeric(source.FontGroup.FontVariantNumeric); return;
+            case CssPropertyId.FontVariantCaps: SetFontVariantCaps(source.FontGroup.FontVariantCaps); return;
+            case CssPropertyId.FontKerning: SetFontKerning(source.FontGroup.FontKerning); return;
+            case CssPropertyId.FontOpticalSizing: SetFontOpticalSizing(source.FontGroup.FontOpticalSizing); return;
+            case CssPropertyId.WebkitFontSmoothing: SetWebkitFontSmoothing(source.FontGroup.WebkitFontSmoothing); return;
+            case CssPropertyId.MozOsxFontSmoothing: SetMozOsxFontSmoothing(source.FontGroup.MozOsxFontSmoothing); return;
+            case CssPropertyId.Color: SetColor(in source.TextGroup._Color); return;
+            case CssPropertyId.TextAlign: SetTextAlign(source.TextGroup.TextAlign); return;
+            case CssPropertyId.Direction: SetDirection(source.TextGroup.Direction); return;
+            case CssPropertyId.WhiteSpace: SetWhiteSpace(source.TextGroup.WhiteSpace); return;
+            case CssPropertyId.WordBreak: SetWordBreak(source.TextGroup.WordBreak); return;
+            case CssPropertyId.OverflowWrap: SetOverflowWrap(source.TextGroup.OverflowWrap); return;
+            case CssPropertyId.Visibility: SetVisibility(source.TextGroup.Visibility); return;
+            case CssPropertyId.ImageRendering: SetImageRendering(source.TextGroup.ImageRendering); return;
+            case CssPropertyId.LetterSpacing: SetLetterSpacing(source.TextGroup.LetterSpacing); return;
+            case CssPropertyId.WordSpacing: SetWordSpacing(source.TextGroup.WordSpacing); return;
+            case CssPropertyId.TextIndent: SetTextIndent(in source.TextGroup._TextIndent); return;
+            case CssPropertyId.TabSize: SetTabSize(in source.TextGroup._TabSize); return;
+            case CssPropertyId.TextWrapMode: SetTextWrapMode(source.TextGroup.TextWrapMode); return;
+            case CssPropertyId.TextWrapStyle: SetTextWrapStyle(source.TextGroup.TextWrapStyle); return;
+            case CssPropertyId.TextTransform: SetTextTransform(source.TextGroup.TextTransform); return;
+            case CssPropertyId.TextShadow: SetTextShadow(source.TextGroup.TextShadow); return;
+            case CssPropertyId.TextUnderlineOffset: SetTextUnderlineOffset(in source.TextGroup._TextUnderlineOffset); return;
+            case CssPropertyId.TextUnderlinePosition: SetTextUnderlinePosition(source.TextGroup.TextUnderlinePosition); return;
+            case CssPropertyId.Hyphens: SetHyphens(source.TextGroup.Hyphens); return;
+            case CssPropertyId.WebkitTextFillColor: SetWebkitTextFillColor(in source.TextGroup._WebkitTextFillColor); return;
+            case CssPropertyId.Quotes: SetQuotes(source.TextGroup.Quotes); return;
+            case CssPropertyId.ListStyleType: SetListStyleType(in source.TextGroup._ListStyleType); return;
+            case CssPropertyId.ListStylePosition: SetListStylePosition(source.TextGroup.ListStylePosition); return;
+            case CssPropertyId.ListStyleImage: SetListStyleImage(source.TextGroup.ListStyleImage); return;
+            case CssPropertyId.BorderCollapse: SetBorderCollapse(source.TextGroup.BorderCollapse); return;
+            case CssPropertyId.BorderSpacing: SetBorderSpacing(in source.TextGroup._BorderSpacing); return;
+            case CssPropertyId.CaptionSide: SetCaptionSide(source.TextGroup.CaptionSide); return;
+            case CssPropertyId.EmptyCells: SetEmptyCells(source.TextGroup.EmptyCells); return;
+            case CssPropertyId.CaretColor: SetCaretColor(in source.TextGroup._CaretColor); return;
+            case CssPropertyId.AccentColor: SetAccentColor(in source.TextGroup._AccentColor); return;
+            case CssPropertyId.ScrollbarColor: SetScrollbarColor(in source.TextGroup._ScrollbarColor); return;
+            case CssPropertyId.ColorScheme: SetColorScheme(source.TextGroup.ColorScheme); return;
+            case CssPropertyId.Fill: SetFill(in source.TextGroup._Fill); return;
+            case CssPropertyId.Stroke: SetStroke(in source.TextGroup._Stroke); return;
+            case CssPropertyId.StrokeWidth: SetStrokeWidth(in source.TextGroup._StrokeWidth); return;
+            case CssPropertyId.ForcedColorAdjust: SetForcedColorAdjust(source.TextGroup.ForcedColorAdjust); return;
+            case CssPropertyId.Cursor: SetCursor(source.InteractionGroup.Cursor); return;
+            case CssPropertyId.PointerEvents: SetPointerEvents(source.InteractionGroup.PointerEvents); return;
+            case CssPropertyId.InterpolateSize: SetInterpolateSize(source.InteractionGroup.InterpolateSize); return;
+            case CssPropertyId.BorderImageSource: SetBorderImageSource(source.BorderGroup.BorderImageSource); return;
+            case CssPropertyId.BorderImageSlice: SetBorderImageSlice(in source.BorderGroup._BorderImageSlice); return;
+            case CssPropertyId.BorderImageWidth: SetBorderImageWidth(in source.BorderGroup._BorderImageWidth); return;
+            case CssPropertyId.BorderImageOutset: SetBorderImageOutset(in source.BorderGroup._BorderImageOutset); return;
+            case CssPropertyId.BorderImageRepeat: SetBorderImageRepeat(in source.BorderGroup._BorderImageRepeat); return;
         }
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyDisplay(ComputedStyle source) { var x = source.BoxGroup.Display; if (Box.Display != x) MutableBox().Display = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetDisplay(CssDisplay x) { if (Box.Display != x) MutableBox().Display = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBoxSizing(ComputedStyle source) { var x = source.BoxGroup.BoxSizing; if (Box.BoxSizing != x) MutableBox().BoxSizing = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetBoxSizing(CssBoxSizing x) { if (Box.BoxSizing != x) MutableBox().BoxSizing = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyWidth(ComputedStyle source) { var x = source.BoxGroup.Width; if (!Box.Width.Equals(x)) MutableBox().Width = x; }
+    internal void SetWidth(in SizeValue x) { if (!Box._Width.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).Width = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyHeight(ComputedStyle source) { var x = source.BoxGroup.Height; if (!Box.Height.Equals(x)) MutableBox().Height = x; }
+    internal void SetAnimatedWidth(in AwAUI.Css.Animation.AnimatedValue value) { var x = value.AsSize(); if (!Box._Width.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).Width = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMinWidth(ComputedStyle source) { var x = source.BoxGroup.MinWidth; if (!Box.MinWidth.Equals(x)) MutableBox().MinWidth = x; }
+    internal void SetHeight(in SizeValue x) { if (!Box._Height.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).Height = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMinHeight(ComputedStyle source) { var x = source.BoxGroup.MinHeight; if (!Box.MinHeight.Equals(x)) MutableBox().MinHeight = x; }
+    internal void SetAnimatedHeight(in AwAUI.Css.Animation.AnimatedValue value) { var x = value.AsSize(); if (!Box._Height.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).Height = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaxWidth(ComputedStyle source) { var x = source.BoxGroup.MaxWidth; if (!Box.MaxWidth.Equals(x)) MutableBox().MaxWidth = x; }
+    internal void SetMinWidth(in SizeValue x) { if (!Box._MinWidth.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).MinWidth = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaxHeight(ComputedStyle source) { var x = source.BoxGroup.MaxHeight; if (!Box.MaxHeight.Equals(x)) MutableBox().MaxHeight = x; }
+    internal void SetMinHeight(in SizeValue x) { if (!Box._MinHeight.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).MinHeight = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMarginTop(ComputedStyle source) { var x = source.BoxGroup.MarginTop; if (!Box.MarginTop.Equals(x)) MutableBox().MarginTop = x; }
+    internal void SetMaxWidth(in SizeValue x) { if (!Box._MaxWidth.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).MaxWidth = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMarginRight(ComputedStyle source) { var x = source.BoxGroup.MarginRight; if (!Box.MarginRight.Equals(x)) MutableBox().MarginRight = x; }
+    internal void SetMaxHeight(in SizeValue x) { if (!Box._MaxHeight.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).MaxHeight = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMarginBottom(ComputedStyle source) { var x = source.BoxGroup.MarginBottom; if (!Box.MarginBottom.Equals(x)) MutableBox().MarginBottom = x; }
+    internal void SetMarginTop(in SizeValue x) { if (!Box._MarginTop.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).MarginTop = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMarginLeft(ComputedStyle source) { var x = source.BoxGroup.MarginLeft; if (!Box.MarginLeft.Equals(x)) MutableBox().MarginLeft = x; }
+    internal void SetMarginRight(in SizeValue x) { if (!Box._MarginRight.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).MarginRight = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyPaddingTop(ComputedStyle source) { var x = source.BoxGroup.PaddingTop; if (!Box.PaddingTop.Equals(x)) MutableBox().PaddingTop = x; }
+    internal void SetMarginBottom(in SizeValue x) { if (!Box._MarginBottom.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).MarginBottom = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyPaddingRight(ComputedStyle source) { var x = source.BoxGroup.PaddingRight; if (!Box.PaddingRight.Equals(x)) MutableBox().PaddingRight = x; }
+    internal void SetMarginLeft(in SizeValue x) { if (!Box._MarginLeft.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).MarginLeft = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyPaddingBottom(ComputedStyle source) { var x = source.BoxGroup.PaddingBottom; if (!Box.PaddingBottom.Equals(x)) MutableBox().PaddingBottom = x; }
+    internal void SetPaddingTop(in LengthPercentage x) { if (!Box._PaddingTop.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).PaddingTop = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyPaddingLeft(ComputedStyle source) { var x = source.BoxGroup.PaddingLeft; if (!Box.PaddingLeft.Equals(x)) MutableBox().PaddingLeft = x; }
+    internal void SetPaddingRight(in LengthPercentage x) { if (!Box._PaddingRight.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).PaddingRight = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOverflowX(ComputedStyle source) { var x = source.BoxGroup.OverflowX; if (Box.OverflowX != x) MutableBox().OverflowX = x; }
+    internal void SetPaddingBottom(in LengthPercentage x) { if (!Box._PaddingBottom.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).PaddingBottom = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOverflowY(ComputedStyle source) { var x = source.BoxGroup.OverflowY; if (Box.OverflowY != x) MutableBox().OverflowY = x; }
+    internal void SetPaddingLeft(in LengthPercentage x) { if (!Box._PaddingLeft.EqualsByRef(in x)) (_boxOwned ? Box : MutableBox()).PaddingLeft = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAspectRatio(ComputedStyle source) { var x = source.BoxGroup.AspectRatio; if (!Box.AspectRatio.Equals(x)) MutableBox().AspectRatio = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetOverflowX(CssOverflow x) { if (Box.OverflowX != x) MutableBox().OverflowX = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyVerticalAlign(ComputedStyle source) { var x = source.BoxGroup.VerticalAlign; if (!Box.VerticalAlign.Equals(x)) MutableBox().VerticalAlign = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetOverflowY(CssOverflow x) { if (Box.OverflowY != x) MutableBox().OverflowY = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFieldSizing(ComputedStyle source) { var x = source.BoxGroup.FieldSizing; if (Box.FieldSizing != x) MutableBox().FieldSizing = x; }
+    internal void SetAspectRatio(in AspectRatioValue x) { if (!Box.AspectRatio.Equals(x)) (_boxOwned ? Box : MutableBox()).AspectRatio = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyContainerType(ComputedStyle source) { var x = source.BoxGroup.ContainerType; if (Box.ContainerType != x) MutableBox().ContainerType = x; }
+    internal void SetVerticalAlign(in CssVerticalAlign x) { if (!Box.VerticalAlign.Equals(x)) (_boxOwned ? Box : MutableBox()).VerticalAlign = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyContainerName(ComputedStyle source) { var x = source.BoxGroup.ContainerName; if (!object.Equals(Box.ContainerName, x)) MutableBox().ContainerName = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetFieldSizing(CssFieldSizing x) { if (Box.FieldSizing != x) MutableBox().FieldSizing = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyWebkitLineClamp(ComputedStyle source) { var x = source.BoxGroup.WebkitLineClamp; if (Box.WebkitLineClamp != x) MutableBox().WebkitLineClamp = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetContainerType(CssContainerType x) { if (Box.ContainerType != x) MutableBox().ContainerType = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyWebkitBoxOrient(ComputedStyle source) { var x = source.BoxGroup.WebkitBoxOrient; if (Box.WebkitBoxOrient != x) MutableBox().WebkitBoxOrient = x; }
+    internal void SetContainerName(CssList<string> x) { if (!object.Equals(Box.ContainerName, x)) (_boxOwned ? Box : MutableBox()).ContainerName = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyContent(ComputedStyle source) { var x = source.BoxGroup.Content; if (!object.Equals(Box.Content, x)) MutableBox().Content = x; }
+    internal void SetWebkitLineClamp(int x) { if (Box.WebkitLineClamp != x) (_boxOwned ? Box : MutableBox()).WebkitLineClamp = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyCounterReset(ComputedStyle source) { var x = source.BoxGroup.CounterReset; if (!object.Equals(Box.CounterReset, x)) MutableBox().CounterReset = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetWebkitBoxOrient(CssBoxOrient x) { if (Box.WebkitBoxOrient != x) MutableBox().WebkitBoxOrient = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyCounterIncrement(ComputedStyle source) { var x = source.BoxGroup.CounterIncrement; if (!object.Equals(Box.CounterIncrement, x)) MutableBox().CounterIncrement = x; }
+    internal void SetContent(CssContent x) { if (!object.Equals(Box.Content, x)) (_boxOwned ? Box : MutableBox()).Content = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyCounterSet(ComputedStyle source) { var x = source.BoxGroup.CounterSet; if (!object.Equals(Box.CounterSet, x)) MutableBox().CounterSet = x; }
+    internal void SetCounterReset(CssCounterList x) { if (!object.Equals(Box.CounterReset, x)) (_boxOwned ? Box : MutableBox()).CounterReset = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTableLayout(ComputedStyle source) { var x = source.BoxGroup.TableLayout; if (Box.TableLayout != x) MutableBox().TableLayout = x; }
+    internal void SetCounterIncrement(CssCounterList x) { if (!object.Equals(Box.CounterIncrement, x)) (_boxOwned ? Box : MutableBox()).CounterIncrement = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAppearance(ComputedStyle source) { var x = source.BoxGroup.Appearance; if (Box.Appearance != x) MutableBox().Appearance = x; }
+    internal void SetCounterSet(CssCounterList x) { if (!object.Equals(Box.CounterSet, x)) (_boxOwned ? Box : MutableBox()).CounterSet = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyResize(ComputedStyle source) { var x = source.BoxGroup.Resize; if (Box.Resize != x) MutableBox().Resize = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTableLayout(CssTableLayout x) { if (Box.TableLayout != x) MutableBox().TableLayout = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyContain(ComputedStyle source) { var x = source.BoxGroup.Contain; if (Box.Contain != x) MutableBox().Contain = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetAppearance(CssAppearance x) { if (Box.Appearance != x) MutableBox().Appearance = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyPosition(ComputedStyle source) { var x = source.PositionGroup.Position; if (Position.Position != x) MutablePosition().Position = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetResize(CssResize x) { if (Box.Resize != x) MutableBox().Resize = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTop(ComputedStyle source) { var x = source.PositionGroup.Top; if (!Position.Top.Equals(x)) MutablePosition().Top = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetContain(CssContain x) { if (Box.Contain != x) MutableBox().Contain = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyRight(ComputedStyle source) { var x = source.PositionGroup.Right; if (!Position.Right.Equals(x)) MutablePosition().Right = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetPosition(CssPosition x) { if (Position.Position != x) MutablePosition().Position = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBottom(ComputedStyle source) { var x = source.PositionGroup.Bottom; if (!Position.Bottom.Equals(x)) MutablePosition().Bottom = x; }
+    internal void SetTop(in SizeValue x) { if (!Position._Top.EqualsByRef(in x)) (_positionOwned ? Position : MutablePosition()).Top = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyLeft(ComputedStyle source) { var x = source.PositionGroup.Left; if (!Position.Left.Equals(x)) MutablePosition().Left = x; }
+    internal void SetRight(in SizeValue x) { if (!Position._Right.EqualsByRef(in x)) (_positionOwned ? Position : MutablePosition()).Right = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyZIndex(ComputedStyle source) { var x = source.PositionGroup.ZIndex; if (!Position.ZIndex.Equals(x)) MutablePosition().ZIndex = x; }
+    internal void SetBottom(in SizeValue x) { if (!Position._Bottom.EqualsByRef(in x)) (_positionOwned ? Position : MutablePosition()).Bottom = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyIsolation(ComputedStyle source) { var x = source.PositionGroup.Isolation; if (Position.Isolation != x) MutablePosition().Isolation = x; }
+    internal void SetLeft(in SizeValue x) { if (!Position._Left.EqualsByRef(in x)) (_positionOwned ? Position : MutablePosition()).Left = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFlexDirection(ComputedStyle source) { var x = source.FlexGroup.FlexDirection; if (Flex.FlexDirection != x) MutableFlex().FlexDirection = x; }
+    internal void SetZIndex(in IntegerOrAuto x) { if (!Position.ZIndex.Equals(x)) (_positionOwned ? Position : MutablePosition()).ZIndex = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFlexWrap(ComputedStyle source) { var x = source.FlexGroup.FlexWrap; if (Flex.FlexWrap != x) MutableFlex().FlexWrap = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetIsolation(CssIsolation x) { if (Position.Isolation != x) MutablePosition().Isolation = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFlexGrow(ComputedStyle source) { var x = source.FlexGroup.FlexGrow; if (Flex.FlexGrow != x) MutableFlex().FlexGrow = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetFlexDirection(CssFlexDirection x) { if (Flex.FlexDirection != x) MutableFlex().FlexDirection = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFlexShrink(ComputedStyle source) { var x = source.FlexGroup.FlexShrink; if (Flex.FlexShrink != x) MutableFlex().FlexShrink = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetFlexWrap(CssFlexWrap x) { if (Flex.FlexWrap != x) MutableFlex().FlexWrap = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFlexBasis(ComputedStyle source) { var x = source.FlexGroup.FlexBasis; if (!Flex.FlexBasis.Equals(x)) MutableFlex().FlexBasis = x; }
+    internal void SetFlexGrow(float x) { if (Flex.FlexGrow != x) (_flexOwned ? Flex : MutableFlex()).FlexGrow = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyJustifyContent(ComputedStyle source) { var x = source.FlexGroup.JustifyContent; if (Flex.JustifyContent != x) MutableFlex().JustifyContent = x; }
+    internal void SetFlexShrink(float x) { if (Flex.FlexShrink != x) (_flexOwned ? Flex : MutableFlex()).FlexShrink = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAlignItems(ComputedStyle source) { var x = source.FlexGroup.AlignItems; if (Flex.AlignItems != x) MutableFlex().AlignItems = x; }
+    internal void SetFlexBasis(in SizeValue x) { if (!Flex._FlexBasis.EqualsByRef(in x)) (_flexOwned ? Flex : MutableFlex()).FlexBasis = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAlignSelf(ComputedStyle source) { var x = source.FlexGroup.AlignSelf; if (Flex.AlignSelf != x) MutableFlex().AlignSelf = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetJustifyContent(CssJustifyContent x) { if (Flex.JustifyContent != x) MutableFlex().JustifyContent = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAlignContent(ComputedStyle source) { var x = source.FlexGroup.AlignContent; if (Flex.AlignContent != x) MutableFlex().AlignContent = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetAlignItems(CssAlignItems x) { if (Flex.AlignItems != x) MutableFlex().AlignItems = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyRowGap(ComputedStyle source) { var x = source.FlexGroup.RowGap; if (!Flex.RowGap.Equals(x)) MutableFlex().RowGap = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetAlignSelf(CssAlignSelf x) { if (Flex.AlignSelf != x) MutableFlex().AlignSelf = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyColumnGap(ComputedStyle source) { var x = source.FlexGroup.ColumnGap; if (!Flex.ColumnGap.Equals(x)) MutableFlex().ColumnGap = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetAlignContent(CssAlignContent x) { if (Flex.AlignContent != x) MutableFlex().AlignContent = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOrder(ComputedStyle source) { var x = source.FlexGroup.Order; if (Flex.Order != x) MutableFlex().Order = x; }
+    internal void SetRowGap(in SizeValue x) { if (!Flex._RowGap.EqualsByRef(in x)) (_flexOwned ? Flex : MutableFlex()).RowGap = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyJustifyItems(ComputedStyle source) { var x = source.FlexGroup.JustifyItems; if (Flex.JustifyItems != x) MutableFlex().JustifyItems = x; }
+    internal void SetColumnGap(in SizeValue x) { if (!Flex._ColumnGap.EqualsByRef(in x)) (_flexOwned ? Flex : MutableFlex()).ColumnGap = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyJustifySelf(ComputedStyle source) { var x = source.FlexGroup.JustifySelf; if (Flex.JustifySelf != x) MutableFlex().JustifySelf = x; }
+    internal void SetOrder(int x) { if (Flex.Order != x) (_flexOwned ? Flex : MutableFlex()).Order = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyGridTemplateColumns(ComputedStyle source) { var x = source.FlexGroup.GridTemplateColumns; if (!object.Equals(Flex.GridTemplateColumns, x)) MutableFlex().GridTemplateColumns = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetJustifyItems(CssJustifyItems x) { if (Flex.JustifyItems != x) MutableFlex().JustifyItems = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyGridTemplateRows(ComputedStyle source) { var x = source.FlexGroup.GridTemplateRows; if (!object.Equals(Flex.GridTemplateRows, x)) MutableFlex().GridTemplateRows = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetJustifySelf(CssJustifySelf x) { if (Flex.JustifySelf != x) MutableFlex().JustifySelf = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyGridTemplateAreas(ComputedStyle source) { var x = source.FlexGroup.GridTemplateAreas; if (!object.Equals(Flex.GridTemplateAreas, x)) MutableFlex().GridTemplateAreas = x; }
+    internal void SetGridTemplateColumns(CssGridTrackList x) { if (!object.Equals(Flex.GridTemplateColumns, x)) (_flexOwned ? Flex : MutableFlex()).GridTemplateColumns = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyGridAutoColumns(ComputedStyle source) { var x = source.FlexGroup.GridAutoColumns; if (!object.Equals(Flex.GridAutoColumns, x)) MutableFlex().GridAutoColumns = x; }
+    internal void SetGridTemplateRows(CssGridTrackList x) { if (!object.Equals(Flex.GridTemplateRows, x)) (_flexOwned ? Flex : MutableFlex()).GridTemplateRows = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyGridAutoRows(ComputedStyle source) { var x = source.FlexGroup.GridAutoRows; if (!object.Equals(Flex.GridAutoRows, x)) MutableFlex().GridAutoRows = x; }
+    internal void SetGridTemplateAreas(CssGridTemplateAreas x) { if (!object.Equals(Flex.GridTemplateAreas, x)) (_flexOwned ? Flex : MutableFlex()).GridTemplateAreas = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyGridAutoFlow(ComputedStyle source) { var x = source.FlexGroup.GridAutoFlow; if (Flex.GridAutoFlow != x) MutableFlex().GridAutoFlow = x; }
+    internal void SetGridAutoColumns(CssGridTrackList x) { if (!object.Equals(Flex.GridAutoColumns, x)) (_flexOwned ? Flex : MutableFlex()).GridAutoColumns = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyGridRowStart(ComputedStyle source) { var x = source.FlexGroup.GridRowStart; if (Flex.GridRowStart != x) MutableFlex().GridRowStart = x; }
+    internal void SetGridAutoRows(CssGridTrackList x) { if (!object.Equals(Flex.GridAutoRows, x)) (_flexOwned ? Flex : MutableFlex()).GridAutoRows = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyGridRowEnd(ComputedStyle source) { var x = source.FlexGroup.GridRowEnd; if (Flex.GridRowEnd != x) MutableFlex().GridRowEnd = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetGridAutoFlow(CssGridAutoFlow x) { if (Flex.GridAutoFlow != x) MutableFlex().GridAutoFlow = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyGridColumnStart(ComputedStyle source) { var x = source.FlexGroup.GridColumnStart; if (Flex.GridColumnStart != x) MutableFlex().GridColumnStart = x; }
+    internal void SetGridRowStart(in CssGridLine x) { if (Flex.GridRowStart != x) (_flexOwned ? Flex : MutableFlex()).GridRowStart = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyGridColumnEnd(ComputedStyle source) { var x = source.FlexGroup.GridColumnEnd; if (Flex.GridColumnEnd != x) MutableFlex().GridColumnEnd = x; }
+    internal void SetGridRowEnd(in CssGridLine x) { if (Flex.GridRowEnd != x) (_flexOwned ? Flex : MutableFlex()).GridRowEnd = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderTopWidth(ComputedStyle source) { var x = source.BorderGroup.BorderTopWidth; if (Border.BorderTopWidth != x) MutableBorder().BorderTopWidth = x; }
+    internal void SetGridColumnStart(in CssGridLine x) { if (Flex.GridColumnStart != x) (_flexOwned ? Flex : MutableFlex()).GridColumnStart = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderRightWidth(ComputedStyle source) { var x = source.BorderGroup.BorderRightWidth; if (Border.BorderRightWidth != x) MutableBorder().BorderRightWidth = x; }
+    internal void SetGridColumnEnd(in CssGridLine x) { if (Flex.GridColumnEnd != x) (_flexOwned ? Flex : MutableFlex()).GridColumnEnd = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderBottomWidth(ComputedStyle source) { var x = source.BorderGroup.BorderBottomWidth; if (Border.BorderBottomWidth != x) MutableBorder().BorderBottomWidth = x; }
+    internal void SetBorderTopWidth(float x) { if (Border.BorderTopWidth != x) (_borderOwned ? Border : MutableBorder()).BorderTopWidth = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderLeftWidth(ComputedStyle source) { var x = source.BorderGroup.BorderLeftWidth; if (Border.BorderLeftWidth != x) MutableBorder().BorderLeftWidth = x; }
+    internal void SetBorderRightWidth(float x) { if (Border.BorderRightWidth != x) (_borderOwned ? Border : MutableBorder()).BorderRightWidth = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderTopStyle(ComputedStyle source) { var x = source.BorderGroup.BorderTopStyle; if (Border.BorderTopStyle != x) MutableBorder().BorderTopStyle = x; }
+    internal void SetBorderBottomWidth(float x) { if (Border.BorderBottomWidth != x) (_borderOwned ? Border : MutableBorder()).BorderBottomWidth = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderRightStyle(ComputedStyle source) { var x = source.BorderGroup.BorderRightStyle; if (Border.BorderRightStyle != x) MutableBorder().BorderRightStyle = x; }
+    internal void SetBorderLeftWidth(float x) { if (Border.BorderLeftWidth != x) (_borderOwned ? Border : MutableBorder()).BorderLeftWidth = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderBottomStyle(ComputedStyle source) { var x = source.BorderGroup.BorderBottomStyle; if (Border.BorderBottomStyle != x) MutableBorder().BorderBottomStyle = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetBorderTopStyle(CssLineStyle x) { if (Border.BorderTopStyle != x) MutableBorder().BorderTopStyle = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderLeftStyle(ComputedStyle source) { var x = source.BorderGroup.BorderLeftStyle; if (Border.BorderLeftStyle != x) MutableBorder().BorderLeftStyle = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetBorderRightStyle(CssLineStyle x) { if (Border.BorderRightStyle != x) MutableBorder().BorderRightStyle = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderTopColor(ComputedStyle source) { var x = source.BorderGroup.BorderTopColor; if (!Border.BorderTopColor.Equals(x)) MutableBorder().BorderTopColor = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetBorderBottomStyle(CssLineStyle x) { if (Border.BorderBottomStyle != x) MutableBorder().BorderBottomStyle = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderRightColor(ComputedStyle source) { var x = source.BorderGroup.BorderRightColor; if (!Border.BorderRightColor.Equals(x)) MutableBorder().BorderRightColor = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetBorderLeftStyle(CssLineStyle x) { if (Border.BorderLeftStyle != x) MutableBorder().BorderLeftStyle = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderBottomColor(ComputedStyle source) { var x = source.BorderGroup.BorderBottomColor; if (!Border.BorderBottomColor.Equals(x)) MutableBorder().BorderBottomColor = x; }
+    internal void SetBorderTopColor(in CssColor x) { if (!Border._BorderTopColor.EqualsByRef(in x)) (_borderOwned ? Border : MutableBorder()).BorderTopColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderLeftColor(ComputedStyle source) { var x = source.BorderGroup.BorderLeftColor; if (!Border.BorderLeftColor.Equals(x)) MutableBorder().BorderLeftColor = x; }
+    internal void SetBorderRightColor(in CssColor x) { if (!Border._BorderRightColor.EqualsByRef(in x)) (_borderOwned ? Border : MutableBorder()).BorderRightColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderTopLeftRadius(ComputedStyle source) { var x = source.BorderGroup.BorderTopLeftRadius; if (!Border.BorderTopLeftRadius.Equals(x)) MutableBorder().BorderTopLeftRadius = x; }
+    internal void SetBorderBottomColor(in CssColor x) { if (!Border._BorderBottomColor.EqualsByRef(in x)) (_borderOwned ? Border : MutableBorder()).BorderBottomColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderTopRightRadius(ComputedStyle source) { var x = source.BorderGroup.BorderTopRightRadius; if (!Border.BorderTopRightRadius.Equals(x)) MutableBorder().BorderTopRightRadius = x; }
+    internal void SetBorderLeftColor(in CssColor x) { if (!Border._BorderLeftColor.EqualsByRef(in x)) (_borderOwned ? Border : MutableBorder()).BorderLeftColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderBottomRightRadius(ComputedStyle source) { var x = source.BorderGroup.BorderBottomRightRadius; if (!Border.BorderBottomRightRadius.Equals(x)) MutableBorder().BorderBottomRightRadius = x; }
+    internal void SetBorderTopLeftRadius(in CornerRadius x) { if (!Border._BorderTopLeftRadius.EqualsByRef(in x)) (_borderOwned ? Border : MutableBorder()).BorderTopLeftRadius = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderBottomLeftRadius(ComputedStyle source) { var x = source.BorderGroup.BorderBottomLeftRadius; if (!Border.BorderBottomLeftRadius.Equals(x)) MutableBorder().BorderBottomLeftRadius = x; }
+    internal void SetBorderTopRightRadius(in CornerRadius x) { if (!Border._BorderTopRightRadius.EqualsByRef(in x)) (_borderOwned ? Border : MutableBorder()).BorderTopRightRadius = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackgroundColor(ComputedStyle source) { var x = source.BackgroundGroup.BackgroundColor; if (!Background.BackgroundColor.Equals(x)) MutableBackground().BackgroundColor = x; }
+    internal void SetBorderBottomRightRadius(in CornerRadius x) { if (!Border._BorderBottomRightRadius.EqualsByRef(in x)) (_borderOwned ? Border : MutableBorder()).BorderBottomRightRadius = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackgroundImage(ComputedStyle source) { var x = source.BackgroundGroup.BackgroundImage; if (!object.Equals(Background.BackgroundImage, x)) MutableBackground().BackgroundImage = x; }
+    internal void SetBorderBottomLeftRadius(in CornerRadius x) { if (!Border._BorderBottomLeftRadius.EqualsByRef(in x)) (_borderOwned ? Border : MutableBorder()).BorderBottomLeftRadius = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackgroundBlendMode(ComputedStyle source) { var x = source.BackgroundGroup.BackgroundBlendMode; if (!object.Equals(Background.BackgroundBlendMode, x)) MutableBackground().BackgroundBlendMode = x; }
+    internal void SetBackgroundColor(in CssColor x) { if (!Background._BackgroundColor.EqualsByRef(in x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackgroundPositionX(ComputedStyle source) { var x = source.BackgroundGroup.BackgroundPositionX; if (!object.Equals(Background.BackgroundPositionX, x)) MutableBackground().BackgroundPositionX = x; }
+    internal void SetAnimatedBackgroundColor(in AwAUI.Css.Animation.AnimatedValue value) { var x = value.AsColor(); if (!Background._BackgroundColor.EqualsByRef(in x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackgroundPositionY(ComputedStyle source) { var x = source.BackgroundGroup.BackgroundPositionY; if (!object.Equals(Background.BackgroundPositionY, x)) MutableBackground().BackgroundPositionY = x; }
+    internal void SetBackgroundImage(ImageList x) { if (!object.Equals(Background.BackgroundImage, x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundImage = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackgroundSize(ComputedStyle source) { var x = source.BackgroundGroup.BackgroundSize; if (!object.Equals(Background.BackgroundSize, x)) MutableBackground().BackgroundSize = x; }
+    internal void SetBackgroundBlendMode(CssList<CssBlendMode> x) { if (!object.Equals(Background.BackgroundBlendMode, x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundBlendMode = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackgroundRepeat(ComputedStyle source) { var x = source.BackgroundGroup.BackgroundRepeat; if (!object.Equals(Background.BackgroundRepeat, x)) MutableBackground().BackgroundRepeat = x; }
+    internal void SetBackgroundPositionX(CssList<LengthPercentage> x) { if (!object.Equals(Background.BackgroundPositionX, x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundPositionX = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackgroundAttachment(ComputedStyle source) { var x = source.BackgroundGroup.BackgroundAttachment; if (!object.Equals(Background.BackgroundAttachment, x)) MutableBackground().BackgroundAttachment = x; }
+    internal void SetBackgroundPositionY(CssList<LengthPercentage> x) { if (!object.Equals(Background.BackgroundPositionY, x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundPositionY = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackgroundOrigin(ComputedStyle source) { var x = source.BackgroundGroup.BackgroundOrigin; if (!object.Equals(Background.BackgroundOrigin, x)) MutableBackground().BackgroundOrigin = x; }
+    internal void SetBackgroundSize(CssList<CssBackgroundSize> x) { if (!object.Equals(Background.BackgroundSize, x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundSize = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackgroundClip(ComputedStyle source) { var x = source.BackgroundGroup.BackgroundClip; if (!object.Equals(Background.BackgroundClip, x)) MutableBackground().BackgroundClip = x; }
+    internal void SetBackgroundRepeat(CssList<CssBackgroundRepeat> x) { if (!object.Equals(Background.BackgroundRepeat, x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundRepeat = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOpacity(ComputedStyle source) { var x = source.EffectsGroup.Opacity; if (Effects.Opacity != x) MutableEffects().Opacity = x; }
+    internal void SetBackgroundAttachment(CssList<CssBackgroundAttachment> x) { if (!object.Equals(Background.BackgroundAttachment, x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundAttachment = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBoxShadow(ComputedStyle source) { var x = source.EffectsGroup.BoxShadow; if (!object.Equals(Effects.BoxShadow, x)) MutableEffects().BoxShadow = x; }
+    internal void SetBackgroundOrigin(CssList<CssBackgroundOrigin> x) { if (!object.Equals(Background.BackgroundOrigin, x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundOrigin = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextOverflow(ComputedStyle source) { var x = source.EffectsGroup.TextOverflow; if (Effects.TextOverflow != x) MutableEffects().TextOverflow = x; }
+    internal void SetBackgroundClip(CssList<CssBackgroundClip> x) { if (!object.Equals(Background.BackgroundClip, x)) (_backgroundOwned ? Background : MutableBackground()).BackgroundClip = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOutlineWidth(ComputedStyle source) { var x = source.EffectsGroup.OutlineWidth; if (Effects.OutlineWidth != x) MutableEffects().OutlineWidth = x; }
+    internal void SetOpacity(float x) { if (Effects.Opacity != x) (_effectsOwned ? Effects : MutableEffects()).Opacity = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOutlineStyle(ComputedStyle source) { var x = source.EffectsGroup.OutlineStyle; if (Effects.OutlineStyle != x) MutableEffects().OutlineStyle = x; }
+    internal void SetBoxShadow(ShadowList x) { if (!object.Equals(Effects.BoxShadow, x)) (_effectsOwned ? Effects : MutableEffects()).BoxShadow = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOutlineColor(ComputedStyle source) { var x = source.EffectsGroup.OutlineColor; if (!Effects.OutlineColor.Equals(x)) MutableEffects().OutlineColor = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTextOverflow(CssTextOverflow x) { if (Effects.TextOverflow != x) MutableEffects().TextOverflow = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOutlineOffset(ComputedStyle source) { var x = source.EffectsGroup.OutlineOffset; if (!Effects.OutlineOffset.Equals(x)) MutableEffects().OutlineOffset = x; }
+    internal void SetOutlineWidth(float x) { if (Effects.OutlineWidth != x) (_effectsOwned ? Effects : MutableEffects()).OutlineWidth = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyObjectFit(ComputedStyle source) { var x = source.EffectsGroup.ObjectFit; if (Effects.ObjectFit != x) MutableEffects().ObjectFit = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetOutlineStyle(CssLineStyle x) { if (Effects.OutlineStyle != x) MutableEffects().OutlineStyle = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyObjectPosition(ComputedStyle source) { var x = source.EffectsGroup.ObjectPosition; if (!Effects.ObjectPosition.Equals(x)) MutableEffects().ObjectPosition = x; }
+    internal void SetOutlineColor(in CssColor x) { if (!Effects._OutlineColor.EqualsByRef(in x)) (_effectsOwned ? Effects : MutableEffects()).OutlineColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFilter(ComputedStyle source) { var x = source.EffectsGroup.Filter; if (!object.Equals(Effects.Filter, x)) MutableEffects().Filter = x; }
+    internal void SetOutlineOffset(in LengthPercentage x) { if (!Effects._OutlineOffset.EqualsByRef(in x)) (_effectsOwned ? Effects : MutableEffects()).OutlineOffset = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackdropFilter(ComputedStyle source) { var x = source.EffectsGroup.BackdropFilter; if (!object.Equals(Effects.BackdropFilter, x)) MutableEffects().BackdropFilter = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetObjectFit(CssObjectFit x) { if (Effects.ObjectFit != x) MutableEffects().ObjectFit = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyClipPath(ComputedStyle source) { var x = source.EffectsGroup.ClipPath; if (!object.Equals(Effects.ClipPath, x)) MutableEffects().ClipPath = x; }
+    internal void SetObjectPosition(in PositionValue x) { if (!Effects.ObjectPosition.Equals(x)) (_effectsOwned ? Effects : MutableEffects()).ObjectPosition = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMixBlendMode(ComputedStyle source) { var x = source.EffectsGroup.MixBlendMode; if (Effects.MixBlendMode != x) MutableEffects().MixBlendMode = x; }
+    internal void SetFilter(CssFilterList x) { if (!object.Equals(Effects.Filter, x)) (_effectsOwned ? Effects : MutableEffects()).Filter = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextDecorationLine(ComputedStyle source) { var x = source.EffectsGroup.TextDecorationLine; if (Effects.TextDecorationLine != x) MutableEffects().TextDecorationLine = x; }
+    internal void SetBackdropFilter(CssFilterList x) { if (!object.Equals(Effects.BackdropFilter, x)) (_effectsOwned ? Effects : MutableEffects()).BackdropFilter = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextDecorationStyle(ComputedStyle source) { var x = source.EffectsGroup.TextDecorationStyle; if (Effects.TextDecorationStyle != x) MutableEffects().TextDecorationStyle = x; }
+    internal void SetClipPath(CssClipPath x) { if (!object.Equals(Effects.ClipPath, x)) (_effectsOwned ? Effects : MutableEffects()).ClipPath = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextDecorationColor(ComputedStyle source) { var x = source.EffectsGroup.TextDecorationColor; if (!Effects.TextDecorationColor.Equals(x)) MutableEffects().TextDecorationColor = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetMixBlendMode(CssBlendMode x) { if (Effects.MixBlendMode != x) MutableEffects().MixBlendMode = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextDecorationThickness(ComputedStyle source) { var x = source.EffectsGroup.TextDecorationThickness; if (!Effects.TextDecorationThickness.Equals(x)) MutableEffects().TextDecorationThickness = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTextDecorationLine(CssTextDecorationLine x) { if (Effects.TextDecorationLine != x) MutableEffects().TextDecorationLine = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaskImage(ComputedStyle source) { var x = source.EffectsGroup.MaskImage; if (!object.Equals(Effects.MaskImage, x)) MutableEffects().MaskImage = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTextDecorationStyle(CssTextDecorationStyle x) { if (Effects.TextDecorationStyle != x) MutableEffects().TextDecorationStyle = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaskMode(ComputedStyle source) { var x = source.EffectsGroup.MaskMode; if (!object.Equals(Effects.MaskMode, x)) MutableEffects().MaskMode = x; }
+    internal void SetTextDecorationColor(in CssColor x) { if (!Effects._TextDecorationColor.EqualsByRef(in x)) (_effectsOwned ? Effects : MutableEffects()).TextDecorationColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaskRepeat(ComputedStyle source) { var x = source.EffectsGroup.MaskRepeat; if (Effects.MaskRepeat != x) MutableEffects().MaskRepeat = x; }
+    internal void SetTextDecorationThickness(in CssDecorationThickness x) { if (!Effects.TextDecorationThickness.Equals(x)) (_effectsOwned ? Effects : MutableEffects()).TextDecorationThickness = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaskPosition(ComputedStyle source) { var x = source.EffectsGroup.MaskPosition; if (Effects.MaskPosition != x) MutableEffects().MaskPosition = x; }
+    internal void SetMaskImage(ImageList x) { if (!object.Equals(Effects.MaskImage, x)) (_effectsOwned ? Effects : MutableEffects()).MaskImage = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaskClip(ComputedStyle source) { var x = source.EffectsGroup.MaskClip; if (!object.Equals(Effects.MaskClip, x)) MutableEffects().MaskClip = x; }
+    internal void SetMaskMode(CssList<CssMaskMode> x) { if (!object.Equals(Effects.MaskMode, x)) (_effectsOwned ? Effects : MutableEffects()).MaskMode = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaskOrigin(ComputedStyle source) { var x = source.EffectsGroup.MaskOrigin; if (!object.Equals(Effects.MaskOrigin, x)) MutableEffects().MaskOrigin = x; }
+    internal void SetMaskRepeat(string x) { if (Effects.MaskRepeat != x) (_effectsOwned ? Effects : MutableEffects()).MaskRepeat = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaskSize(ComputedStyle source) { var x = source.EffectsGroup.MaskSize; if (Effects.MaskSize != x) MutableEffects().MaskSize = x; }
+    internal void SetMaskPosition(string x) { if (Effects.MaskPosition != x) (_effectsOwned ? Effects : MutableEffects()).MaskPosition = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaskComposite(ComputedStyle source) { var x = source.EffectsGroup.MaskComposite; if (!object.Equals(Effects.MaskComposite, x)) MutableEffects().MaskComposite = x; }
+    internal void SetMaskClip(CssList<CssMaskClip> x) { if (!object.Equals(Effects.MaskClip, x)) (_effectsOwned ? Effects : MutableEffects()).MaskClip = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMaskType(ComputedStyle source) { var x = source.EffectsGroup.MaskType; if (Effects.MaskType != x) MutableEffects().MaskType = x; }
+    internal void SetMaskOrigin(CssList<CssMaskOrigin> x) { if (!object.Equals(Effects.MaskOrigin, x)) (_effectsOwned ? Effects : MutableEffects()).MaskOrigin = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTransform(ComputedStyle source) { var x = source.TransformGroup.Transform; if (!object.Equals(Transform.Transform, x)) MutableTransform().Transform = x; }
+    internal void SetMaskSize(string x) { if (Effects.MaskSize != x) (_effectsOwned ? Effects : MutableEffects()).MaskSize = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTransformOrigin(ComputedStyle source) { var x = source.TransformGroup.TransformOrigin; if (!Transform.TransformOrigin.Equals(x)) MutableTransform().TransformOrigin = x; }
+    internal void SetMaskComposite(CssList<CssMaskComposite> x) { if (!object.Equals(Effects.MaskComposite, x)) (_effectsOwned ? Effects : MutableEffects()).MaskComposite = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTransformBox(ComputedStyle source) { var x = source.TransformGroup.TransformBox; if (Transform.TransformBox != x) MutableTransform().TransformBox = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetMaskType(CssMaskType x) { if (Effects.MaskType != x) MutableEffects().MaskType = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTranslate(ComputedStyle source) { var x = source.TransformGroup.Translate; if (!Transform.Translate.Equals(x)) MutableTransform().Translate = x; }
+    internal void SetTransform(CssTransformList x) { if (!object.Equals(Transform.Transform, x)) (_transformOwned ? Transform : MutableTransform()).Transform = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyRotate(ComputedStyle source) { var x = source.TransformGroup.Rotate; if (!Transform.Rotate.Equals(x)) MutableTransform().Rotate = x; }
+    internal void SetTransformOrigin(in CssTransformOrigin x) { if (!Transform.TransformOrigin.Equals(x)) (_transformOwned ? Transform : MutableTransform()).TransformOrigin = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScale(ComputedStyle source) { var x = source.TransformGroup.Scale; if (!Transform.Scale.Equals(x)) MutableTransform().Scale = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTransformBox(CssTransformBox x) { if (Transform.TransformBox != x) MutableTransform().TransformBox = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyPerspective(ComputedStyle source) { var x = source.TransformGroup.Perspective; if (Transform.Perspective != x) MutableTransform().Perspective = x; }
+    internal void SetTranslate(in CssTranslate x) { if (!Transform.Translate.Equals(x)) (_transformOwned ? Transform : MutableTransform()).Translate = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyPerspectiveOrigin(ComputedStyle source) { var x = source.TransformGroup.PerspectiveOrigin; if (!Transform.PerspectiveOrigin.Equals(x)) MutableTransform().PerspectiveOrigin = x; }
+    internal void SetRotate(in CssRotate x) { if (!Transform.Rotate.Equals(x)) (_transformOwned ? Transform : MutableTransform()).Rotate = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBackfaceVisibility(ComputedStyle source) { var x = source.TransformGroup.BackfaceVisibility; if (Transform.BackfaceVisibility != x) MutableTransform().BackfaceVisibility = x; }
+    internal void SetScale(in CssScale x) { if (!Transform.Scale.Equals(x)) (_transformOwned ? Transform : MutableTransform()).Scale = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTransformStyle(ComputedStyle source) { var x = source.TransformGroup.TransformStyle; if (Transform.TransformStyle != x) MutableTransform().TransformStyle = x; }
+    internal void SetPerspective(float x) { if (Transform.Perspective != x) (_transformOwned ? Transform : MutableTransform()).Perspective = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTransitionProperty(ComputedStyle source) { var x = source.AnimationGroup.TransitionProperty; if (!object.Equals(Animation.TransitionProperty, x)) MutableAnimation().TransitionProperty = x; }
+    internal void SetPerspectiveOrigin(in PositionValue x) { if (!Transform.PerspectiveOrigin.Equals(x)) (_transformOwned ? Transform : MutableTransform()).PerspectiveOrigin = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTransitionDuration(ComputedStyle source) { var x = source.AnimationGroup.TransitionDuration; if (!object.Equals(Animation.TransitionDuration, x)) MutableAnimation().TransitionDuration = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetBackfaceVisibility(CssBackfaceVisibility x) { if (Transform.BackfaceVisibility != x) MutableTransform().BackfaceVisibility = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTransitionTimingFunction(ComputedStyle source) { var x = source.AnimationGroup.TransitionTimingFunction; if (!object.Equals(Animation.TransitionTimingFunction, x)) MutableAnimation().TransitionTimingFunction = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTransformStyle(CssTransformStyle x) { if (Transform.TransformStyle != x) MutableTransform().TransformStyle = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTransitionDelay(ComputedStyle source) { var x = source.AnimationGroup.TransitionDelay; if (!object.Equals(Animation.TransitionDelay, x)) MutableAnimation().TransitionDelay = x; }
+    internal void SetTransitionProperty(CssList<string> x) { if (!object.Equals(Animation.TransitionProperty, x)) (_animationOwned ? Animation : MutableAnimation()).TransitionProperty = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTransitionBehavior(ComputedStyle source) { var x = source.AnimationGroup.TransitionBehavior; if (!object.Equals(Animation.TransitionBehavior, x)) MutableAnimation().TransitionBehavior = x; }
+    internal void SetTransitionDuration(CssList<float> x) { if (!object.Equals(Animation.TransitionDuration, x)) (_animationOwned ? Animation : MutableAnimation()).TransitionDuration = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAnimationName(ComputedStyle source) { var x = source.AnimationGroup.AnimationName; if (!object.Equals(Animation.AnimationName, x)) MutableAnimation().AnimationName = x; }
+    internal void SetTransitionTimingFunction(CssList<CssEasingFunction> x) { if (!object.Equals(Animation.TransitionTimingFunction, x)) (_animationOwned ? Animation : MutableAnimation()).TransitionTimingFunction = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAnimationDuration(ComputedStyle source) { var x = source.AnimationGroup.AnimationDuration; if (!object.Equals(Animation.AnimationDuration, x)) MutableAnimation().AnimationDuration = x; }
+    internal void SetTransitionDelay(CssList<float> x) { if (!object.Equals(Animation.TransitionDelay, x)) (_animationOwned ? Animation : MutableAnimation()).TransitionDelay = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAnimationTimingFunction(ComputedStyle source) { var x = source.AnimationGroup.AnimationTimingFunction; if (!object.Equals(Animation.AnimationTimingFunction, x)) MutableAnimation().AnimationTimingFunction = x; }
+    internal void SetTransitionBehavior(CssList<CssTransitionBehavior> x) { if (!object.Equals(Animation.TransitionBehavior, x)) (_animationOwned ? Animation : MutableAnimation()).TransitionBehavior = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAnimationDelay(ComputedStyle source) { var x = source.AnimationGroup.AnimationDelay; if (!object.Equals(Animation.AnimationDelay, x)) MutableAnimation().AnimationDelay = x; }
+    internal void SetAnimationName(CssList<string> x) { if (!object.Equals(Animation.AnimationName, x)) (_animationOwned ? Animation : MutableAnimation()).AnimationName = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAnimationIterationCount(ComputedStyle source) { var x = source.AnimationGroup.AnimationIterationCount; if (!object.Equals(Animation.AnimationIterationCount, x)) MutableAnimation().AnimationIterationCount = x; }
+    internal void SetAnimationDuration(CssList<float> x) { if (!object.Equals(Animation.AnimationDuration, x)) (_animationOwned ? Animation : MutableAnimation()).AnimationDuration = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAnimationDirection(ComputedStyle source) { var x = source.AnimationGroup.AnimationDirection; if (!object.Equals(Animation.AnimationDirection, x)) MutableAnimation().AnimationDirection = x; }
+    internal void SetAnimationTimingFunction(CssList<CssEasingFunction> x) { if (!object.Equals(Animation.AnimationTimingFunction, x)) (_animationOwned ? Animation : MutableAnimation()).AnimationTimingFunction = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAnimationFillMode(ComputedStyle source) { var x = source.AnimationGroup.AnimationFillMode; if (!object.Equals(Animation.AnimationFillMode, x)) MutableAnimation().AnimationFillMode = x; }
+    internal void SetAnimationDelay(CssList<float> x) { if (!object.Equals(Animation.AnimationDelay, x)) (_animationOwned ? Animation : MutableAnimation()).AnimationDelay = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAnimationPlayState(ComputedStyle source) { var x = source.AnimationGroup.AnimationPlayState; if (!object.Equals(Animation.AnimationPlayState, x)) MutableAnimation().AnimationPlayState = x; }
+    internal void SetAnimationIterationCount(CssList<float> x) { if (!object.Equals(Animation.AnimationIterationCount, x)) (_animationOwned ? Animation : MutableAnimation()).AnimationIterationCount = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAnimationComposition(ComputedStyle source) { var x = source.AnimationGroup.AnimationComposition; if (!object.Equals(Animation.AnimationComposition, x)) MutableAnimation().AnimationComposition = x; }
+    internal void SetAnimationDirection(CssList<CssAnimationDirection> x) { if (!object.Equals(Animation.AnimationDirection, x)) (_animationOwned ? Animation : MutableAnimation()).AnimationDirection = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyUserSelect(ComputedStyle source) { var x = source.BehaviorGroup.UserSelect; if (Behavior.UserSelect != x) MutableBehavior().UserSelect = x; }
+    internal void SetAnimationFillMode(CssList<CssAnimationFillMode> x) { if (!object.Equals(Animation.AnimationFillMode, x)) (_animationOwned ? Animation : MutableAnimation()).AnimationFillMode = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTouchAction(ComputedStyle source) { var x = source.BehaviorGroup.TouchAction; if (Behavior.TouchAction != x) MutableBehavior().TouchAction = x; }
+    internal void SetAnimationPlayState(CssList<CssAnimationPlayState> x) { if (!object.Equals(Animation.AnimationPlayState, x)) (_animationOwned ? Animation : MutableAnimation()).AnimationPlayState = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyWillChange(ComputedStyle source) { var x = source.BehaviorGroup.WillChange; if (!object.Equals(Behavior.WillChange, x)) MutableBehavior().WillChange = x; }
+    internal void SetAnimationComposition(CssList<CssAnimationComposition> x) { if (!object.Equals(Animation.AnimationComposition, x)) (_animationOwned ? Animation : MutableAnimation()).AnimationComposition = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollBehavior(ComputedStyle source) { var x = source.BehaviorGroup.ScrollBehavior; if (Behavior.ScrollBehavior != x) MutableBehavior().ScrollBehavior = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetUserSelect(CssUserSelect x) { if (Behavior.UserSelect != x) MutableBehavior().UserSelect = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOverscrollBehaviorX(ComputedStyle source) { var x = source.BehaviorGroup.OverscrollBehaviorX; if (Behavior.OverscrollBehaviorX != x) MutableBehavior().OverscrollBehaviorX = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTouchAction(CssTouchAction x) { if (Behavior.TouchAction != x) MutableBehavior().TouchAction = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOverscrollBehaviorY(ComputedStyle source) { var x = source.BehaviorGroup.OverscrollBehaviorY; if (Behavior.OverscrollBehaviorY != x) MutableBehavior().OverscrollBehaviorY = x; }
+    internal void SetWillChange(CssList<string> x) { if (!object.Equals(Behavior.WillChange, x)) (_behaviorOwned ? Behavior : MutableBehavior()).WillChange = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollSnapType(ComputedStyle source) { var x = source.BehaviorGroup.ScrollSnapType; if (!Behavior.ScrollSnapType.Equals(x)) MutableBehavior().ScrollSnapType = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetScrollBehavior(CssScrollBehavior x) { if (Behavior.ScrollBehavior != x) MutableBehavior().ScrollBehavior = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollSnapAlign(ComputedStyle source) { var x = source.BehaviorGroup.ScrollSnapAlign; if (!Behavior.ScrollSnapAlign.Equals(x)) MutableBehavior().ScrollSnapAlign = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetOverscrollBehaviorX(CssOverscrollBehavior x) { if (Behavior.OverscrollBehaviorX != x) MutableBehavior().OverscrollBehaviorX = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollSnapStop(ComputedStyle source) { var x = source.BehaviorGroup.ScrollSnapStop; if (Behavior.ScrollSnapStop != x) MutableBehavior().ScrollSnapStop = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetOverscrollBehaviorY(CssOverscrollBehavior x) { if (Behavior.OverscrollBehaviorY != x) MutableBehavior().OverscrollBehaviorY = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollMarginTop(ComputedStyle source) { var x = source.BehaviorGroup.ScrollMarginTop; if (Behavior.ScrollMarginTop != x) MutableBehavior().ScrollMarginTop = x; }
+    internal void SetScrollSnapType(in CssScrollSnapType x) { if (!Behavior.ScrollSnapType.Equals(x)) (_behaviorOwned ? Behavior : MutableBehavior()).ScrollSnapType = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollMarginRight(ComputedStyle source) { var x = source.BehaviorGroup.ScrollMarginRight; if (Behavior.ScrollMarginRight != x) MutableBehavior().ScrollMarginRight = x; }
+    internal void SetScrollSnapAlign(in CssScrollSnapAlign x) { if (!Behavior.ScrollSnapAlign.Equals(x)) (_behaviorOwned ? Behavior : MutableBehavior()).ScrollSnapAlign = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollMarginBottom(ComputedStyle source) { var x = source.BehaviorGroup.ScrollMarginBottom; if (Behavior.ScrollMarginBottom != x) MutableBehavior().ScrollMarginBottom = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetScrollSnapStop(CssScrollSnapStop x) { if (Behavior.ScrollSnapStop != x) MutableBehavior().ScrollSnapStop = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollMarginLeft(ComputedStyle source) { var x = source.BehaviorGroup.ScrollMarginLeft; if (Behavior.ScrollMarginLeft != x) MutableBehavior().ScrollMarginLeft = x; }
+    internal void SetScrollMarginTop(float x) { if (Behavior.ScrollMarginTop != x) (_behaviorOwned ? Behavior : MutableBehavior()).ScrollMarginTop = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollPaddingTop(ComputedStyle source) { var x = source.BehaviorGroup.ScrollPaddingTop; if (!Behavior.ScrollPaddingTop.Equals(x)) MutableBehavior().ScrollPaddingTop = x; }
+    internal void SetScrollMarginRight(float x) { if (Behavior.ScrollMarginRight != x) (_behaviorOwned ? Behavior : MutableBehavior()).ScrollMarginRight = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollPaddingRight(ComputedStyle source) { var x = source.BehaviorGroup.ScrollPaddingRight; if (!Behavior.ScrollPaddingRight.Equals(x)) MutableBehavior().ScrollPaddingRight = x; }
+    internal void SetScrollMarginBottom(float x) { if (Behavior.ScrollMarginBottom != x) (_behaviorOwned ? Behavior : MutableBehavior()).ScrollMarginBottom = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollPaddingBottom(ComputedStyle source) { var x = source.BehaviorGroup.ScrollPaddingBottom; if (!Behavior.ScrollPaddingBottom.Equals(x)) MutableBehavior().ScrollPaddingBottom = x; }
+    internal void SetScrollMarginLeft(float x) { if (Behavior.ScrollMarginLeft != x) (_behaviorOwned ? Behavior : MutableBehavior()).ScrollMarginLeft = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollPaddingLeft(ComputedStyle source) { var x = source.BehaviorGroup.ScrollPaddingLeft; if (!Behavior.ScrollPaddingLeft.Equals(x)) MutableBehavior().ScrollPaddingLeft = x; }
+    internal void SetScrollPaddingTop(in SizeValue x) { if (!Behavior._ScrollPaddingTop.EqualsByRef(in x)) (_behaviorOwned ? Behavior : MutableBehavior()).ScrollPaddingTop = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollbarWidth(ComputedStyle source) { var x = source.BehaviorGroup.ScrollbarWidth; if (Behavior.ScrollbarWidth != x) MutableBehavior().ScrollbarWidth = x; }
+    internal void SetScrollPaddingRight(in SizeValue x) { if (!Behavior._ScrollPaddingRight.EqualsByRef(in x)) (_behaviorOwned ? Behavior : MutableBehavior()).ScrollPaddingRight = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollbarGutter(ComputedStyle source) { var x = source.BehaviorGroup.ScrollbarGutter; if (Behavior.ScrollbarGutter != x) MutableBehavior().ScrollbarGutter = x; }
+    internal void SetScrollPaddingBottom(in SizeValue x) { if (!Behavior._ScrollPaddingBottom.EqualsByRef(in x)) (_behaviorOwned ? Behavior : MutableBehavior()).ScrollPaddingBottom = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontFamily(ComputedStyle source) { var x = source.FontGroup.FontFamily; if (!object.Equals(Font.FontFamily, x)) MutableFont().FontFamily = x; }
+    internal void SetScrollPaddingLeft(in SizeValue x) { if (!Behavior._ScrollPaddingLeft.EqualsByRef(in x)) (_behaviorOwned ? Behavior : MutableBehavior()).ScrollPaddingLeft = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontSize(ComputedStyle source) { var x = source.FontGroup.FontSize; if (Font.FontSize != x) MutableFont().FontSize = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetScrollbarWidth(CssScrollbarWidth x) { if (Behavior.ScrollbarWidth != x) MutableBehavior().ScrollbarWidth = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontWeight(ComputedStyle source) { var x = source.FontGroup.FontWeight; if (Font.FontWeight != x) MutableFont().FontWeight = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetScrollbarGutter(CssScrollbarGutter x) { if (Behavior.ScrollbarGutter != x) MutableBehavior().ScrollbarGutter = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontStyle(ComputedStyle source) { var x = source.FontGroup.FontStyle; if (Font.FontStyle != x) MutableFont().FontStyle = x; }
+    internal void SetFontFamily(FontFamilyList x) { if (!object.Equals(Font.FontFamily, x)) (_fontOwned ? Font : MutableFont()).FontFamily = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontStretch(ComputedStyle source) { var x = source.FontGroup.FontStretch; if (Font.FontStretch != x) MutableFont().FontStretch = x; }
+    internal void SetFontSize(float x) { if (Font.FontSize != x) (_fontOwned ? Font : MutableFont()).FontSize = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyLineHeight(ComputedStyle source) { var x = source.FontGroup.LineHeight; if (!Font.LineHeight.Equals(x)) MutableFont().LineHeight = x; }
+    internal void SetFontWeight(float x) { if (Font.FontWeight != x) (_fontOwned ? Font : MutableFont()).FontWeight = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontFeatureSettings(ComputedStyle source) { var x = source.FontGroup.FontFeatureSettings; if (!object.Equals(Font.FontFeatureSettings, x)) MutableFont().FontFeatureSettings = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetFontStyle(CssFontStyle x) { if (Font.FontStyle != x) MutableFont().FontStyle = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontVariationSettings(ComputedStyle source) { var x = source.FontGroup.FontVariationSettings; if (!object.Equals(Font.FontVariationSettings, x)) MutableFont().FontVariationSettings = x; }
+    internal void SetFontStretch(float x) { if (Font.FontStretch != x) (_fontOwned ? Font : MutableFont()).FontStretch = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontVariantNumeric(ComputedStyle source) { var x = source.FontGroup.FontVariantNumeric; if (Font.FontVariantNumeric != x) MutableFont().FontVariantNumeric = x; }
+    internal void SetLineHeight(in LineHeight x) { if (!Font.LineHeight.Equals(x)) (_fontOwned ? Font : MutableFont()).LineHeight = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontVariantCaps(ComputedStyle source) { var x = source.FontGroup.FontVariantCaps; if (Font.FontVariantCaps != x) MutableFont().FontVariantCaps = x; }
+    internal void SetFontFeatureSettings(CssList<CssFontFeature> x) { if (!object.Equals(Font.FontFeatureSettings, x)) (_fontOwned ? Font : MutableFont()).FontFeatureSettings = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontKerning(ComputedStyle source) { var x = source.FontGroup.FontKerning; if (Font.FontKerning != x) MutableFont().FontKerning = x; }
+    internal void SetFontVariationSettings(CssList<CssFontVariation> x) { if (!object.Equals(Font.FontVariationSettings, x)) (_fontOwned ? Font : MutableFont()).FontVariationSettings = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFontOpticalSizing(ComputedStyle source) { var x = source.FontGroup.FontOpticalSizing; if (Font.FontOpticalSizing != x) MutableFont().FontOpticalSizing = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetFontVariantNumeric(CssFontVariantNumeric x) { if (Font.FontVariantNumeric != x) MutableFont().FontVariantNumeric = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyWebkitFontSmoothing(ComputedStyle source) { var x = source.FontGroup.WebkitFontSmoothing; if (Font.WebkitFontSmoothing != x) MutableFont().WebkitFontSmoothing = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetFontVariantCaps(CssFontVariantCaps x) { if (Font.FontVariantCaps != x) MutableFont().FontVariantCaps = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyMozOsxFontSmoothing(ComputedStyle source) { var x = source.FontGroup.MozOsxFontSmoothing; if (Font.MozOsxFontSmoothing != x) MutableFont().MozOsxFontSmoothing = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetFontKerning(CssFontKerning x) { if (Font.FontKerning != x) MutableFont().FontKerning = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyColor(ComputedStyle source) { var x = source.TextGroup.Color; if (!Text.Color.Equals(x)) MutableText().Color = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetFontOpticalSizing(CssFontOpticalSizing x) { if (Font.FontOpticalSizing != x) MutableFont().FontOpticalSizing = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextAlign(ComputedStyle source) { var x = source.TextGroup.TextAlign; if (Text.TextAlign != x) MutableText().TextAlign = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetWebkitFontSmoothing(CssFontSmoothing x) { if (Font.WebkitFontSmoothing != x) MutableFont().WebkitFontSmoothing = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyDirection(ComputedStyle source) { var x = source.TextGroup.Direction; if (Text.Direction != x) MutableText().Direction = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetMozOsxFontSmoothing(CssOsxFontSmoothing x) { if (Font.MozOsxFontSmoothing != x) MutableFont().MozOsxFontSmoothing = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyWhiteSpace(ComputedStyle source) { var x = source.TextGroup.WhiteSpace; if (Text.WhiteSpace != x) MutableText().WhiteSpace = x; }
+    internal void SetColor(in CssColor x) { if (!Text._Color.EqualsByRef(in x)) (_textOwned ? Text : MutableText()).Color = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyWordBreak(ComputedStyle source) { var x = source.TextGroup.WordBreak; if (Text.WordBreak != x) MutableText().WordBreak = x; }
+    internal void SetAnimatedColor(in AwAUI.Css.Animation.AnimatedValue value) { var x = value.AsColor(); if (!Text._Color.EqualsByRef(in x)) (_textOwned ? Text : MutableText()).Color = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyOverflowWrap(ComputedStyle source) { var x = source.TextGroup.OverflowWrap; if (Text.OverflowWrap != x) MutableText().OverflowWrap = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTextAlign(CssTextAlign x) { if (Text.TextAlign != x) MutableText().TextAlign = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyVisibility(ComputedStyle source) { var x = source.TextGroup.Visibility; if (Text.Visibility != x) MutableText().Visibility = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetDirection(CssDirection x) { if (Text.Direction != x) MutableText().Direction = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyImageRendering(ComputedStyle source) { var x = source.TextGroup.ImageRendering; if (Text.ImageRendering != x) MutableText().ImageRendering = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetWhiteSpace(CssWhiteSpace x) { if (Text.WhiteSpace != x) MutableText().WhiteSpace = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyLetterSpacing(ComputedStyle source) { var x = source.TextGroup.LetterSpacing; if (Text.LetterSpacing != x) MutableText().LetterSpacing = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetWordBreak(CssWordBreak x) { if (Text.WordBreak != x) MutableText().WordBreak = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyWordSpacing(ComputedStyle source) { var x = source.TextGroup.WordSpacing; if (Text.WordSpacing != x) MutableText().WordSpacing = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetOverflowWrap(CssOverflowWrap x) { if (Text.OverflowWrap != x) MutableText().OverflowWrap = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextIndent(ComputedStyle source) { var x = source.TextGroup.TextIndent; if (!Text.TextIndent.Equals(x)) MutableText().TextIndent = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetVisibility(CssVisibility x) { if (Text.Visibility != x) MutableText().Visibility = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTabSize(ComputedStyle source) { var x = source.TextGroup.TabSize; if (!Text.TabSize.Equals(x)) MutableText().TabSize = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetImageRendering(CssImageRendering x) { if (Text.ImageRendering != x) MutableText().ImageRendering = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextWrapMode(ComputedStyle source) { var x = source.TextGroup.TextWrapMode; if (Text.TextWrapMode != x) MutableText().TextWrapMode = x; }
+    internal void SetLetterSpacing(float x) { if (Text.LetterSpacing != x) (_textOwned ? Text : MutableText()).LetterSpacing = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextWrapStyle(ComputedStyle source) { var x = source.TextGroup.TextWrapStyle; if (Text.TextWrapStyle != x) MutableText().TextWrapStyle = x; }
+    internal void SetWordSpacing(float x) { if (Text.WordSpacing != x) (_textOwned ? Text : MutableText()).WordSpacing = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextTransform(ComputedStyle source) { var x = source.TextGroup.TextTransform; if (Text.TextTransform != x) MutableText().TextTransform = x; }
+    internal void SetTextIndent(in CssTextIndent x) { if (!Text.TextIndent.Equals(x)) (_textOwned ? Text : MutableText()).TextIndent = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextShadow(ComputedStyle source) { var x = source.TextGroup.TextShadow; if (!object.Equals(Text.TextShadow, x)) MutableText().TextShadow = x; }
+    internal void SetTabSize(in CssTabSize x) { if (!Text.TabSize.Equals(x)) (_textOwned ? Text : MutableText()).TabSize = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextUnderlineOffset(ComputedStyle source) { var x = source.TextGroup.TextUnderlineOffset; if (!Text.TextUnderlineOffset.Equals(x)) MutableText().TextUnderlineOffset = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTextWrapMode(CssTextWrapMode x) { if (Text.TextWrapMode != x) MutableText().TextWrapMode = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyTextUnderlinePosition(ComputedStyle source) { var x = source.TextGroup.TextUnderlinePosition; if (Text.TextUnderlinePosition != x) MutableText().TextUnderlinePosition = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTextWrapStyle(CssTextWrapStyle x) { if (Text.TextWrapStyle != x) MutableText().TextWrapStyle = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyHyphens(ComputedStyle source) { var x = source.TextGroup.Hyphens; if (Text.Hyphens != x) MutableText().Hyphens = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTextTransform(CssTextTransform x) { if (Text.TextTransform != x) MutableText().TextTransform = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyWebkitTextFillColor(ComputedStyle source) { var x = source.TextGroup.WebkitTextFillColor; if (!Text.WebkitTextFillColor.Equals(x)) MutableText().WebkitTextFillColor = x; }
+    internal void SetTextShadow(ShadowList x) { if (!object.Equals(Text.TextShadow, x)) (_textOwned ? Text : MutableText()).TextShadow = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyQuotes(ComputedStyle source) { var x = source.TextGroup.Quotes; if (!object.Equals(Text.Quotes, x)) MutableText().Quotes = x; }
+    internal void SetTextUnderlineOffset(in SizeValue x) { if (!Text._TextUnderlineOffset.EqualsByRef(in x)) (_textOwned ? Text : MutableText()).TextUnderlineOffset = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyListStyleType(ComputedStyle source) { var x = source.TextGroup.ListStyleType; if (!Text.ListStyleType.Equals(x)) MutableText().ListStyleType = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetTextUnderlinePosition(CssTextUnderlinePosition x) { if (Text.TextUnderlinePosition != x) MutableText().TextUnderlinePosition = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyListStylePosition(ComputedStyle source) { var x = source.TextGroup.ListStylePosition; if (Text.ListStylePosition != x) MutableText().ListStylePosition = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetHyphens(CssHyphens x) { if (Text.Hyphens != x) MutableText().Hyphens = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyListStyleImage(ComputedStyle source) { var x = source.TextGroup.ListStyleImage; if (!object.Equals(Text.ListStyleImage, x)) MutableText().ListStyleImage = x; }
+    internal void SetWebkitTextFillColor(in CssColor x) { if (!Text._WebkitTextFillColor.EqualsByRef(in x)) (_textOwned ? Text : MutableText()).WebkitTextFillColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderCollapse(ComputedStyle source) { var x = source.TextGroup.BorderCollapse; if (Text.BorderCollapse != x) MutableText().BorderCollapse = x; }
+    internal void SetQuotes(CssQuotes x) { if (!object.Equals(Text.Quotes, x)) (_textOwned ? Text : MutableText()).Quotes = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderSpacing(ComputedStyle source) { var x = source.TextGroup.BorderSpacing; if (!Text.BorderSpacing.Equals(x)) MutableText().BorderSpacing = x; }
+    internal void SetListStyleType(in CssListStyleType x) { if (!Text.ListStyleType.Equals(x)) (_textOwned ? Text : MutableText()).ListStyleType = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyCaptionSide(ComputedStyle source) { var x = source.TextGroup.CaptionSide; if (Text.CaptionSide != x) MutableText().CaptionSide = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetListStylePosition(CssListStylePosition x) { if (Text.ListStylePosition != x) MutableText().ListStylePosition = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyEmptyCells(ComputedStyle source) { var x = source.TextGroup.EmptyCells; if (Text.EmptyCells != x) MutableText().EmptyCells = x; }
+    internal void SetListStyleImage(ImageList x) { if (!object.Equals(Text.ListStyleImage, x)) (_textOwned ? Text : MutableText()).ListStyleImage = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyCaretColor(ComputedStyle source) { var x = source.TextGroup.CaretColor; if (!Text.CaretColor.Equals(x)) MutableText().CaretColor = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetBorderCollapse(CssBorderCollapse x) { if (Text.BorderCollapse != x) MutableText().BorderCollapse = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyAccentColor(ComputedStyle source) { var x = source.TextGroup.AccentColor; if (!Text.AccentColor.Equals(x)) MutableText().AccentColor = x; }
+    internal void SetBorderSpacing(in CssBorderSpacing x) { if (!Text.BorderSpacing.Equals(x)) (_textOwned ? Text : MutableText()).BorderSpacing = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyScrollbarColor(ComputedStyle source) { var x = source.TextGroup.ScrollbarColor; if (!Text.ScrollbarColor.Equals(x)) MutableText().ScrollbarColor = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetCaptionSide(CssCaptionSide x) { if (Text.CaptionSide != x) MutableText().CaptionSide = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyColorScheme(ComputedStyle source) { var x = source.TextGroup.ColorScheme; if (Text.ColorScheme != x) MutableText().ColorScheme = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetEmptyCells(CssEmptyCells x) { if (Text.EmptyCells != x) MutableText().EmptyCells = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyFill(ComputedStyle source) { var x = source.TextGroup.Fill; if (!Text.Fill.Equals(x)) MutableText().Fill = x; }
+    internal void SetCaretColor(in CssAutoColor x) { if (!Text.CaretColor.Equals(x)) (_textOwned ? Text : MutableText()).CaretColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyStroke(ComputedStyle source) { var x = source.TextGroup.Stroke; if (!Text.Stroke.Equals(x)) MutableText().Stroke = x; }
+    internal void SetAccentColor(in CssAutoColor x) { if (!Text.AccentColor.Equals(x)) (_textOwned ? Text : MutableText()).AccentColor = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyStrokeWidth(ComputedStyle source) { var x = source.TextGroup.StrokeWidth; if (!Text.StrokeWidth.Equals(x)) MutableText().StrokeWidth = x; }
+    internal void SetScrollbarColor(in CssScrollbarColor x) { if (!Text.ScrollbarColor.Equals(x)) (_textOwned ? Text : MutableText()).ScrollbarColor = x; }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyForcedColorAdjust(ComputedStyle source) { var x = source.TextGroup.ForcedColorAdjust; if (Text.ForcedColorAdjust != x) MutableText().ForcedColorAdjust = x; }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetColorScheme(CssColorScheme x) { if (Text.ColorScheme != x) MutableText().ColorScheme = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyCursor(ComputedStyle source) { var x = source.InteractionGroup.Cursor; if (Interaction.Cursor != x) MutableInteraction().Cursor = x; }
+    internal void SetFill(in CssSvgPaint x) { if (!Text.Fill.Equals(x)) (_textOwned ? Text : MutableText()).Fill = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyPointerEvents(ComputedStyle source) { var x = source.InteractionGroup.PointerEvents; if (Interaction.PointerEvents != x) MutableInteraction().PointerEvents = x; }
+    internal void SetStroke(in CssSvgPaint x) { if (!Text.Stroke.Equals(x)) (_textOwned ? Text : MutableText()).Stroke = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyInterpolateSize(ComputedStyle source) { var x = source.InteractionGroup.InterpolateSize; if (Interaction.InterpolateSize != x) MutableInteraction().InterpolateSize = x; }
+    internal void SetStrokeWidth(in LengthPercentage x) { if (!Text._StrokeWidth.EqualsByRef(in x)) (_textOwned ? Text : MutableText()).StrokeWidth = x; }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetForcedColorAdjust(CssForcedColorAdjust x) { if (Text.ForcedColorAdjust != x) MutableText().ForcedColorAdjust = x; }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetCursor(CssCursor x) { if (Interaction.Cursor != x) MutableInteraction().Cursor = x; }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetPointerEvents(CssPointerEvents x) { if (Interaction.PointerEvents != x) MutableInteraction().PointerEvents = x; }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal void SetInterpolateSize(CssInterpolateSize x) { if (Interaction.InterpolateSize != x) MutableInteraction().InterpolateSize = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderImageSource(ComputedStyle source) { var x = source.BorderGroup.BorderImageSource; if (!object.Equals(Border.BorderImageSource, x)) MutableBorder().BorderImageSource = x; }
+    internal void SetBorderImageSource(ImageList x) { if (!object.Equals(Border.BorderImageSource, x)) (_borderOwned ? Border : MutableBorder()).BorderImageSource = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderImageSlice(ComputedStyle source) { var x = source.BorderGroup.BorderImageSlice; if (!Border.BorderImageSlice.Equals(x)) MutableBorder().BorderImageSlice = x; }
+    internal void SetBorderImageSlice(in CssBorderImageSlice x) { if (!Border.BorderImageSlice.Equals(x)) (_borderOwned ? Border : MutableBorder()).BorderImageSlice = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderImageWidth(ComputedStyle source) { var x = source.BorderGroup.BorderImageWidth; if (!Border.BorderImageWidth.Equals(x)) MutableBorder().BorderImageWidth = x; }
+    internal void SetBorderImageWidth(in CssBorderImageSides x) { if (!Border.BorderImageWidth.Equals(x)) (_borderOwned ? Border : MutableBorder()).BorderImageWidth = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderImageOutset(ComputedStyle source) { var x = source.BorderGroup.BorderImageOutset; if (!Border.BorderImageOutset.Equals(x)) MutableBorder().BorderImageOutset = x; }
+    internal void SetBorderImageOutset(in CssBorderImageSides x) { if (!Border.BorderImageOutset.Equals(x)) (_borderOwned ? Border : MutableBorder()).BorderImageOutset = x; }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void CopyBorderImageRepeat(ComputedStyle source) { var x = source.BorderGroup.BorderImageRepeat; if (!Border.BorderImageRepeat.Equals(x)) MutableBorder().BorderImageRepeat = x; }
+    internal void SetBorderImageRepeat(in CssBorderImageRepeat x) { if (!Border.BorderImageRepeat.Equals(x)) (_borderOwned ? Border : MutableBorder()).BorderImageRepeat = x; }
 
     /// <summary>把指定值计算后写入（值相同则不复制分组）。</summary>
     public void Apply(CssPropertyId id, CssValue value, StyleComputer c)
     {
         switch (id)
         {
-            case CssPropertyId.Display: ApplyDisplay(value, c); return;
-            case CssPropertyId.BoxSizing: ApplyBoxSizing(value, c); return;
+            case CssPropertyId.Display: SetDisplay((CssDisplay)c.Keyword(value)); return;
+            case CssPropertyId.BoxSizing: SetBoxSizing((CssBoxSizing)c.Keyword(value)); return;
             case CssPropertyId.Width: ApplyWidth(value, c); return;
             case CssPropertyId.Height: ApplyHeight(value, c); return;
             case CssPropertyId.MinWidth: ApplyMinWidth(value, c); return;
@@ -4210,62 +4293,62 @@ internal sealed partial class StyleBuilder
             case CssPropertyId.PaddingRight: ApplyPaddingRight(value, c); return;
             case CssPropertyId.PaddingBottom: ApplyPaddingBottom(value, c); return;
             case CssPropertyId.PaddingLeft: ApplyPaddingLeft(value, c); return;
-            case CssPropertyId.OverflowX: ApplyOverflowX(value, c); return;
-            case CssPropertyId.OverflowY: ApplyOverflowY(value, c); return;
+            case CssPropertyId.OverflowX: SetOverflowX((CssOverflow)c.Keyword(value)); return;
+            case CssPropertyId.OverflowY: SetOverflowY((CssOverflow)c.Keyword(value)); return;
             case CssPropertyId.AspectRatio: ApplyAspectRatio(value, c); return;
             case CssPropertyId.VerticalAlign: ApplyVerticalAlign(value, c); return;
-            case CssPropertyId.FieldSizing: ApplyFieldSizing(value, c); return;
-            case CssPropertyId.ContainerType: ApplyContainerType(value, c); return;
-            case CssPropertyId.ContainerName: ApplyContainerName(value, c); return;
-            case CssPropertyId.WebkitLineClamp: ApplyWebkitLineClamp(value, c); return;
-            case CssPropertyId.WebkitBoxOrient: ApplyWebkitBoxOrient(value, c); return;
-            case CssPropertyId.Content: ApplyContent(value, c); return;
-            case CssPropertyId.CounterReset: ApplyCounterReset(value, c); return;
-            case CssPropertyId.CounterIncrement: ApplyCounterIncrement(value, c); return;
-            case CssPropertyId.CounterSet: ApplyCounterSet(value, c); return;
-            case CssPropertyId.TableLayout: ApplyTableLayout(value, c); return;
-            case CssPropertyId.Appearance: ApplyAppearance(value, c); return;
-            case CssPropertyId.Resize: ApplyResize(value, c); return;
-            case CssPropertyId.Contain: ApplyContain(value, c); return;
-            case CssPropertyId.Position: ApplyPosition(value, c); return;
+            case CssPropertyId.FieldSizing: SetFieldSizing((CssFieldSizing)c.Keyword(value)); return;
+            case CssPropertyId.ContainerType: SetContainerType((CssContainerType)c.Keyword(value)); return;
+            case CssPropertyId.ContainerName: SetContainerName(c.Pre<CssList<string>>(value)); return;
+            case CssPropertyId.WebkitLineClamp: SetWebkitLineClamp(c.ComputeInteger(value)); return;
+            case CssPropertyId.WebkitBoxOrient: SetWebkitBoxOrient((CssBoxOrient)c.Keyword(value)); return;
+            case CssPropertyId.Content: SetContent(c.ComputeContent(value)); return;
+            case CssPropertyId.CounterReset: SetCounterReset(c.Pre<CssCounterList>(value)); return;
+            case CssPropertyId.CounterIncrement: SetCounterIncrement(c.Pre<CssCounterList>(value)); return;
+            case CssPropertyId.CounterSet: SetCounterSet(c.Pre<CssCounterList>(value)); return;
+            case CssPropertyId.TableLayout: SetTableLayout((CssTableLayout)c.Keyword(value)); return;
+            case CssPropertyId.Appearance: SetAppearance((CssAppearance)c.Keyword(value)); return;
+            case CssPropertyId.Resize: SetResize((CssResize)c.Keyword(value)); return;
+            case CssPropertyId.Contain: SetContain(c.Pre<CssContain>(value)); return;
+            case CssPropertyId.Position: SetPosition((CssPosition)c.Keyword(value)); return;
             case CssPropertyId.Top: ApplyTop(value, c); return;
             case CssPropertyId.Right: ApplyRight(value, c); return;
             case CssPropertyId.Bottom: ApplyBottom(value, c); return;
             case CssPropertyId.Left: ApplyLeft(value, c); return;
             case CssPropertyId.ZIndex: ApplyZIndex(value, c); return;
-            case CssPropertyId.Isolation: ApplyIsolation(value, c); return;
-            case CssPropertyId.FlexDirection: ApplyFlexDirection(value, c); return;
-            case CssPropertyId.FlexWrap: ApplyFlexWrap(value, c); return;
-            case CssPropertyId.FlexGrow: ApplyFlexGrow(value, c); return;
-            case CssPropertyId.FlexShrink: ApplyFlexShrink(value, c); return;
+            case CssPropertyId.Isolation: SetIsolation((CssIsolation)c.Keyword(value)); return;
+            case CssPropertyId.FlexDirection: SetFlexDirection((CssFlexDirection)c.Keyword(value)); return;
+            case CssPropertyId.FlexWrap: SetFlexWrap((CssFlexWrap)c.Keyword(value)); return;
+            case CssPropertyId.FlexGrow: SetFlexGrow(c.ComputeNumber(value, nonNegative: true)); return;
+            case CssPropertyId.FlexShrink: SetFlexShrink(c.ComputeNumber(value, nonNegative: true)); return;
             case CssPropertyId.FlexBasis: ApplyFlexBasis(value, c); return;
-            case CssPropertyId.JustifyContent: ApplyJustifyContent(value, c); return;
-            case CssPropertyId.AlignItems: ApplyAlignItems(value, c); return;
-            case CssPropertyId.AlignSelf: ApplyAlignSelf(value, c); return;
-            case CssPropertyId.AlignContent: ApplyAlignContent(value, c); return;
+            case CssPropertyId.JustifyContent: SetJustifyContent((CssJustifyContent)c.Keyword(value)); return;
+            case CssPropertyId.AlignItems: SetAlignItems((CssAlignItems)c.Keyword(value)); return;
+            case CssPropertyId.AlignSelf: SetAlignSelf((CssAlignSelf)c.Keyword(value)); return;
+            case CssPropertyId.AlignContent: SetAlignContent((CssAlignContent)c.Keyword(value)); return;
             case CssPropertyId.RowGap: ApplyRowGap(value, c); return;
             case CssPropertyId.ColumnGap: ApplyColumnGap(value, c); return;
-            case CssPropertyId.Order: ApplyOrder(value, c); return;
-            case CssPropertyId.JustifyItems: ApplyJustifyItems(value, c); return;
-            case CssPropertyId.JustifySelf: ApplyJustifySelf(value, c); return;
-            case CssPropertyId.GridTemplateColumns: ApplyGridTemplateColumns(value, c); return;
-            case CssPropertyId.GridTemplateRows: ApplyGridTemplateRows(value, c); return;
-            case CssPropertyId.GridTemplateAreas: ApplyGridTemplateAreas(value, c); return;
-            case CssPropertyId.GridAutoColumns: ApplyGridAutoColumns(value, c); return;
-            case CssPropertyId.GridAutoRows: ApplyGridAutoRows(value, c); return;
-            case CssPropertyId.GridAutoFlow: ApplyGridAutoFlow(value, c); return;
+            case CssPropertyId.Order: SetOrder(c.ComputeInteger(value)); return;
+            case CssPropertyId.JustifyItems: SetJustifyItems((CssJustifyItems)c.Keyword(value)); return;
+            case CssPropertyId.JustifySelf: SetJustifySelf((CssJustifySelf)c.Keyword(value)); return;
+            case CssPropertyId.GridTemplateColumns: SetGridTemplateColumns(c.ComputeGridTrackList(value)); return;
+            case CssPropertyId.GridTemplateRows: SetGridTemplateRows(c.ComputeGridTrackList(value)); return;
+            case CssPropertyId.GridTemplateAreas: SetGridTemplateAreas(c.ComputeGridAreas(value)); return;
+            case CssPropertyId.GridAutoColumns: SetGridAutoColumns(c.ComputeGridTrackList(value)); return;
+            case CssPropertyId.GridAutoRows: SetGridAutoRows(c.ComputeGridTrackList(value)); return;
+            case CssPropertyId.GridAutoFlow: SetGridAutoFlow((CssGridAutoFlow)c.Keyword(value)); return;
             case CssPropertyId.GridRowStart: ApplyGridRowStart(value, c); return;
             case CssPropertyId.GridRowEnd: ApplyGridRowEnd(value, c); return;
             case CssPropertyId.GridColumnStart: ApplyGridColumnStart(value, c); return;
             case CssPropertyId.GridColumnEnd: ApplyGridColumnEnd(value, c); return;
-            case CssPropertyId.BorderTopWidth: ApplyBorderTopWidth(value, c); return;
-            case CssPropertyId.BorderRightWidth: ApplyBorderRightWidth(value, c); return;
-            case CssPropertyId.BorderBottomWidth: ApplyBorderBottomWidth(value, c); return;
-            case CssPropertyId.BorderLeftWidth: ApplyBorderLeftWidth(value, c); return;
-            case CssPropertyId.BorderTopStyle: ApplyBorderTopStyle(value, c); return;
-            case CssPropertyId.BorderRightStyle: ApplyBorderRightStyle(value, c); return;
-            case CssPropertyId.BorderBottomStyle: ApplyBorderBottomStyle(value, c); return;
-            case CssPropertyId.BorderLeftStyle: ApplyBorderLeftStyle(value, c); return;
+            case CssPropertyId.BorderTopWidth: SetBorderTopWidth(c.ComputeLength(value)); return;
+            case CssPropertyId.BorderRightWidth: SetBorderRightWidth(c.ComputeLength(value)); return;
+            case CssPropertyId.BorderBottomWidth: SetBorderBottomWidth(c.ComputeLength(value)); return;
+            case CssPropertyId.BorderLeftWidth: SetBorderLeftWidth(c.ComputeLength(value)); return;
+            case CssPropertyId.BorderTopStyle: SetBorderTopStyle((CssLineStyle)c.Keyword(value)); return;
+            case CssPropertyId.BorderRightStyle: SetBorderRightStyle((CssLineStyle)c.Keyword(value)); return;
+            case CssPropertyId.BorderBottomStyle: SetBorderBottomStyle((CssLineStyle)c.Keyword(value)); return;
+            case CssPropertyId.BorderLeftStyle: SetBorderLeftStyle((CssLineStyle)c.Keyword(value)); return;
             case CssPropertyId.BorderTopColor: ApplyBorderTopColor(value, c); return;
             case CssPropertyId.BorderRightColor: ApplyBorderRightColor(value, c); return;
             case CssPropertyId.BorderBottomColor: ApplyBorderBottomColor(value, c); return;
@@ -4275,138 +4358,138 @@ internal sealed partial class StyleBuilder
             case CssPropertyId.BorderBottomRightRadius: ApplyBorderBottomRightRadius(value, c); return;
             case CssPropertyId.BorderBottomLeftRadius: ApplyBorderBottomLeftRadius(value, c); return;
             case CssPropertyId.BackgroundColor: ApplyBackgroundColor(value, c); return;
-            case CssPropertyId.BackgroundImage: ApplyBackgroundImage(value, c); return;
-            case CssPropertyId.BackgroundBlendMode: ApplyBackgroundBlendMode(value, c); return;
-            case CssPropertyId.BackgroundPositionX: ApplyBackgroundPositionX(value, c); return;
-            case CssPropertyId.BackgroundPositionY: ApplyBackgroundPositionY(value, c); return;
-            case CssPropertyId.BackgroundSize: ApplyBackgroundSize(value, c); return;
-            case CssPropertyId.BackgroundRepeat: ApplyBackgroundRepeat(value, c); return;
-            case CssPropertyId.BackgroundAttachment: ApplyBackgroundAttachment(value, c); return;
-            case CssPropertyId.BackgroundOrigin: ApplyBackgroundOrigin(value, c); return;
-            case CssPropertyId.BackgroundClip: ApplyBackgroundClip(value, c); return;
-            case CssPropertyId.Opacity: ApplyOpacity(value, c); return;
-            case CssPropertyId.BoxShadow: ApplyBoxShadow(value, c); return;
-            case CssPropertyId.TextOverflow: ApplyTextOverflow(value, c); return;
-            case CssPropertyId.OutlineWidth: ApplyOutlineWidth(value, c); return;
-            case CssPropertyId.OutlineStyle: ApplyOutlineStyle(value, c); return;
+            case CssPropertyId.BackgroundImage: SetBackgroundImage(c.ComputeImageList(value)); return;
+            case CssPropertyId.BackgroundBlendMode: SetBackgroundBlendMode(c.Pre<CssList<CssBlendMode>>(value)); return;
+            case CssPropertyId.BackgroundPositionX: SetBackgroundPositionX(c.ComputeBackgroundPositionList(value)); return;
+            case CssPropertyId.BackgroundPositionY: SetBackgroundPositionY(c.ComputeBackgroundPositionList(value)); return;
+            case CssPropertyId.BackgroundSize: SetBackgroundSize(c.ComputeBackgroundSizeList(value)); return;
+            case CssPropertyId.BackgroundRepeat: SetBackgroundRepeat(c.Pre<CssList<CssBackgroundRepeat>>(value)); return;
+            case CssPropertyId.BackgroundAttachment: SetBackgroundAttachment(c.Pre<CssList<CssBackgroundAttachment>>(value)); return;
+            case CssPropertyId.BackgroundOrigin: SetBackgroundOrigin(c.Pre<CssList<CssBackgroundOrigin>>(value)); return;
+            case CssPropertyId.BackgroundClip: SetBackgroundClip(c.Pre<CssList<CssBackgroundClip>>(value)); return;
+            case CssPropertyId.Opacity: SetOpacity(c.ComputeAlpha(value)); return;
+            case CssPropertyId.BoxShadow: SetBoxShadow(c.ComputeShadowList(value)); return;
+            case CssPropertyId.TextOverflow: SetTextOverflow((CssTextOverflow)c.Keyword(value)); return;
+            case CssPropertyId.OutlineWidth: SetOutlineWidth(c.ComputeLength(value)); return;
+            case CssPropertyId.OutlineStyle: SetOutlineStyle((CssLineStyle)c.Keyword(value)); return;
             case CssPropertyId.OutlineColor: ApplyOutlineColor(value, c); return;
             case CssPropertyId.OutlineOffset: ApplyOutlineOffset(value, c); return;
-            case CssPropertyId.ObjectFit: ApplyObjectFit(value, c); return;
+            case CssPropertyId.ObjectFit: SetObjectFit((CssObjectFit)c.Keyword(value)); return;
             case CssPropertyId.ObjectPosition: ApplyObjectPosition(value, c); return;
-            case CssPropertyId.Filter: ApplyFilter(value, c); return;
-            case CssPropertyId.BackdropFilter: ApplyBackdropFilter(value, c); return;
-            case CssPropertyId.ClipPath: ApplyClipPath(value, c); return;
-            case CssPropertyId.MixBlendMode: ApplyMixBlendMode(value, c); return;
-            case CssPropertyId.TextDecorationLine: ApplyTextDecorationLine(value, c); return;
-            case CssPropertyId.TextDecorationStyle: ApplyTextDecorationStyle(value, c); return;
+            case CssPropertyId.Filter: SetFilter(c.ComputeFilterList(value)); return;
+            case CssPropertyId.BackdropFilter: SetBackdropFilter(c.ComputeFilterList(value)); return;
+            case CssPropertyId.ClipPath: SetClipPath(c.ComputeClipPath(value)); return;
+            case CssPropertyId.MixBlendMode: SetMixBlendMode((CssBlendMode)c.Keyword(value)); return;
+            case CssPropertyId.TextDecorationLine: SetTextDecorationLine(c.Pre<CssTextDecorationLine>(value)); return;
+            case CssPropertyId.TextDecorationStyle: SetTextDecorationStyle((CssTextDecorationStyle)c.Keyword(value)); return;
             case CssPropertyId.TextDecorationColor: ApplyTextDecorationColor(value, c); return;
             case CssPropertyId.TextDecorationThickness: ApplyTextDecorationThickness(value, c); return;
-            case CssPropertyId.MaskImage: ApplyMaskImage(value, c); return;
-            case CssPropertyId.MaskMode: ApplyMaskMode(value, c); return;
-            case CssPropertyId.MaskRepeat: ApplyMaskRepeat(value, c); return;
-            case CssPropertyId.MaskPosition: ApplyMaskPosition(value, c); return;
-            case CssPropertyId.MaskClip: ApplyMaskClip(value, c); return;
-            case CssPropertyId.MaskOrigin: ApplyMaskOrigin(value, c); return;
-            case CssPropertyId.MaskSize: ApplyMaskSize(value, c); return;
-            case CssPropertyId.MaskComposite: ApplyMaskComposite(value, c); return;
-            case CssPropertyId.MaskType: ApplyMaskType(value, c); return;
-            case CssPropertyId.Transform: ApplyTransform(value, c); return;
+            case CssPropertyId.MaskImage: SetMaskImage(c.ComputeImageList(value)); return;
+            case CssPropertyId.MaskMode: SetMaskMode(c.Pre<CssList<CssMaskMode>>(value)); return;
+            case CssPropertyId.MaskRepeat: SetMaskRepeat(c.Pre<string>(value)); return;
+            case CssPropertyId.MaskPosition: SetMaskPosition(c.Pre<string>(value)); return;
+            case CssPropertyId.MaskClip: SetMaskClip(c.Pre<CssList<CssMaskClip>>(value)); return;
+            case CssPropertyId.MaskOrigin: SetMaskOrigin(c.Pre<CssList<CssMaskOrigin>>(value)); return;
+            case CssPropertyId.MaskSize: SetMaskSize(c.Pre<string>(value)); return;
+            case CssPropertyId.MaskComposite: SetMaskComposite(c.Pre<CssList<CssMaskComposite>>(value)); return;
+            case CssPropertyId.MaskType: SetMaskType((CssMaskType)c.Keyword(value)); return;
+            case CssPropertyId.Transform: SetTransform(c.ComputeTransformList(value)); return;
             case CssPropertyId.TransformOrigin: ApplyTransformOrigin(value, c); return;
-            case CssPropertyId.TransformBox: ApplyTransformBox(value, c); return;
+            case CssPropertyId.TransformBox: SetTransformBox((CssTransformBox)c.Keyword(value)); return;
             case CssPropertyId.Translate: ApplyTranslate(value, c); return;
             case CssPropertyId.Rotate: ApplyRotate(value, c); return;
             case CssPropertyId.Scale: ApplyScale(value, c); return;
-            case CssPropertyId.Perspective: ApplyPerspective(value, c); return;
+            case CssPropertyId.Perspective: SetPerspective(c.ComputePerspective(value)); return;
             case CssPropertyId.PerspectiveOrigin: ApplyPerspectiveOrigin(value, c); return;
-            case CssPropertyId.BackfaceVisibility: ApplyBackfaceVisibility(value, c); return;
-            case CssPropertyId.TransformStyle: ApplyTransformStyle(value, c); return;
-            case CssPropertyId.TransitionProperty: ApplyTransitionProperty(value, c); return;
-            case CssPropertyId.TransitionDuration: ApplyTransitionDuration(value, c); return;
-            case CssPropertyId.TransitionTimingFunction: ApplyTransitionTimingFunction(value, c); return;
-            case CssPropertyId.TransitionDelay: ApplyTransitionDelay(value, c); return;
-            case CssPropertyId.TransitionBehavior: ApplyTransitionBehavior(value, c); return;
-            case CssPropertyId.AnimationName: ApplyAnimationName(value, c); return;
-            case CssPropertyId.AnimationDuration: ApplyAnimationDuration(value, c); return;
-            case CssPropertyId.AnimationTimingFunction: ApplyAnimationTimingFunction(value, c); return;
-            case CssPropertyId.AnimationDelay: ApplyAnimationDelay(value, c); return;
-            case CssPropertyId.AnimationIterationCount: ApplyAnimationIterationCount(value, c); return;
-            case CssPropertyId.AnimationDirection: ApplyAnimationDirection(value, c); return;
-            case CssPropertyId.AnimationFillMode: ApplyAnimationFillMode(value, c); return;
-            case CssPropertyId.AnimationPlayState: ApplyAnimationPlayState(value, c); return;
-            case CssPropertyId.AnimationComposition: ApplyAnimationComposition(value, c); return;
-            case CssPropertyId.UserSelect: ApplyUserSelect(value, c); return;
-            case CssPropertyId.TouchAction: ApplyTouchAction(value, c); return;
-            case CssPropertyId.WillChange: ApplyWillChange(value, c); return;
-            case CssPropertyId.ScrollBehavior: ApplyScrollBehavior(value, c); return;
-            case CssPropertyId.OverscrollBehaviorX: ApplyOverscrollBehaviorX(value, c); return;
-            case CssPropertyId.OverscrollBehaviorY: ApplyOverscrollBehaviorY(value, c); return;
+            case CssPropertyId.BackfaceVisibility: SetBackfaceVisibility((CssBackfaceVisibility)c.Keyword(value)); return;
+            case CssPropertyId.TransformStyle: SetTransformStyle((CssTransformStyle)c.Keyword(value)); return;
+            case CssPropertyId.TransitionProperty: SetTransitionProperty(c.Pre<CssList<string>>(value)); return;
+            case CssPropertyId.TransitionDuration: SetTransitionDuration(c.Pre<CssList<float>>(value)); return;
+            case CssPropertyId.TransitionTimingFunction: SetTransitionTimingFunction(c.Pre<CssList<CssEasingFunction>>(value)); return;
+            case CssPropertyId.TransitionDelay: SetTransitionDelay(c.Pre<CssList<float>>(value)); return;
+            case CssPropertyId.TransitionBehavior: SetTransitionBehavior(c.Pre<CssList<CssTransitionBehavior>>(value)); return;
+            case CssPropertyId.AnimationName: SetAnimationName(c.Pre<CssList<string>>(value)); return;
+            case CssPropertyId.AnimationDuration: SetAnimationDuration(c.Pre<CssList<float>>(value)); return;
+            case CssPropertyId.AnimationTimingFunction: SetAnimationTimingFunction(c.Pre<CssList<CssEasingFunction>>(value)); return;
+            case CssPropertyId.AnimationDelay: SetAnimationDelay(c.Pre<CssList<float>>(value)); return;
+            case CssPropertyId.AnimationIterationCount: SetAnimationIterationCount(c.Pre<CssList<float>>(value)); return;
+            case CssPropertyId.AnimationDirection: SetAnimationDirection(c.Pre<CssList<CssAnimationDirection>>(value)); return;
+            case CssPropertyId.AnimationFillMode: SetAnimationFillMode(c.Pre<CssList<CssAnimationFillMode>>(value)); return;
+            case CssPropertyId.AnimationPlayState: SetAnimationPlayState(c.Pre<CssList<CssAnimationPlayState>>(value)); return;
+            case CssPropertyId.AnimationComposition: SetAnimationComposition(c.Pre<CssList<CssAnimationComposition>>(value)); return;
+            case CssPropertyId.UserSelect: SetUserSelect((CssUserSelect)c.Keyword(value)); return;
+            case CssPropertyId.TouchAction: SetTouchAction(c.Pre<CssTouchAction>(value)); return;
+            case CssPropertyId.WillChange: SetWillChange(c.Pre<CssList<string>>(value)); return;
+            case CssPropertyId.ScrollBehavior: SetScrollBehavior((CssScrollBehavior)c.Keyword(value)); return;
+            case CssPropertyId.OverscrollBehaviorX: SetOverscrollBehaviorX((CssOverscrollBehavior)c.Keyword(value)); return;
+            case CssPropertyId.OverscrollBehaviorY: SetOverscrollBehaviorY((CssOverscrollBehavior)c.Keyword(value)); return;
             case CssPropertyId.ScrollSnapType: ApplyScrollSnapType(value, c); return;
             case CssPropertyId.ScrollSnapAlign: ApplyScrollSnapAlign(value, c); return;
-            case CssPropertyId.ScrollSnapStop: ApplyScrollSnapStop(value, c); return;
-            case CssPropertyId.ScrollMarginTop: ApplyScrollMarginTop(value, c); return;
-            case CssPropertyId.ScrollMarginRight: ApplyScrollMarginRight(value, c); return;
-            case CssPropertyId.ScrollMarginBottom: ApplyScrollMarginBottom(value, c); return;
-            case CssPropertyId.ScrollMarginLeft: ApplyScrollMarginLeft(value, c); return;
+            case CssPropertyId.ScrollSnapStop: SetScrollSnapStop((CssScrollSnapStop)c.Keyword(value)); return;
+            case CssPropertyId.ScrollMarginTop: SetScrollMarginTop(c.ComputeSignedLength(value)); return;
+            case CssPropertyId.ScrollMarginRight: SetScrollMarginRight(c.ComputeSignedLength(value)); return;
+            case CssPropertyId.ScrollMarginBottom: SetScrollMarginBottom(c.ComputeSignedLength(value)); return;
+            case CssPropertyId.ScrollMarginLeft: SetScrollMarginLeft(c.ComputeSignedLength(value)); return;
             case CssPropertyId.ScrollPaddingTop: ApplyScrollPaddingTop(value, c); return;
             case CssPropertyId.ScrollPaddingRight: ApplyScrollPaddingRight(value, c); return;
             case CssPropertyId.ScrollPaddingBottom: ApplyScrollPaddingBottom(value, c); return;
             case CssPropertyId.ScrollPaddingLeft: ApplyScrollPaddingLeft(value, c); return;
-            case CssPropertyId.ScrollbarWidth: ApplyScrollbarWidth(value, c); return;
-            case CssPropertyId.ScrollbarGutter: ApplyScrollbarGutter(value, c); return;
-            case CssPropertyId.FontFamily: ApplyFontFamily(value, c); return;
-            case CssPropertyId.FontSize: ApplyFontSize(value, c); return;
-            case CssPropertyId.FontWeight: ApplyFontWeight(value, c); return;
-            case CssPropertyId.FontStyle: ApplyFontStyle(value, c); return;
-            case CssPropertyId.FontStretch: ApplyFontStretch(value, c); return;
+            case CssPropertyId.ScrollbarWidth: SetScrollbarWidth((CssScrollbarWidth)c.Keyword(value)); return;
+            case CssPropertyId.ScrollbarGutter: SetScrollbarGutter((CssScrollbarGutter)c.Keyword(value)); return;
+            case CssPropertyId.FontFamily: SetFontFamily(c.ComputeFontFamily(value)); return;
+            case CssPropertyId.FontSize: SetFontSize(c.ComputeFontSize(value)); return;
+            case CssPropertyId.FontWeight: SetFontWeight(c.ComputeFontWeight(value)); return;
+            case CssPropertyId.FontStyle: SetFontStyle((CssFontStyle)c.Keyword(value)); return;
+            case CssPropertyId.FontStretch: SetFontStretch(c.ComputeFontStretch(value)); return;
             case CssPropertyId.LineHeight: ApplyLineHeight(value, c); return;
-            case CssPropertyId.FontFeatureSettings: ApplyFontFeatureSettings(value, c); return;
-            case CssPropertyId.FontVariationSettings: ApplyFontVariationSettings(value, c); return;
-            case CssPropertyId.FontVariantNumeric: ApplyFontVariantNumeric(value, c); return;
-            case CssPropertyId.FontVariantCaps: ApplyFontVariantCaps(value, c); return;
-            case CssPropertyId.FontKerning: ApplyFontKerning(value, c); return;
-            case CssPropertyId.FontOpticalSizing: ApplyFontOpticalSizing(value, c); return;
-            case CssPropertyId.WebkitFontSmoothing: ApplyWebkitFontSmoothing(value, c); return;
-            case CssPropertyId.MozOsxFontSmoothing: ApplyMozOsxFontSmoothing(value, c); return;
+            case CssPropertyId.FontFeatureSettings: SetFontFeatureSettings(c.Pre<CssList<CssFontFeature>>(value)); return;
+            case CssPropertyId.FontVariationSettings: SetFontVariationSettings(c.Pre<CssList<CssFontVariation>>(value)); return;
+            case CssPropertyId.FontVariantNumeric: SetFontVariantNumeric(c.Pre<CssFontVariantNumeric>(value)); return;
+            case CssPropertyId.FontVariantCaps: SetFontVariantCaps((CssFontVariantCaps)c.Keyword(value)); return;
+            case CssPropertyId.FontKerning: SetFontKerning((CssFontKerning)c.Keyword(value)); return;
+            case CssPropertyId.FontOpticalSizing: SetFontOpticalSizing((CssFontOpticalSizing)c.Keyword(value)); return;
+            case CssPropertyId.WebkitFontSmoothing: SetWebkitFontSmoothing((CssFontSmoothing)c.Keyword(value)); return;
+            case CssPropertyId.MozOsxFontSmoothing: SetMozOsxFontSmoothing((CssOsxFontSmoothing)c.Keyword(value)); return;
             case CssPropertyId.Color: ApplyColor(value, c); return;
-            case CssPropertyId.TextAlign: ApplyTextAlign(value, c); return;
-            case CssPropertyId.Direction: ApplyDirection(value, c); return;
-            case CssPropertyId.WhiteSpace: ApplyWhiteSpace(value, c); return;
-            case CssPropertyId.WordBreak: ApplyWordBreak(value, c); return;
-            case CssPropertyId.OverflowWrap: ApplyOverflowWrap(value, c); return;
-            case CssPropertyId.Visibility: ApplyVisibility(value, c); return;
-            case CssPropertyId.ImageRendering: ApplyImageRendering(value, c); return;
-            case CssPropertyId.LetterSpacing: ApplyLetterSpacing(value, c); return;
-            case CssPropertyId.WordSpacing: ApplyWordSpacing(value, c); return;
+            case CssPropertyId.TextAlign: SetTextAlign((CssTextAlign)c.Keyword(value)); return;
+            case CssPropertyId.Direction: SetDirection((CssDirection)c.Keyword(value)); return;
+            case CssPropertyId.WhiteSpace: SetWhiteSpace((CssWhiteSpace)c.Keyword(value)); return;
+            case CssPropertyId.WordBreak: SetWordBreak((CssWordBreak)c.Keyword(value)); return;
+            case CssPropertyId.OverflowWrap: SetOverflowWrap((CssOverflowWrap)c.Keyword(value)); return;
+            case CssPropertyId.Visibility: SetVisibility((CssVisibility)c.Keyword(value)); return;
+            case CssPropertyId.ImageRendering: SetImageRendering((CssImageRendering)c.Keyword(value)); return;
+            case CssPropertyId.LetterSpacing: SetLetterSpacing(c.ComputeSignedLength(value)); return;
+            case CssPropertyId.WordSpacing: SetWordSpacing(c.ComputeSignedLength(value)); return;
             case CssPropertyId.TextIndent: ApplyTextIndent(value, c); return;
             case CssPropertyId.TabSize: ApplyTabSize(value, c); return;
-            case CssPropertyId.TextWrapMode: ApplyTextWrapMode(value, c); return;
-            case CssPropertyId.TextWrapStyle: ApplyTextWrapStyle(value, c); return;
-            case CssPropertyId.TextTransform: ApplyTextTransform(value, c); return;
-            case CssPropertyId.TextShadow: ApplyTextShadow(value, c); return;
+            case CssPropertyId.TextWrapMode: SetTextWrapMode((CssTextWrapMode)c.Keyword(value)); return;
+            case CssPropertyId.TextWrapStyle: SetTextWrapStyle((CssTextWrapStyle)c.Keyword(value)); return;
+            case CssPropertyId.TextTransform: SetTextTransform((CssTextTransform)c.Keyword(value)); return;
+            case CssPropertyId.TextShadow: SetTextShadow(c.ComputeShadowList(value)); return;
             case CssPropertyId.TextUnderlineOffset: ApplyTextUnderlineOffset(value, c); return;
-            case CssPropertyId.TextUnderlinePosition: ApplyTextUnderlinePosition(value, c); return;
-            case CssPropertyId.Hyphens: ApplyHyphens(value, c); return;
+            case CssPropertyId.TextUnderlinePosition: SetTextUnderlinePosition(c.Pre<CssTextUnderlinePosition>(value)); return;
+            case CssPropertyId.Hyphens: SetHyphens((CssHyphens)c.Keyword(value)); return;
             case CssPropertyId.WebkitTextFillColor: ApplyWebkitTextFillColor(value, c); return;
-            case CssPropertyId.Quotes: ApplyQuotes(value, c); return;
+            case CssPropertyId.Quotes: SetQuotes(c.Pre<CssQuotes>(value)); return;
             case CssPropertyId.ListStyleType: ApplyListStyleType(value, c); return;
-            case CssPropertyId.ListStylePosition: ApplyListStylePosition(value, c); return;
-            case CssPropertyId.ListStyleImage: ApplyListStyleImage(value, c); return;
-            case CssPropertyId.BorderCollapse: ApplyBorderCollapse(value, c); return;
+            case CssPropertyId.ListStylePosition: SetListStylePosition((CssListStylePosition)c.Keyword(value)); return;
+            case CssPropertyId.ListStyleImage: SetListStyleImage(c.ComputeImageList(value)); return;
+            case CssPropertyId.BorderCollapse: SetBorderCollapse((CssBorderCollapse)c.Keyword(value)); return;
             case CssPropertyId.BorderSpacing: ApplyBorderSpacing(value, c); return;
-            case CssPropertyId.CaptionSide: ApplyCaptionSide(value, c); return;
-            case CssPropertyId.EmptyCells: ApplyEmptyCells(value, c); return;
+            case CssPropertyId.CaptionSide: SetCaptionSide((CssCaptionSide)c.Keyword(value)); return;
+            case CssPropertyId.EmptyCells: SetEmptyCells((CssEmptyCells)c.Keyword(value)); return;
             case CssPropertyId.CaretColor: ApplyCaretColor(value, c); return;
             case CssPropertyId.AccentColor: ApplyAccentColor(value, c); return;
             case CssPropertyId.ScrollbarColor: ApplyScrollbarColor(value, c); return;
-            case CssPropertyId.ColorScheme: ApplyColorScheme(value, c); return;
+            case CssPropertyId.ColorScheme: SetColorScheme(c.Pre<CssColorScheme>(value)); return;
             case CssPropertyId.Fill: ApplyFill(value, c); return;
             case CssPropertyId.Stroke: ApplyStroke(value, c); return;
             case CssPropertyId.StrokeWidth: ApplyStrokeWidth(value, c); return;
-            case CssPropertyId.ForcedColorAdjust: ApplyForcedColorAdjust(value, c); return;
-            case CssPropertyId.Cursor: ApplyCursor(value, c); return;
-            case CssPropertyId.PointerEvents: ApplyPointerEvents(value, c); return;
-            case CssPropertyId.InterpolateSize: ApplyInterpolateSize(value, c); return;
-            case CssPropertyId.BorderImageSource: ApplyBorderImageSource(value, c); return;
+            case CssPropertyId.ForcedColorAdjust: SetForcedColorAdjust((CssForcedColorAdjust)c.Keyword(value)); return;
+            case CssPropertyId.Cursor: SetCursor((CssCursor)c.Keyword(value)); return;
+            case CssPropertyId.PointerEvents: SetPointerEvents((CssPointerEvents)c.Keyword(value)); return;
+            case CssPropertyId.InterpolateSize: SetInterpolateSize((CssInterpolateSize)c.Keyword(value)); return;
+            case CssPropertyId.BorderImageSource: SetBorderImageSource(c.ComputeImageList(value)); return;
             case CssPropertyId.BorderImageSlice: ApplyBorderImageSlice(value, c); return;
             case CssPropertyId.BorderImageWidth: ApplyBorderImageWidth(value, c); return;
             case CssPropertyId.BorderImageOutset: ApplyBorderImageOutset(value, c); return;
@@ -4415,653 +4498,215 @@ internal sealed partial class StyleBuilder
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyDisplay(CssValue value, StyleComputer c) { var x = (CssDisplay)c.Keyword(value); if (Box.Display != x) MutableBox().Display = x; }
+    void ApplyWidth(CssValue value, StyleComputer c) => SetWidth(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBoxSizing(CssValue value, StyleComputer c) { var x = (CssBoxSizing)c.Keyword(value); if (Box.BoxSizing != x) MutableBox().BoxSizing = x; }
+    void ApplyHeight(CssValue value, StyleComputer c) => SetHeight(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyWidth(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Box.Width.Equals(x)) MutableBox().Width = x; }
+    void ApplyMinWidth(CssValue value, StyleComputer c) => SetMinWidth(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyHeight(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Box.Height.Equals(x)) MutableBox().Height = x; }
+    void ApplyMinHeight(CssValue value, StyleComputer c) => SetMinHeight(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMinWidth(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Box.MinWidth.Equals(x)) MutableBox().MinWidth = x; }
+    void ApplyMaxWidth(CssValue value, StyleComputer c) => SetMaxWidth(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMinHeight(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Box.MinHeight.Equals(x)) MutableBox().MinHeight = x; }
+    void ApplyMaxHeight(CssValue value, StyleComputer c) => SetMaxHeight(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaxWidth(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Box.MaxWidth.Equals(x)) MutableBox().MaxWidth = x; }
+    void ApplyMarginTop(CssValue value, StyleComputer c) => SetMarginTop(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaxHeight(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Box.MaxHeight.Equals(x)) MutableBox().MaxHeight = x; }
+    void ApplyMarginRight(CssValue value, StyleComputer c) => SetMarginRight(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMarginTop(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Box.MarginTop.Equals(x)) MutableBox().MarginTop = x; }
+    void ApplyMarginBottom(CssValue value, StyleComputer c) => SetMarginBottom(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMarginRight(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Box.MarginRight.Equals(x)) MutableBox().MarginRight = x; }
+    void ApplyMarginLeft(CssValue value, StyleComputer c) => SetMarginLeft(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMarginBottom(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Box.MarginBottom.Equals(x)) MutableBox().MarginBottom = x; }
+    void ApplyPaddingTop(CssValue value, StyleComputer c) => SetPaddingTop(c.ComputeLengthPercentage(value, nonNegative: true));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMarginLeft(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Box.MarginLeft.Equals(x)) MutableBox().MarginLeft = x; }
+    void ApplyPaddingRight(CssValue value, StyleComputer c) => SetPaddingRight(c.ComputeLengthPercentage(value, nonNegative: true));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyPaddingTop(CssValue value, StyleComputer c) { var x = c.ComputeLengthPercentage(value, nonNegative: true); if (!Box.PaddingTop.Equals(x)) MutableBox().PaddingTop = x; }
+    void ApplyPaddingBottom(CssValue value, StyleComputer c) => SetPaddingBottom(c.ComputeLengthPercentage(value, nonNegative: true));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyPaddingRight(CssValue value, StyleComputer c) { var x = c.ComputeLengthPercentage(value, nonNegative: true); if (!Box.PaddingRight.Equals(x)) MutableBox().PaddingRight = x; }
+    void ApplyPaddingLeft(CssValue value, StyleComputer c) => SetPaddingLeft(c.ComputeLengthPercentage(value, nonNegative: true));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyPaddingBottom(CssValue value, StyleComputer c) { var x = c.ComputeLengthPercentage(value, nonNegative: true); if (!Box.PaddingBottom.Equals(x)) MutableBox().PaddingBottom = x; }
+    void ApplyAspectRatio(CssValue value, StyleComputer c) => SetAspectRatio(c.ComputeAspectRatio(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyPaddingLeft(CssValue value, StyleComputer c) { var x = c.ComputeLengthPercentage(value, nonNegative: true); if (!Box.PaddingLeft.Equals(x)) MutableBox().PaddingLeft = x; }
+    void ApplyVerticalAlign(CssValue value, StyleComputer c) => SetVerticalAlign(c.ComputeVerticalAlign(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOverflowX(CssValue value, StyleComputer c) { var x = (CssOverflow)c.Keyword(value); if (Box.OverflowX != x) MutableBox().OverflowX = x; }
+    void ApplyTop(CssValue value, StyleComputer c) => SetTop(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOverflowY(CssValue value, StyleComputer c) { var x = (CssOverflow)c.Keyword(value); if (Box.OverflowY != x) MutableBox().OverflowY = x; }
+    void ApplyRight(CssValue value, StyleComputer c) => SetRight(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAspectRatio(CssValue value, StyleComputer c) { var x = c.ComputeAspectRatio(value); if (!Box.AspectRatio.Equals(x)) MutableBox().AspectRatio = x; }
+    void ApplyBottom(CssValue value, StyleComputer c) => SetBottom(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyVerticalAlign(CssValue value, StyleComputer c) { var x = c.ComputeVerticalAlign(value); if (!Box.VerticalAlign.Equals(x)) MutableBox().VerticalAlign = x; }
+    void ApplyLeft(CssValue value, StyleComputer c) => SetLeft(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFieldSizing(CssValue value, StyleComputer c) { var x = (CssFieldSizing)c.Keyword(value); if (Box.FieldSizing != x) MutableBox().FieldSizing = x; }
+    void ApplyZIndex(CssValue value, StyleComputer c) => SetZIndex(c.ComputeIntegerOrAuto(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyContainerType(CssValue value, StyleComputer c) { var x = (CssContainerType)c.Keyword(value); if (Box.ContainerType != x) MutableBox().ContainerType = x; }
+    void ApplyFlexBasis(CssValue value, StyleComputer c) => SetFlexBasis(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyContainerName(CssValue value, StyleComputer c) { var x = c.Pre<CssList<string>>(value); if (!object.Equals(Box.ContainerName, x)) MutableBox().ContainerName = x; }
+    void ApplyRowGap(CssValue value, StyleComputer c) => SetRowGap(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyWebkitLineClamp(CssValue value, StyleComputer c) { var x = c.ComputeInteger(value); if (Box.WebkitLineClamp != x) MutableBox().WebkitLineClamp = x; }
+    void ApplyColumnGap(CssValue value, StyleComputer c) => SetColumnGap(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyWebkitBoxOrient(CssValue value, StyleComputer c) { var x = (CssBoxOrient)c.Keyword(value); if (Box.WebkitBoxOrient != x) MutableBox().WebkitBoxOrient = x; }
+    void ApplyGridRowStart(CssValue value, StyleComputer c) => SetGridRowStart(c.ComputeGridLine(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyContent(CssValue value, StyleComputer c) { var x = c.ComputeContent(value); if (!object.Equals(Box.Content, x)) MutableBox().Content = x; }
+    void ApplyGridRowEnd(CssValue value, StyleComputer c) => SetGridRowEnd(c.ComputeGridLine(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyCounterReset(CssValue value, StyleComputer c) { var x = c.Pre<CssCounterList>(value); if (!object.Equals(Box.CounterReset, x)) MutableBox().CounterReset = x; }
+    void ApplyGridColumnStart(CssValue value, StyleComputer c) => SetGridColumnStart(c.ComputeGridLine(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyCounterIncrement(CssValue value, StyleComputer c) { var x = c.Pre<CssCounterList>(value); if (!object.Equals(Box.CounterIncrement, x)) MutableBox().CounterIncrement = x; }
+    void ApplyGridColumnEnd(CssValue value, StyleComputer c) => SetGridColumnEnd(c.ComputeGridLine(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyCounterSet(CssValue value, StyleComputer c) { var x = c.Pre<CssCounterList>(value); if (!object.Equals(Box.CounterSet, x)) MutableBox().CounterSet = x; }
+    void ApplyBorderTopColor(CssValue value, StyleComputer c) => SetBorderTopColor(c.ComputeColor(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTableLayout(CssValue value, StyleComputer c) { var x = (CssTableLayout)c.Keyword(value); if (Box.TableLayout != x) MutableBox().TableLayout = x; }
+    void ApplyBorderRightColor(CssValue value, StyleComputer c) => SetBorderRightColor(c.ComputeColor(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAppearance(CssValue value, StyleComputer c) { var x = (CssAppearance)c.Keyword(value); if (Box.Appearance != x) MutableBox().Appearance = x; }
+    void ApplyBorderBottomColor(CssValue value, StyleComputer c) => SetBorderBottomColor(c.ComputeColor(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyResize(CssValue value, StyleComputer c) { var x = (CssResize)c.Keyword(value); if (Box.Resize != x) MutableBox().Resize = x; }
+    void ApplyBorderLeftColor(CssValue value, StyleComputer c) => SetBorderLeftColor(c.ComputeColor(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyContain(CssValue value, StyleComputer c) { var x = c.Pre<CssContain>(value); if (Box.Contain != x) MutableBox().Contain = x; }
+    void ApplyBorderTopLeftRadius(CssValue value, StyleComputer c) => SetBorderTopLeftRadius(c.ComputeRadius(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyPosition(CssValue value, StyleComputer c) { var x = (CssPosition)c.Keyword(value); if (Position.Position != x) MutablePosition().Position = x; }
+    void ApplyBorderTopRightRadius(CssValue value, StyleComputer c) => SetBorderTopRightRadius(c.ComputeRadius(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTop(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Position.Top.Equals(x)) MutablePosition().Top = x; }
+    void ApplyBorderBottomRightRadius(CssValue value, StyleComputer c) => SetBorderBottomRightRadius(c.ComputeRadius(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyRight(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Position.Right.Equals(x)) MutablePosition().Right = x; }
+    void ApplyBorderBottomLeftRadius(CssValue value, StyleComputer c) => SetBorderBottomLeftRadius(c.ComputeRadius(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBottom(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Position.Bottom.Equals(x)) MutablePosition().Bottom = x; }
+    void ApplyBackgroundColor(CssValue value, StyleComputer c) => SetBackgroundColor(c.ComputeColor(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyLeft(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Position.Left.Equals(x)) MutablePosition().Left = x; }
+    void ApplyOutlineColor(CssValue value, StyleComputer c) => SetOutlineColor(c.ComputeColor(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyZIndex(CssValue value, StyleComputer c) { var x = c.ComputeIntegerOrAuto(value); if (!Position.ZIndex.Equals(x)) MutablePosition().ZIndex = x; }
+    void ApplyOutlineOffset(CssValue value, StyleComputer c) => SetOutlineOffset(c.ComputeLengthPercentage(value, nonNegative: false));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyIsolation(CssValue value, StyleComputer c) { var x = (CssIsolation)c.Keyword(value); if (Position.Isolation != x) MutablePosition().Isolation = x; }
+    void ApplyObjectPosition(CssValue value, StyleComputer c) => SetObjectPosition(c.ComputePosition(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFlexDirection(CssValue value, StyleComputer c) { var x = (CssFlexDirection)c.Keyword(value); if (Flex.FlexDirection != x) MutableFlex().FlexDirection = x; }
+    void ApplyTextDecorationColor(CssValue value, StyleComputer c) => SetTextDecorationColor(c.ComputeColor(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFlexWrap(CssValue value, StyleComputer c) { var x = (CssFlexWrap)c.Keyword(value); if (Flex.FlexWrap != x) MutableFlex().FlexWrap = x; }
+    void ApplyTextDecorationThickness(CssValue value, StyleComputer c) => SetTextDecorationThickness(c.ComputeDecorationThickness(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFlexGrow(CssValue value, StyleComputer c) { var x = c.ComputeNumber(value, nonNegative: true); if (Flex.FlexGrow != x) MutableFlex().FlexGrow = x; }
+    void ApplyTransformOrigin(CssValue value, StyleComputer c) => SetTransformOrigin(c.ComputeTransformOrigin(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFlexShrink(CssValue value, StyleComputer c) { var x = c.ComputeNumber(value, nonNegative: true); if (Flex.FlexShrink != x) MutableFlex().FlexShrink = x; }
+    void ApplyTranslate(CssValue value, StyleComputer c) => SetTranslate(c.ComputeTranslate(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFlexBasis(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Flex.FlexBasis.Equals(x)) MutableFlex().FlexBasis = x; }
+    void ApplyRotate(CssValue value, StyleComputer c) => SetRotate(c.Pre<CssRotate>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyJustifyContent(CssValue value, StyleComputer c) { var x = (CssJustifyContent)c.Keyword(value); if (Flex.JustifyContent != x) MutableFlex().JustifyContent = x; }
+    void ApplyScale(CssValue value, StyleComputer c) => SetScale(c.Pre<CssScale>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAlignItems(CssValue value, StyleComputer c) { var x = (CssAlignItems)c.Keyword(value); if (Flex.AlignItems != x) MutableFlex().AlignItems = x; }
+    void ApplyPerspectiveOrigin(CssValue value, StyleComputer c) => SetPerspectiveOrigin(c.ComputePosition(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAlignSelf(CssValue value, StyleComputer c) { var x = (CssAlignSelf)c.Keyword(value); if (Flex.AlignSelf != x) MutableFlex().AlignSelf = x; }
+    void ApplyScrollSnapType(CssValue value, StyleComputer c) => SetScrollSnapType(c.Pre<CssScrollSnapType>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAlignContent(CssValue value, StyleComputer c) { var x = (CssAlignContent)c.Keyword(value); if (Flex.AlignContent != x) MutableFlex().AlignContent = x; }
+    void ApplyScrollSnapAlign(CssValue value, StyleComputer c) => SetScrollSnapAlign(c.Pre<CssScrollSnapAlign>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyRowGap(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Flex.RowGap.Equals(x)) MutableFlex().RowGap = x; }
+    void ApplyScrollPaddingTop(CssValue value, StyleComputer c) => SetScrollPaddingTop(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyColumnGap(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Flex.ColumnGap.Equals(x)) MutableFlex().ColumnGap = x; }
+    void ApplyScrollPaddingRight(CssValue value, StyleComputer c) => SetScrollPaddingRight(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOrder(CssValue value, StyleComputer c) { var x = c.ComputeInteger(value); if (Flex.Order != x) MutableFlex().Order = x; }
+    void ApplyScrollPaddingBottom(CssValue value, StyleComputer c) => SetScrollPaddingBottom(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyJustifyItems(CssValue value, StyleComputer c) { var x = (CssJustifyItems)c.Keyword(value); if (Flex.JustifyItems != x) MutableFlex().JustifyItems = x; }
+    void ApplyScrollPaddingLeft(CssValue value, StyleComputer c) => SetScrollPaddingLeft(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyJustifySelf(CssValue value, StyleComputer c) { var x = (CssJustifySelf)c.Keyword(value); if (Flex.JustifySelf != x) MutableFlex().JustifySelf = x; }
+    void ApplyLineHeight(CssValue value, StyleComputer c) => SetLineHeight(c.ComputeLineHeight(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyGridTemplateColumns(CssValue value, StyleComputer c) { var x = c.ComputeGridTrackList(value); if (!object.Equals(Flex.GridTemplateColumns, x)) MutableFlex().GridTemplateColumns = x; }
+    void ApplyColor(CssValue value, StyleComputer c) => SetColor(c.ComputeColor(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyGridTemplateRows(CssValue value, StyleComputer c) { var x = c.ComputeGridTrackList(value); if (!object.Equals(Flex.GridTemplateRows, x)) MutableFlex().GridTemplateRows = x; }
+    void ApplyTextIndent(CssValue value, StyleComputer c) => SetTextIndent(c.ComputeTextIndent(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyGridTemplateAreas(CssValue value, StyleComputer c) { var x = c.ComputeGridAreas(value); if (!object.Equals(Flex.GridTemplateAreas, x)) MutableFlex().GridTemplateAreas = x; }
+    void ApplyTabSize(CssValue value, StyleComputer c) => SetTabSize(c.ComputeTabSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyGridAutoColumns(CssValue value, StyleComputer c) { var x = c.ComputeGridTrackList(value); if (!object.Equals(Flex.GridAutoColumns, x)) MutableFlex().GridAutoColumns = x; }
+    void ApplyTextUnderlineOffset(CssValue value, StyleComputer c) => SetTextUnderlineOffset(c.ComputeSize(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyGridAutoRows(CssValue value, StyleComputer c) { var x = c.ComputeGridTrackList(value); if (!object.Equals(Flex.GridAutoRows, x)) MutableFlex().GridAutoRows = x; }
+    void ApplyWebkitTextFillColor(CssValue value, StyleComputer c) => SetWebkitTextFillColor(c.ComputeColor(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyGridAutoFlow(CssValue value, StyleComputer c) { var x = (CssGridAutoFlow)c.Keyword(value); if (Flex.GridAutoFlow != x) MutableFlex().GridAutoFlow = x; }
+    void ApplyListStyleType(CssValue value, StyleComputer c) => SetListStyleType(c.Pre<CssListStyleType>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyGridRowStart(CssValue value, StyleComputer c) { var x = c.ComputeGridLine(value); if (Flex.GridRowStart != x) MutableFlex().GridRowStart = x; }
+    void ApplyBorderSpacing(CssValue value, StyleComputer c) => SetBorderSpacing(c.ComputeBorderSpacing(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyGridRowEnd(CssValue value, StyleComputer c) { var x = c.ComputeGridLine(value); if (Flex.GridRowEnd != x) MutableFlex().GridRowEnd = x; }
+    void ApplyCaretColor(CssValue value, StyleComputer c) => SetCaretColor(c.Pre<CssAutoColor>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyGridColumnStart(CssValue value, StyleComputer c) { var x = c.ComputeGridLine(value); if (Flex.GridColumnStart != x) MutableFlex().GridColumnStart = x; }
+    void ApplyAccentColor(CssValue value, StyleComputer c) => SetAccentColor(c.Pre<CssAutoColor>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyGridColumnEnd(CssValue value, StyleComputer c) { var x = c.ComputeGridLine(value); if (Flex.GridColumnEnd != x) MutableFlex().GridColumnEnd = x; }
+    void ApplyScrollbarColor(CssValue value, StyleComputer c) => SetScrollbarColor(c.Pre<CssScrollbarColor>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderTopWidth(CssValue value, StyleComputer c) { var x = c.ComputeLength(value); if (Border.BorderTopWidth != x) MutableBorder().BorderTopWidth = x; }
+    void ApplyFill(CssValue value, StyleComputer c) => SetFill(c.Pre<CssSvgPaint>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderRightWidth(CssValue value, StyleComputer c) { var x = c.ComputeLength(value); if (Border.BorderRightWidth != x) MutableBorder().BorderRightWidth = x; }
+    void ApplyStroke(CssValue value, StyleComputer c) => SetStroke(c.Pre<CssSvgPaint>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderBottomWidth(CssValue value, StyleComputer c) { var x = c.ComputeLength(value); if (Border.BorderBottomWidth != x) MutableBorder().BorderBottomWidth = x; }
+    void ApplyStrokeWidth(CssValue value, StyleComputer c) => SetStrokeWidth(c.ComputeLengthPercentage(value, nonNegative: true));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderLeftWidth(CssValue value, StyleComputer c) { var x = c.ComputeLength(value); if (Border.BorderLeftWidth != x) MutableBorder().BorderLeftWidth = x; }
+    void ApplyBorderImageSlice(CssValue value, StyleComputer c) => SetBorderImageSlice(c.Pre<CssBorderImageSlice>(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderTopStyle(CssValue value, StyleComputer c) { var x = (CssLineStyle)c.Keyword(value); if (Border.BorderTopStyle != x) MutableBorder().BorderTopStyle = x; }
+    void ApplyBorderImageWidth(CssValue value, StyleComputer c) => SetBorderImageWidth(c.ComputeBorderImageSides(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderRightStyle(CssValue value, StyleComputer c) { var x = (CssLineStyle)c.Keyword(value); if (Border.BorderRightStyle != x) MutableBorder().BorderRightStyle = x; }
+    void ApplyBorderImageOutset(CssValue value, StyleComputer c) => SetBorderImageOutset(c.ComputeBorderImageSides(value));
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderBottomStyle(CssValue value, StyleComputer c) { var x = (CssLineStyle)c.Keyword(value); if (Border.BorderBottomStyle != x) MutableBorder().BorderBottomStyle = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderLeftStyle(CssValue value, StyleComputer c) { var x = (CssLineStyle)c.Keyword(value); if (Border.BorderLeftStyle != x) MutableBorder().BorderLeftStyle = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderTopColor(CssValue value, StyleComputer c) { var x = c.ComputeColor(value); if (!Border.BorderTopColor.Equals(x)) MutableBorder().BorderTopColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderRightColor(CssValue value, StyleComputer c) { var x = c.ComputeColor(value); if (!Border.BorderRightColor.Equals(x)) MutableBorder().BorderRightColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderBottomColor(CssValue value, StyleComputer c) { var x = c.ComputeColor(value); if (!Border.BorderBottomColor.Equals(x)) MutableBorder().BorderBottomColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderLeftColor(CssValue value, StyleComputer c) { var x = c.ComputeColor(value); if (!Border.BorderLeftColor.Equals(x)) MutableBorder().BorderLeftColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderTopLeftRadius(CssValue value, StyleComputer c) { var x = c.ComputeRadius(value); if (!Border.BorderTopLeftRadius.Equals(x)) MutableBorder().BorderTopLeftRadius = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderTopRightRadius(CssValue value, StyleComputer c) { var x = c.ComputeRadius(value); if (!Border.BorderTopRightRadius.Equals(x)) MutableBorder().BorderTopRightRadius = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderBottomRightRadius(CssValue value, StyleComputer c) { var x = c.ComputeRadius(value); if (!Border.BorderBottomRightRadius.Equals(x)) MutableBorder().BorderBottomRightRadius = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderBottomLeftRadius(CssValue value, StyleComputer c) { var x = c.ComputeRadius(value); if (!Border.BorderBottomLeftRadius.Equals(x)) MutableBorder().BorderBottomLeftRadius = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackgroundColor(CssValue value, StyleComputer c) { var x = c.ComputeColor(value); if (!Background.BackgroundColor.Equals(x)) MutableBackground().BackgroundColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackgroundImage(CssValue value, StyleComputer c) { var x = c.ComputeImageList(value); if (!object.Equals(Background.BackgroundImage, x)) MutableBackground().BackgroundImage = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackgroundBlendMode(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssBlendMode>>(value); if (!object.Equals(Background.BackgroundBlendMode, x)) MutableBackground().BackgroundBlendMode = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackgroundPositionX(CssValue value, StyleComputer c) { var x = c.ComputeBackgroundPositionList(value); if (!object.Equals(Background.BackgroundPositionX, x)) MutableBackground().BackgroundPositionX = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackgroundPositionY(CssValue value, StyleComputer c) { var x = c.ComputeBackgroundPositionList(value); if (!object.Equals(Background.BackgroundPositionY, x)) MutableBackground().BackgroundPositionY = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackgroundSize(CssValue value, StyleComputer c) { var x = c.ComputeBackgroundSizeList(value); if (!object.Equals(Background.BackgroundSize, x)) MutableBackground().BackgroundSize = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackgroundRepeat(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssBackgroundRepeat>>(value); if (!object.Equals(Background.BackgroundRepeat, x)) MutableBackground().BackgroundRepeat = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackgroundAttachment(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssBackgroundAttachment>>(value); if (!object.Equals(Background.BackgroundAttachment, x)) MutableBackground().BackgroundAttachment = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackgroundOrigin(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssBackgroundOrigin>>(value); if (!object.Equals(Background.BackgroundOrigin, x)) MutableBackground().BackgroundOrigin = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackgroundClip(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssBackgroundClip>>(value); if (!object.Equals(Background.BackgroundClip, x)) MutableBackground().BackgroundClip = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOpacity(CssValue value, StyleComputer c) { var x = c.ComputeAlpha(value); if (Effects.Opacity != x) MutableEffects().Opacity = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBoxShadow(CssValue value, StyleComputer c) { var x = c.ComputeShadowList(value); if (!object.Equals(Effects.BoxShadow, x)) MutableEffects().BoxShadow = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextOverflow(CssValue value, StyleComputer c) { var x = (CssTextOverflow)c.Keyword(value); if (Effects.TextOverflow != x) MutableEffects().TextOverflow = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOutlineWidth(CssValue value, StyleComputer c) { var x = c.ComputeLength(value); if (Effects.OutlineWidth != x) MutableEffects().OutlineWidth = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOutlineStyle(CssValue value, StyleComputer c) { var x = (CssLineStyle)c.Keyword(value); if (Effects.OutlineStyle != x) MutableEffects().OutlineStyle = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOutlineColor(CssValue value, StyleComputer c) { var x = c.ComputeColor(value); if (!Effects.OutlineColor.Equals(x)) MutableEffects().OutlineColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOutlineOffset(CssValue value, StyleComputer c) { var x = c.ComputeLengthPercentage(value, nonNegative: false); if (!Effects.OutlineOffset.Equals(x)) MutableEffects().OutlineOffset = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyObjectFit(CssValue value, StyleComputer c) { var x = (CssObjectFit)c.Keyword(value); if (Effects.ObjectFit != x) MutableEffects().ObjectFit = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyObjectPosition(CssValue value, StyleComputer c) { var x = c.ComputePosition(value); if (!Effects.ObjectPosition.Equals(x)) MutableEffects().ObjectPosition = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFilter(CssValue value, StyleComputer c) { var x = c.ComputeFilterList(value); if (!object.Equals(Effects.Filter, x)) MutableEffects().Filter = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackdropFilter(CssValue value, StyleComputer c) { var x = c.ComputeFilterList(value); if (!object.Equals(Effects.BackdropFilter, x)) MutableEffects().BackdropFilter = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyClipPath(CssValue value, StyleComputer c) { var x = c.ComputeClipPath(value); if (!object.Equals(Effects.ClipPath, x)) MutableEffects().ClipPath = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMixBlendMode(CssValue value, StyleComputer c) { var x = (CssBlendMode)c.Keyword(value); if (Effects.MixBlendMode != x) MutableEffects().MixBlendMode = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextDecorationLine(CssValue value, StyleComputer c) { var x = c.Pre<CssTextDecorationLine>(value); if (Effects.TextDecorationLine != x) MutableEffects().TextDecorationLine = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextDecorationStyle(CssValue value, StyleComputer c) { var x = (CssTextDecorationStyle)c.Keyword(value); if (Effects.TextDecorationStyle != x) MutableEffects().TextDecorationStyle = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextDecorationColor(CssValue value, StyleComputer c) { var x = c.ComputeColor(value); if (!Effects.TextDecorationColor.Equals(x)) MutableEffects().TextDecorationColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextDecorationThickness(CssValue value, StyleComputer c) { var x = c.ComputeDecorationThickness(value); if (!Effects.TextDecorationThickness.Equals(x)) MutableEffects().TextDecorationThickness = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaskImage(CssValue value, StyleComputer c) { var x = c.ComputeImageList(value); if (!object.Equals(Effects.MaskImage, x)) MutableEffects().MaskImage = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaskMode(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssMaskMode>>(value); if (!object.Equals(Effects.MaskMode, x)) MutableEffects().MaskMode = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaskRepeat(CssValue value, StyleComputer c) { var x = c.Pre<string>(value); if (Effects.MaskRepeat != x) MutableEffects().MaskRepeat = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaskPosition(CssValue value, StyleComputer c) { var x = c.Pre<string>(value); if (Effects.MaskPosition != x) MutableEffects().MaskPosition = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaskClip(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssMaskClip>>(value); if (!object.Equals(Effects.MaskClip, x)) MutableEffects().MaskClip = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaskOrigin(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssMaskOrigin>>(value); if (!object.Equals(Effects.MaskOrigin, x)) MutableEffects().MaskOrigin = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaskSize(CssValue value, StyleComputer c) { var x = c.Pre<string>(value); if (Effects.MaskSize != x) MutableEffects().MaskSize = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaskComposite(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssMaskComposite>>(value); if (!object.Equals(Effects.MaskComposite, x)) MutableEffects().MaskComposite = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMaskType(CssValue value, StyleComputer c) { var x = (CssMaskType)c.Keyword(value); if (Effects.MaskType != x) MutableEffects().MaskType = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTransform(CssValue value, StyleComputer c) { var x = c.ComputeTransformList(value); if (!object.Equals(Transform.Transform, x)) MutableTransform().Transform = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTransformOrigin(CssValue value, StyleComputer c) { var x = c.ComputeTransformOrigin(value); if (!Transform.TransformOrigin.Equals(x)) MutableTransform().TransformOrigin = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTransformBox(CssValue value, StyleComputer c) { var x = (CssTransformBox)c.Keyword(value); if (Transform.TransformBox != x) MutableTransform().TransformBox = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTranslate(CssValue value, StyleComputer c) { var x = c.ComputeTranslate(value); if (!Transform.Translate.Equals(x)) MutableTransform().Translate = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyRotate(CssValue value, StyleComputer c) { var x = c.Pre<CssRotate>(value); if (!Transform.Rotate.Equals(x)) MutableTransform().Rotate = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScale(CssValue value, StyleComputer c) { var x = c.Pre<CssScale>(value); if (!Transform.Scale.Equals(x)) MutableTransform().Scale = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyPerspective(CssValue value, StyleComputer c) { var x = c.ComputePerspective(value); if (Transform.Perspective != x) MutableTransform().Perspective = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyPerspectiveOrigin(CssValue value, StyleComputer c) { var x = c.ComputePosition(value); if (!Transform.PerspectiveOrigin.Equals(x)) MutableTransform().PerspectiveOrigin = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBackfaceVisibility(CssValue value, StyleComputer c) { var x = (CssBackfaceVisibility)c.Keyword(value); if (Transform.BackfaceVisibility != x) MutableTransform().BackfaceVisibility = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTransformStyle(CssValue value, StyleComputer c) { var x = (CssTransformStyle)c.Keyword(value); if (Transform.TransformStyle != x) MutableTransform().TransformStyle = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTransitionProperty(CssValue value, StyleComputer c) { var x = c.Pre<CssList<string>>(value); if (!object.Equals(Animation.TransitionProperty, x)) MutableAnimation().TransitionProperty = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTransitionDuration(CssValue value, StyleComputer c) { var x = c.Pre<CssList<float>>(value); if (!object.Equals(Animation.TransitionDuration, x)) MutableAnimation().TransitionDuration = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTransitionTimingFunction(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssEasingFunction>>(value); if (!object.Equals(Animation.TransitionTimingFunction, x)) MutableAnimation().TransitionTimingFunction = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTransitionDelay(CssValue value, StyleComputer c) { var x = c.Pre<CssList<float>>(value); if (!object.Equals(Animation.TransitionDelay, x)) MutableAnimation().TransitionDelay = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTransitionBehavior(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssTransitionBehavior>>(value); if (!object.Equals(Animation.TransitionBehavior, x)) MutableAnimation().TransitionBehavior = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAnimationName(CssValue value, StyleComputer c) { var x = c.Pre<CssList<string>>(value); if (!object.Equals(Animation.AnimationName, x)) MutableAnimation().AnimationName = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAnimationDuration(CssValue value, StyleComputer c) { var x = c.Pre<CssList<float>>(value); if (!object.Equals(Animation.AnimationDuration, x)) MutableAnimation().AnimationDuration = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAnimationTimingFunction(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssEasingFunction>>(value); if (!object.Equals(Animation.AnimationTimingFunction, x)) MutableAnimation().AnimationTimingFunction = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAnimationDelay(CssValue value, StyleComputer c) { var x = c.Pre<CssList<float>>(value); if (!object.Equals(Animation.AnimationDelay, x)) MutableAnimation().AnimationDelay = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAnimationIterationCount(CssValue value, StyleComputer c) { var x = c.Pre<CssList<float>>(value); if (!object.Equals(Animation.AnimationIterationCount, x)) MutableAnimation().AnimationIterationCount = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAnimationDirection(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssAnimationDirection>>(value); if (!object.Equals(Animation.AnimationDirection, x)) MutableAnimation().AnimationDirection = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAnimationFillMode(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssAnimationFillMode>>(value); if (!object.Equals(Animation.AnimationFillMode, x)) MutableAnimation().AnimationFillMode = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAnimationPlayState(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssAnimationPlayState>>(value); if (!object.Equals(Animation.AnimationPlayState, x)) MutableAnimation().AnimationPlayState = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAnimationComposition(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssAnimationComposition>>(value); if (!object.Equals(Animation.AnimationComposition, x)) MutableAnimation().AnimationComposition = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyUserSelect(CssValue value, StyleComputer c) { var x = (CssUserSelect)c.Keyword(value); if (Behavior.UserSelect != x) MutableBehavior().UserSelect = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTouchAction(CssValue value, StyleComputer c) { var x = c.Pre<CssTouchAction>(value); if (Behavior.TouchAction != x) MutableBehavior().TouchAction = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyWillChange(CssValue value, StyleComputer c) { var x = c.Pre<CssList<string>>(value); if (!object.Equals(Behavior.WillChange, x)) MutableBehavior().WillChange = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollBehavior(CssValue value, StyleComputer c) { var x = (CssScrollBehavior)c.Keyword(value); if (Behavior.ScrollBehavior != x) MutableBehavior().ScrollBehavior = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOverscrollBehaviorX(CssValue value, StyleComputer c) { var x = (CssOverscrollBehavior)c.Keyword(value); if (Behavior.OverscrollBehaviorX != x) MutableBehavior().OverscrollBehaviorX = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOverscrollBehaviorY(CssValue value, StyleComputer c) { var x = (CssOverscrollBehavior)c.Keyword(value); if (Behavior.OverscrollBehaviorY != x) MutableBehavior().OverscrollBehaviorY = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollSnapType(CssValue value, StyleComputer c) { var x = c.Pre<CssScrollSnapType>(value); if (!Behavior.ScrollSnapType.Equals(x)) MutableBehavior().ScrollSnapType = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollSnapAlign(CssValue value, StyleComputer c) { var x = c.Pre<CssScrollSnapAlign>(value); if (!Behavior.ScrollSnapAlign.Equals(x)) MutableBehavior().ScrollSnapAlign = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollSnapStop(CssValue value, StyleComputer c) { var x = (CssScrollSnapStop)c.Keyword(value); if (Behavior.ScrollSnapStop != x) MutableBehavior().ScrollSnapStop = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollMarginTop(CssValue value, StyleComputer c) { var x = c.ComputeSignedLength(value); if (Behavior.ScrollMarginTop != x) MutableBehavior().ScrollMarginTop = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollMarginRight(CssValue value, StyleComputer c) { var x = c.ComputeSignedLength(value); if (Behavior.ScrollMarginRight != x) MutableBehavior().ScrollMarginRight = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollMarginBottom(CssValue value, StyleComputer c) { var x = c.ComputeSignedLength(value); if (Behavior.ScrollMarginBottom != x) MutableBehavior().ScrollMarginBottom = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollMarginLeft(CssValue value, StyleComputer c) { var x = c.ComputeSignedLength(value); if (Behavior.ScrollMarginLeft != x) MutableBehavior().ScrollMarginLeft = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollPaddingTop(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Behavior.ScrollPaddingTop.Equals(x)) MutableBehavior().ScrollPaddingTop = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollPaddingRight(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Behavior.ScrollPaddingRight.Equals(x)) MutableBehavior().ScrollPaddingRight = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollPaddingBottom(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Behavior.ScrollPaddingBottom.Equals(x)) MutableBehavior().ScrollPaddingBottom = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollPaddingLeft(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Behavior.ScrollPaddingLeft.Equals(x)) MutableBehavior().ScrollPaddingLeft = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollbarWidth(CssValue value, StyleComputer c) { var x = (CssScrollbarWidth)c.Keyword(value); if (Behavior.ScrollbarWidth != x) MutableBehavior().ScrollbarWidth = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollbarGutter(CssValue value, StyleComputer c) { var x = (CssScrollbarGutter)c.Keyword(value); if (Behavior.ScrollbarGutter != x) MutableBehavior().ScrollbarGutter = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontFamily(CssValue value, StyleComputer c) { var x = c.ComputeFontFamily(value); if (!object.Equals(Font.FontFamily, x)) MutableFont().FontFamily = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontSize(CssValue value, StyleComputer c) { var x = c.ComputeFontSize(value); if (Font.FontSize != x) MutableFont().FontSize = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontWeight(CssValue value, StyleComputer c) { var x = c.ComputeFontWeight(value); if (Font.FontWeight != x) MutableFont().FontWeight = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontStyle(CssValue value, StyleComputer c) { var x = (CssFontStyle)c.Keyword(value); if (Font.FontStyle != x) MutableFont().FontStyle = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontStretch(CssValue value, StyleComputer c) { var x = c.ComputeFontStretch(value); if (Font.FontStretch != x) MutableFont().FontStretch = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyLineHeight(CssValue value, StyleComputer c) { var x = c.ComputeLineHeight(value); if (!Font.LineHeight.Equals(x)) MutableFont().LineHeight = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontFeatureSettings(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssFontFeature>>(value); if (!object.Equals(Font.FontFeatureSettings, x)) MutableFont().FontFeatureSettings = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontVariationSettings(CssValue value, StyleComputer c) { var x = c.Pre<CssList<CssFontVariation>>(value); if (!object.Equals(Font.FontVariationSettings, x)) MutableFont().FontVariationSettings = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontVariantNumeric(CssValue value, StyleComputer c) { var x = c.Pre<CssFontVariantNumeric>(value); if (Font.FontVariantNumeric != x) MutableFont().FontVariantNumeric = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontVariantCaps(CssValue value, StyleComputer c) { var x = (CssFontVariantCaps)c.Keyword(value); if (Font.FontVariantCaps != x) MutableFont().FontVariantCaps = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontKerning(CssValue value, StyleComputer c) { var x = (CssFontKerning)c.Keyword(value); if (Font.FontKerning != x) MutableFont().FontKerning = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFontOpticalSizing(CssValue value, StyleComputer c) { var x = (CssFontOpticalSizing)c.Keyword(value); if (Font.FontOpticalSizing != x) MutableFont().FontOpticalSizing = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyWebkitFontSmoothing(CssValue value, StyleComputer c) { var x = (CssFontSmoothing)c.Keyword(value); if (Font.WebkitFontSmoothing != x) MutableFont().WebkitFontSmoothing = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyMozOsxFontSmoothing(CssValue value, StyleComputer c) { var x = (CssOsxFontSmoothing)c.Keyword(value); if (Font.MozOsxFontSmoothing != x) MutableFont().MozOsxFontSmoothing = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyColor(CssValue value, StyleComputer c) { var x = c.ComputeColor(value); if (!Text.Color.Equals(x)) MutableText().Color = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextAlign(CssValue value, StyleComputer c) { var x = (CssTextAlign)c.Keyword(value); if (Text.TextAlign != x) MutableText().TextAlign = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyDirection(CssValue value, StyleComputer c) { var x = (CssDirection)c.Keyword(value); if (Text.Direction != x) MutableText().Direction = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyWhiteSpace(CssValue value, StyleComputer c) { var x = (CssWhiteSpace)c.Keyword(value); if (Text.WhiteSpace != x) MutableText().WhiteSpace = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyWordBreak(CssValue value, StyleComputer c) { var x = (CssWordBreak)c.Keyword(value); if (Text.WordBreak != x) MutableText().WordBreak = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyOverflowWrap(CssValue value, StyleComputer c) { var x = (CssOverflowWrap)c.Keyword(value); if (Text.OverflowWrap != x) MutableText().OverflowWrap = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyVisibility(CssValue value, StyleComputer c) { var x = (CssVisibility)c.Keyword(value); if (Text.Visibility != x) MutableText().Visibility = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyImageRendering(CssValue value, StyleComputer c) { var x = (CssImageRendering)c.Keyword(value); if (Text.ImageRendering != x) MutableText().ImageRendering = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyLetterSpacing(CssValue value, StyleComputer c) { var x = c.ComputeSignedLength(value); if (Text.LetterSpacing != x) MutableText().LetterSpacing = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyWordSpacing(CssValue value, StyleComputer c) { var x = c.ComputeSignedLength(value); if (Text.WordSpacing != x) MutableText().WordSpacing = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextIndent(CssValue value, StyleComputer c) { var x = c.ComputeTextIndent(value); if (!Text.TextIndent.Equals(x)) MutableText().TextIndent = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTabSize(CssValue value, StyleComputer c) { var x = c.ComputeTabSize(value); if (!Text.TabSize.Equals(x)) MutableText().TabSize = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextWrapMode(CssValue value, StyleComputer c) { var x = (CssTextWrapMode)c.Keyword(value); if (Text.TextWrapMode != x) MutableText().TextWrapMode = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextWrapStyle(CssValue value, StyleComputer c) { var x = (CssTextWrapStyle)c.Keyword(value); if (Text.TextWrapStyle != x) MutableText().TextWrapStyle = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextTransform(CssValue value, StyleComputer c) { var x = (CssTextTransform)c.Keyword(value); if (Text.TextTransform != x) MutableText().TextTransform = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextShadow(CssValue value, StyleComputer c) { var x = c.ComputeShadowList(value); if (!object.Equals(Text.TextShadow, x)) MutableText().TextShadow = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextUnderlineOffset(CssValue value, StyleComputer c) { var x = c.ComputeSize(value); if (!Text.TextUnderlineOffset.Equals(x)) MutableText().TextUnderlineOffset = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyTextUnderlinePosition(CssValue value, StyleComputer c) { var x = c.Pre<CssTextUnderlinePosition>(value); if (Text.TextUnderlinePosition != x) MutableText().TextUnderlinePosition = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyHyphens(CssValue value, StyleComputer c) { var x = (CssHyphens)c.Keyword(value); if (Text.Hyphens != x) MutableText().Hyphens = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyWebkitTextFillColor(CssValue value, StyleComputer c) { var x = c.ComputeColor(value); if (!Text.WebkitTextFillColor.Equals(x)) MutableText().WebkitTextFillColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyQuotes(CssValue value, StyleComputer c) { var x = c.Pre<CssQuotes>(value); if (!object.Equals(Text.Quotes, x)) MutableText().Quotes = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyListStyleType(CssValue value, StyleComputer c) { var x = c.Pre<CssListStyleType>(value); if (!Text.ListStyleType.Equals(x)) MutableText().ListStyleType = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyListStylePosition(CssValue value, StyleComputer c) { var x = (CssListStylePosition)c.Keyword(value); if (Text.ListStylePosition != x) MutableText().ListStylePosition = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyListStyleImage(CssValue value, StyleComputer c) { var x = c.ComputeImageList(value); if (!object.Equals(Text.ListStyleImage, x)) MutableText().ListStyleImage = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderCollapse(CssValue value, StyleComputer c) { var x = (CssBorderCollapse)c.Keyword(value); if (Text.BorderCollapse != x) MutableText().BorderCollapse = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderSpacing(CssValue value, StyleComputer c) { var x = c.ComputeBorderSpacing(value); if (!Text.BorderSpacing.Equals(x)) MutableText().BorderSpacing = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyCaptionSide(CssValue value, StyleComputer c) { var x = (CssCaptionSide)c.Keyword(value); if (Text.CaptionSide != x) MutableText().CaptionSide = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyEmptyCells(CssValue value, StyleComputer c) { var x = (CssEmptyCells)c.Keyword(value); if (Text.EmptyCells != x) MutableText().EmptyCells = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyCaretColor(CssValue value, StyleComputer c) { var x = c.Pre<CssAutoColor>(value); if (!Text.CaretColor.Equals(x)) MutableText().CaretColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyAccentColor(CssValue value, StyleComputer c) { var x = c.Pre<CssAutoColor>(value); if (!Text.AccentColor.Equals(x)) MutableText().AccentColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyScrollbarColor(CssValue value, StyleComputer c) { var x = c.Pre<CssScrollbarColor>(value); if (!Text.ScrollbarColor.Equals(x)) MutableText().ScrollbarColor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyColorScheme(CssValue value, StyleComputer c) { var x = c.Pre<CssColorScheme>(value); if (Text.ColorScheme != x) MutableText().ColorScheme = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyFill(CssValue value, StyleComputer c) { var x = c.Pre<CssSvgPaint>(value); if (!Text.Fill.Equals(x)) MutableText().Fill = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyStroke(CssValue value, StyleComputer c) { var x = c.Pre<CssSvgPaint>(value); if (!Text.Stroke.Equals(x)) MutableText().Stroke = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyStrokeWidth(CssValue value, StyleComputer c) { var x = c.ComputeLengthPercentage(value, nonNegative: true); if (!Text.StrokeWidth.Equals(x)) MutableText().StrokeWidth = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyForcedColorAdjust(CssValue value, StyleComputer c) { var x = (CssForcedColorAdjust)c.Keyword(value); if (Text.ForcedColorAdjust != x) MutableText().ForcedColorAdjust = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyCursor(CssValue value, StyleComputer c) { var x = (CssCursor)c.Keyword(value); if (Interaction.Cursor != x) MutableInteraction().Cursor = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyPointerEvents(CssValue value, StyleComputer c) { var x = (CssPointerEvents)c.Keyword(value); if (Interaction.PointerEvents != x) MutableInteraction().PointerEvents = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyInterpolateSize(CssValue value, StyleComputer c) { var x = (CssInterpolateSize)c.Keyword(value); if (Interaction.InterpolateSize != x) MutableInteraction().InterpolateSize = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderImageSource(CssValue value, StyleComputer c) { var x = c.ComputeImageList(value); if (!object.Equals(Border.BorderImageSource, x)) MutableBorder().BorderImageSource = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderImageSlice(CssValue value, StyleComputer c) { var x = c.Pre<CssBorderImageSlice>(value); if (!Border.BorderImageSlice.Equals(x)) MutableBorder().BorderImageSlice = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderImageWidth(CssValue value, StyleComputer c) { var x = c.ComputeBorderImageSides(value); if (!Border.BorderImageWidth.Equals(x)) MutableBorder().BorderImageWidth = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderImageOutset(CssValue value, StyleComputer c) { var x = c.ComputeBorderImageSides(value); if (!Border.BorderImageOutset.Equals(x)) MutableBorder().BorderImageOutset = x; }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    void ApplyBorderImageRepeat(CssValue value, StyleComputer c) { var x = c.Pre<CssBorderImageRepeat>(value); if (!Border.BorderImageRepeat.Equals(x)) MutableBorder().BorderImageRepeat = x; }
+    void ApplyBorderImageRepeat(CssValue value, StyleComputer c) => SetBorderImageRepeat(c.Pre<CssBorderImageRepeat>(value));
 }

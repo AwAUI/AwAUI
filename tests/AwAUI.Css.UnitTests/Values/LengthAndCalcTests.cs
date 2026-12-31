@@ -9,6 +9,25 @@ public class LengthAndCalcTests
     static CssEnvironment Env(double w = 1000, double h = 500)
         => new(new MediaEnvironment { Width = w, Height = h });
 
+    [Fact]
+    public void Linear_equality_compares_both_components_and_preserves_percentage_dependency()
+    {
+        var a = new LengthPercentage(8, 25);
+        var b = new LengthPercentage(8, 25);
+        Assert.Equal(a, b);
+        Assert.Equal(a.GetHashCode(), b.GetHashCode());
+        Assert.Equal(SizeValue.From(a), SizeValue.From(b));
+        foreach (var different in new[] { new LengthPercentage(7, 25), new LengthPercentage(8, 24), LengthPercentage.FromPx(8) })
+        {
+            Assert.NotEqual(a, different);
+            Assert.NotEqual(SizeValue.From(a), SizeValue.From(different));
+        }
+        var dependent = LengthPercentage.Linear(8, 0, hasPercentage: true);
+        Assert.NotEqual(LengthPercentage.FromPx(8), dependent);
+        Assert.NotEqual(SizeValue.FromPx(8), SizeValue.From(dependent));
+        Assert.Equal(new LengthPercentage(float.NaN, 25), new LengthPercentage(float.NaN, 25));
+    }
+
     [Theory]
     [InlineData("10px", "10px")]
     [InlineData("0", "0px")]

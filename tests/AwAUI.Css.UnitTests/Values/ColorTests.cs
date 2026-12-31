@@ -1,3 +1,4 @@
+using AwAUI.Css.Introspection;
 using AwAUI.Css.Values;
 using static AwAUI.Css.UnitTests.Values.ValueTestHelper;
 
@@ -67,8 +68,14 @@ public class ColorTests
     [Fact]
     public void All_148_named_colors_are_known()
     {
-        Assert.Equal(148, CssColorParser.NamedColors.Count);
-        foreach (var name in CssColorParser.NamedColors.Keys) Assert.True(CssColorParser.TryParse(name, out _), name);
+        Assert.Equal(148, CssPropertyRegistry.NamedColors.Length);
+        foreach (var color in CssPropertyRegistry.NamedColors)
+        {
+            Assert.True(CssColorParser.TryParse(color.Name, out _), color.Name);
+            Assert.True(CssPropertyRegistry.TryGetNamedColor(color.Name.ToUpperInvariant(), out var actual));
+            Assert.Equal(color.Name, actual.Name);
+            Assert.Equal(color.Rgb, actual.Rgb);
+        }
     }
 
     [Fact]

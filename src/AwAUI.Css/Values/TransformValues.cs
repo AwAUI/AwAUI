@@ -232,6 +232,7 @@ public sealed class CssTransformList : IEquatable<CssTransformList>
     readonly CssTransformFunction[] _functions;
 
     public IReadOnlyList<CssTransformFunction> Functions => _functions;
+    internal ReadOnlySpan<CssTransformFunction> AsSpan() => _functions;
 
     public bool IsNone => _functions.Length == 0;
 

@@ -77,27 +77,43 @@ public static class CssSystemColors
     /// <summary>识别系统颜色关键字（含 CSS Color 4 §6.2.1 中已弃用、映射到现有关键字的写法）。<paramref name="lowerName"/> 须为 ASCII 小写。</summary>
     internal static bool TryParse(string lowerName, out CssSystemColor color)
     {
-        int i = Array.IndexOf(s_names, lowerName);
-        if (i >= 0)
-        {
-            color = (CssSystemColor)i;
-            return true;
-        }
-        return s_deprecated.TryGetValue(lowerName, out color);
+        bool found = s_index.TryGetValue(lowerName, out int id);
+        color = (CssSystemColor)id;
+        return found;
     }
 
-    // CSS Color 4 §6.2.1：已弃用的系统颜色必须按下表映射
-    static readonly Dictionary<string, CssSystemColor> s_deprecated = new(StringComparer.Ordinal)
+    static readonly Dictionary<string, int> s_index = BuildIndex();
+
+    static Dictionary<string, int> BuildIndex()
     {
-        ["activeborder"] = CssSystemColor.ButtonBorder, ["activecaption"] = CssSystemColor.Canvas, ["appworkspace"] = CssSystemColor.Canvas,
-        ["background"] = CssSystemColor.Canvas, ["buttonhighlight"] = CssSystemColor.ButtonFace, ["buttonshadow"] = CssSystemColor.ButtonFace,
-        ["captiontext"] = CssSystemColor.CanvasText, ["inactiveborder"] = CssSystemColor.ButtonBorder, ["inactivecaption"] = CssSystemColor.Canvas,
-        ["inactivecaptiontext"] = CssSystemColor.GrayText, ["infobackground"] = CssSystemColor.Canvas, ["infotext"] = CssSystemColor.CanvasText,
-        ["menu"] = CssSystemColor.Canvas, ["menutext"] = CssSystemColor.CanvasText, ["scrollbar"] = CssSystemColor.Canvas,
-        ["threeddarkshadow"] = CssSystemColor.ButtonBorder, ["threedface"] = CssSystemColor.ButtonFace, ["threedhighlight"] = CssSystemColor.ButtonBorder,
-        ["threedlightshadow"] = CssSystemColor.ButtonBorder, ["threedshadow"] = CssSystemColor.ButtonBorder, ["window"] = CssSystemColor.Canvas,
-        ["windowframe"] = CssSystemColor.ButtonBorder, ["windowtext"] = CssSystemColor.CanvasText,
-    };
+        // 和 CSS Color 4 §6.2.1 旧名共用一次查表。
+        var index = new Dictionary<string, int>(Count + 23, StringComparer.Ordinal);
+        for (int i = 0; i < s_names.Length; i++) index.Add(s_names[i], i);
+        index.Add("activeborder", (int)CssSystemColor.ButtonBorder);
+        index.Add("activecaption", (int)CssSystemColor.Canvas);
+        index.Add("appworkspace", (int)CssSystemColor.Canvas);
+        index.Add("background", (int)CssSystemColor.Canvas);
+        index.Add("buttonhighlight", (int)CssSystemColor.ButtonFace);
+        index.Add("buttonshadow", (int)CssSystemColor.ButtonFace);
+        index.Add("captiontext", (int)CssSystemColor.CanvasText);
+        index.Add("inactiveborder", (int)CssSystemColor.ButtonBorder);
+        index.Add("inactivecaption", (int)CssSystemColor.Canvas);
+        index.Add("inactivecaptiontext", (int)CssSystemColor.GrayText);
+        index.Add("infobackground", (int)CssSystemColor.Canvas);
+        index.Add("infotext", (int)CssSystemColor.CanvasText);
+        index.Add("menu", (int)CssSystemColor.Canvas);
+        index.Add("menutext", (int)CssSystemColor.CanvasText);
+        index.Add("scrollbar", (int)CssSystemColor.Canvas);
+        index.Add("threeddarkshadow", (int)CssSystemColor.ButtonBorder);
+        index.Add("threedface", (int)CssSystemColor.ButtonFace);
+        index.Add("threedhighlight", (int)CssSystemColor.ButtonBorder);
+        index.Add("threedlightshadow", (int)CssSystemColor.ButtonBorder);
+        index.Add("threedshadow", (int)CssSystemColor.ButtonBorder);
+        index.Add("window", (int)CssSystemColor.Canvas);
+        index.Add("windowframe", (int)CssSystemColor.ButtonBorder);
+        index.Add("windowtext", (int)CssSystemColor.CanvasText);
+        return index;
+    }
 
     /// <summary>
     /// 系统颜色在给定环境与配色方案下的值：平台覆盖 &gt; 强制颜色调色板 &gt; 强调色（AccentColor、SelectedItem 及其文字色）&gt; 默认调色板。

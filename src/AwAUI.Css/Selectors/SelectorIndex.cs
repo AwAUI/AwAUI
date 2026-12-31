@@ -1,6 +1,6 @@
 using System;
-using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AwAUI.Css.Syntax;
@@ -45,6 +45,7 @@ public sealed class SelectorIndex<T>
             RequiredAttrBitIndex = requiredAttrBitIndex;
             RequiredAncestorAttrBitIndex = requiredAncestorAttrBitIndex;
             ContainsHas = selector.ContainsHas;
+            NeedsElementChecks = requiresRoot || requiresNonClassAttr || requiredAttrBitIndex >= 0 || requiredAncestorAttrBitIndex >= 0;
         }
 
         public ComplexSelector Selector { get; }
@@ -73,6 +74,9 @@ public sealed class SelectorIndex<T>
 
         /// <summary>内联缓存的 <see cref="ComplexSelector.ContainsHas"/>。</summary>
         internal readonly bool ContainsHas;
+
+        // 普通类/标签规则不需要逐项检查根、属性和祖先指纹。
+        internal readonly bool NeedsElementChecks;
 
         /// <summary>主体要求 <c>:root</c>：非根元素单指令拒绝。</summary>
         internal readonly bool RequiresRoot;
@@ -104,7 +108,7 @@ public sealed class SelectorIndex<T>
         public readonly ulong NameBit;
         public bool HasSharingBreaker;
         public Entry[]? FrozenAny;
-        public FrozenDictionary<string, Entry[]>? FrozenValues;
+        public BucketMap? FrozenValues;
 
         public AttributeBucket(string name)
         {
@@ -115,7 +119,7 @@ public sealed class SelectorIndex<T>
         public void Freeze()
         {
             FrozenAny = Any.Count > 0 ? Any.ToArray() : Array.Empty<Entry>();
-            FrozenValues = Values.Count > 0 ? Buckets.FreezeMap(Values, AsciiCase.Comparer) : null;
+            FrozenValues = Values.Count > 0 ? new BucketMap(Values, foldAscii: true) : null;
         }
 
         public void Unfreeze()
@@ -127,7 +131,85 @@ public sealed class SelectorIndex<T>
 
     static readonly Comparison<Entry> ByOrderComparison = (a, b) => a.Order.CompareTo(b.Order);
 
-    /// <summary>一组桶（支持写入期动态构桶，以及 <see cref="Freeze"/> 后的只读 <see cref="FrozenDictionary{TKey, TValue}"/> 平铺数组快路径）。</summary>
+    // 冻结后只做 string → Entry[] 查询。采样散列只负责选槽，不能代替完整的键比较。
+    // 常见的短 class 名只采样首、中、尾字符；大量相似键拥挤时切换到完整散列，限制探测成本。
+    sealed class BucketMap
+    {
+        const int ProbeLimit = 6;
+        readonly record struct Slot(string Key, Entry[] Values);
+        readonly Slot[] _slots;
+        readonly Dictionary<string, Entry[]>? _overflow;
+        readonly int _fold;
+        readonly int _minLength, _lengthRange;
+        // 仅作否定过滤，首字符的低 6 位冲突只会多查一次表。
+        // 存缺失位，使热更新前已冻结的实例（字段默认 0）仍可正常查询。
+        readonly ulong _missingInitials;
+
+        public BucketMap(Dictionary<string, List<Entry>> source, bool foldAscii = false)
+        {
+            _fold = foldAscii ? 32 : 0;
+            var slots = new Slot[BitOperations.RoundUpToPowerOf2((uint)source.Count * 2)];
+            ulong initials = 0;
+            int min = int.MaxValue, max = 0;
+            foreach (var (key, list) in source)
+            {
+                if (key.Length != 0) initials |= 1UL << (key[0] | _fold);
+                min = Math.Min(min, key.Length);
+                max = Math.Max(max, key.Length);
+                int index = Hash(key) & (slots.Length - 1);
+                int probes = 0;
+                while (slots[index].Key is not null && ++probes < ProbeLimit)
+                    index = (index + 1) & (slots.Length - 1);
+                if (probes == ProbeLimit)
+                    (_overflow ??= new(source.Comparer)).Add(key, list.ToArray());
+                else
+                    slots[index] = new(key, list.ToArray());
+            }
+            _slots = slots;
+            _missingInitials = ~initials;
+            _minLength = min;
+            _lengthRange = max - min;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        int Hash(string key)
+        {
+            int n = key.Length;
+            if (n == 0) return 0;
+            int h = (key[0] | _fold) * 31 + n;
+            h = h * 31 + (key[n >> 1] | _fold);
+            if (n > 4) h = h * 31 + (key[n - 2] | _fold);
+            h = h * 31 + (key[n - 1] | _fold);
+            return (int)((uint)h * 2654435761u >> 8);
+        }
+
+        public bool TryGetValue(string key, out Entry[] values)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            if ((uint)(key.Length - _minLength) <= (uint)_lengthRange
+                && (key.Length == 0 || (_missingInitials & (1UL << (key[0] | _fold))) == 0))
+            {
+                var slots = _slots;
+                int index = Hash(key) & (slots.Length - 1);
+                for (int i = 0; i < ProbeLimit; i++)
+                {
+                    ref readonly var slot = ref slots[index];
+                    if (slot.Key is null) break;
+                    if (_fold == 0 ? key == slot.Key : AsciiCase.EqualsIgnoreCase(key, slot.Key))
+                    {
+                        values = slot.Values;
+                        return true;
+                    }
+                    index = (index + 1) & (slots.Length - 1);
+                }
+                if (_overflow is not null) return _overflow.TryGetValue(key, out values!);
+            }
+            values = null!;
+            return false;
+        }
+    }
+
+    /// <summary>一组桶（支持写入期动态构桶，以及 <see cref="Freeze"/> 后的只读索引与平铺数组快路径）。</summary>
     sealed class Buckets
     {
         public readonly Dictionary<string, List<Entry>> Ids = new(StringComparer.Ordinal);
@@ -159,18 +241,16 @@ public sealed class SelectorIndex<T>
         HashSet<string>? _classBreakers;
         HashSet<string>? _tagBreakers;
         HashSet<string>? _parentClassBreakers;
-        FrozenSet<string>? _frozenClassBreakers;
-        FrozenSet<string>? _frozenTagBreakers;
-        FrozenSet<string>? _frozenParentClassBreakers;
         AttributeBucket[]? _frozenAttributeBreakers;
         ulong _attributeBreakerBits;
         bool _universalBreaker;
         ulong _universalParentBreakerBits;
 
         // 按 class 数组实例缓存合并后的候选（见 StyleElement.HasStableClasses）：同一份多 class 文本的元素共用一个数组实例，
-        // 每个元素只需一次按引用的查找，不再逐个 class 查字典。256 组 × 2 路组相联消除生日悖论冲突；单 class 直接查冻结字典，不分配缓存表。
-        const int ClassCacheSets = 256;
-        const int ClassCacheSize = ClassCacheSets * 2;
+        // 每个元素只需一次按引用的查找，不再逐个 class 查字典。128 组 × 4 路组相联减少冲突；单 class 直接查冻结索引，不分配缓存表。
+        const int ClassCacheSets = 128;
+        const int ClassCacheWays = 4;
+        const int ClassCacheSize = ClassCacheSets * ClassCacheWays;
         struct ClassCacheSlot
         {
             public string[]? Key;
@@ -180,18 +260,20 @@ public sealed class SelectorIndex<T>
         ClassCacheSlot[]? _parentClassCache;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static Entry[] CachedCandidates(ref ClassCacheSlot[]? cache, FrozenDictionary<string, Entry[]> map, string[] classes)
+        static Entry[] CachedCandidates(ref ClassCacheSlot[]? cache, BucketMap map, string[] classes)
         {
             var table = cache ??= new ClassCacheSlot[ClassCacheSize];
-            int baseIdx = (RuntimeHelpers.GetHashCode(classes) & (ClassCacheSets - 1)) << 1;
-            ref var s0 = ref table[baseIdx];
-            if (ReferenceEquals(s0.Key, classes)) return s0.Candidates!;
-            ref var s1 = ref table[baseIdx + 1];
-            if (ReferenceEquals(s1.Key, classes)) return s1.Candidates!;
-            return BuildCandidates(ref s0, ref s1, map, classes);
+            int start = (RuntimeHelpers.GetHashCode(classes) & (ClassCacheSets - 1)) * ClassCacheWays;
+            for (int i = 0; i < ClassCacheWays; i++)
+            {
+                ref var slot = ref table[start + i];
+                if (ReferenceEquals(slot.Key, classes)) return slot.Candidates!;
+                if (slot.Key is null) break;
+            }
+            return BuildCandidates(table, start, map, classes);
         }
 
-        static Entry[] BuildCandidates(ref ClassCacheSlot s0, ref ClassCacheSlot s1, FrozenDictionary<string, Entry[]> map, string[] classes)
+        static Entry[] BuildCandidates(ClassCacheSlot[] table, int start, BucketMap map, string[] classes)
         {
             Entry[]? single = null;
             int buckets = 0;
@@ -218,9 +300,9 @@ public sealed class SelectorIndex<T>
                     pos += bucket.Length;
                 }
             }
-            s1 = s0;
-            s0.Key = classes;
-            s0.Candidates = result;
+            for (int i = start + ClassCacheWays - 1; i > start; i--) table[i] = table[i - 1];
+            table[start].Key = classes;
+            table[start].Candidates = result;
             return result;
         }
 
@@ -233,11 +315,11 @@ public sealed class SelectorIndex<T>
         BreakerCacheSlot[]? _classBreakerCache;
         BreakerCacheSlot[]? _parentClassBreakerCache;
 
-        FrozenDictionary<string, Entry[]>? _frozenIds;
-        FrozenDictionary<string, Entry[]>? _frozenClasses;
-        FrozenDictionary<string, Entry[]>? _frozenTags;
-        FrozenDictionary<string, Entry[]>? _frozenParts;
-        FrozenDictionary<string, Entry[]>? _frozenParentClasses;
+        BucketMap? _frozenIds;
+        BucketMap? _frozenClasses;
+        BucketMap? _frozenTags;
+        BucketMap? _frozenParts;
+        BucketMap? _frozenParentClasses;
         Entry[]? _frozenUniversal;
         AttributeBucket[]? _frozenAttributes;
         ulong _allAttributeBits;
@@ -251,7 +333,6 @@ public sealed class SelectorIndex<T>
             _frozenAttributes = null;
             _allAttributeBits = 0;
             foreach (var b in Attributes) b.Unfreeze();
-            _frozenClassBreakers = _frozenTagBreakers = _frozenParentClassBreakers = null;
             _frozenAttributeBreakers = null;
             _classCache = _parentClassCache = null;
             _classBreakerCache = _parentClassBreakerCache = null;
@@ -291,11 +372,11 @@ public sealed class SelectorIndex<T>
         public void Freeze()
         {
             if (_frozen) return;
-            _frozenIds = Ids.Count > 0 ? FreezeMap(Ids, StringComparer.Ordinal) : null;
-            _frozenClasses = Classes.Count > 0 ? FreezeMap(Classes, StringComparer.Ordinal) : null;
-            _frozenTags = Tags.Count > 0 ? FreezeMap(Tags, AsciiCase.Comparer) : null;
-            _frozenParts = Parts.Count > 0 ? FreezeMap(Parts, StringComparer.Ordinal) : null;
-            _frozenParentClasses = ParentClasses.Count > 0 ? FreezeMap(ParentClasses, StringComparer.Ordinal) : null;
+            _frozenIds = Ids.Count > 0 ? new BucketMap(Ids) : null;
+            _frozenClasses = Classes.Count > 0 ? new BucketMap(Classes) : null;
+            _frozenTags = Tags.Count > 0 ? new BucketMap(Tags, foldAscii: true) : null;
+            _frozenParts = Parts.Count > 0 ? new BucketMap(Parts) : null;
+            _frozenParentClasses = ParentClasses.Count > 0 ? new BucketMap(ParentClasses) : null;
             _frozenUniversal = Universal.Count > 0 ? Universal.ToArray() : Array.Empty<Entry>();
             if (Attributes.Count > 0)
             {
@@ -314,9 +395,6 @@ public sealed class SelectorIndex<T>
                 _frozenAttributes = null;
                 _allAttributeBits = 0;
             }
-            _frozenClassBreakers = _classBreakers is { Count: > 0 } cb ? cb.ToFrozenSet(StringComparer.Ordinal) : null;
-            _frozenTagBreakers = _tagBreakers is { Count: > 0 } tb ? tb.ToFrozenSet(AsciiCase.Comparer) : null;
-            _frozenParentClassBreakers = _parentClassBreakers is { Count: > 0 } pcb ? pcb.ToFrozenSet(StringComparer.Ordinal) : null;
             if (_attributeBreakerBits != 0)
             {
                 var ab = new List<AttributeBucket>();
@@ -336,9 +414,9 @@ public sealed class SelectorIndex<T>
                 && (breakerParent.AttributeNameFilter & _universalParentBreakerBits) != 0) return false;
             if (_frozen)
             {
-                if (_frozenTagBreakers is not null && _frozenTagBreakers.Contains(element.Tag)) return false;
-                if (_frozenClassBreakers is not null && HasAnyBreakerCached(_frozenClassBreakers, element, ref _classBreakerCache)) return false;
-                if (_frozenParentClassBreakers is not null && element.Parent is { } parent && HasAnyBreakerCached(_frozenParentClassBreakers, parent, ref _parentClassBreakerCache)) return false;
+                if (_tagBreakers is not null && _tagBreakers.Contains(element.Tag)) return false;
+                if (_classBreakers is not null && HasAnyBreakerCached(_classBreakers, element, ref _classBreakerCache)) return false;
+                if (_parentClassBreakers is not null && element.Parent is { } parent && HasAnyBreakerCached(_parentClassBreakers, parent, ref _parentClassBreakerCache)) return false;
                 if (_frozenAttributeBreakers is not null && !element.IsPlainForStyleSharing && (element.AttributeNameFilter & _attributeBreakerBits) != 0)
                 {
                     ulong filter = element.AttributeNameFilter;
@@ -367,7 +445,7 @@ public sealed class SelectorIndex<T>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static bool HasAnyBreakerCached(FrozenSet<string> breakers, StyleElement element, ref BreakerCacheSlot[]? cache)
+        static bool HasAnyBreakerCached(HashSet<string> breakers, StyleElement element, ref BreakerCacheSlot[]? cache)
         {
             var classes = element.Classes;
             if (classes is string[] arr && element.HasStableClasses)
@@ -388,21 +466,6 @@ public sealed class SelectorIndex<T>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static bool HasAnyBreaker(FrozenSet<string> breakers, IReadOnlyList<string> classes)
-        {
-            if (classes is string[] arr)
-            {
-                for (int i = 0; i < arr.Length; i++)
-                    if (breakers.Contains(arr[i])) return true;
-                return false;
-            }
-            int count = classes.Count;
-            for (int i = 0; i < count; i++)
-                if (breakers.Contains(classes[i])) return true;
-            return false;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static bool HasAnyBreaker(HashSet<string> breakers, IReadOnlyList<string> classes)
         {
             if (classes is string[] arr)
@@ -415,15 +478,6 @@ public sealed class SelectorIndex<T>
             for (int i = 0; i < count; i++)
                 if (breakers.Contains(classes[i])) return true;
             return false;
-        }
-
-        internal static FrozenDictionary<string, Entry[]> FreezeMap(Dictionary<string, List<Entry>> map, IEqualityComparer<string> comparer)
-        {
-            var pairs = new KeyValuePair<string, Entry[]>[map.Count];
-            int i = 0;
-            foreach (var kv in map)
-                pairs[i++] = new KeyValuePair<string, Entry[]>(kv.Key, kv.Value.ToArray());
-            return pairs.ToFrozenDictionary(comparer);
         }
 
         /// <summary>追加元素可能命中的候选（未排序）。</summary>
@@ -548,7 +602,7 @@ public sealed class SelectorIndex<T>
                                 MatchSpan(byClass, element, states, pseudoElement, isRoot, isPlain, attrNames, ancestorAttrNames, result, ref hasCache, ancestorBloom, ref filter, ref evaluatedHas);
                         }
                     }
-                    else if (classes is string[] stableArr && element.HasStableClasses)
+                    else if (classes is string[] stableArr && (stableArr.Length <= 1 || element.HasStableClasses))
                     {
                         if (stableArr.Length == 1)
                         {
@@ -710,7 +764,8 @@ public sealed class SelectorIndex<T>
             }
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        // 同一个匹配循环供多种桶共用；内联会让 NativeAOT 在每个调用点复制整段过滤和匹配逻辑。
+        [MethodImpl(MethodImplOptions.NoInlining)]
         static void MatchSpan<TFilter>(ReadOnlySpan<Entry> entries, StyleElement element, PseudoStates states, PseudoElementKind pseudoElement,
             bool isRoot, bool isPlain, ulong attrNames, ulong ancestorAttrNames, List<Entry> result,
             ref HasMatchCache? hasCache, AncestorBloomFilter? ancestorBloom, ref TFilter filter, ref bool evaluatedHas)
@@ -722,10 +777,13 @@ public sealed class SelectorIndex<T>
                 // 先做只读索引项自身的检查，过滤器（解引用规则）放在其后
                 if ((states & e.RequiredStates) != e.RequiredStates) continue;
                 if (e.TargetPseudo != pseudoElement) continue;
-                if (e.RequiresRoot && !isRoot) continue;
-                if (e.RequiresNonClassAttr && isPlain) continue;
-                if (e.RequiredAttrBitIndex >= 0 && ((attrNames >> e.RequiredAttrBitIndex) & 1UL) == 0) continue;
-                if (e.RequiredAncestorAttrBitIndex >= 0 && ((ancestorAttrNames >> e.RequiredAncestorAttrBitIndex) & 1UL) == 0) continue;
+                if (e.NeedsElementChecks)
+                {
+                    if (e.RequiresRoot && !isRoot) continue;
+                    if (e.RequiresNonClassAttr && isPlain) continue;
+                    if (e.RequiredAttrBitIndex >= 0 && ((attrNames >> e.RequiredAttrBitIndex) & 1UL) == 0) continue;
+                    if (e.RequiredAncestorAttrBitIndex >= 0 && ((ancestorAttrNames >> e.RequiredAncestorAttrBitIndex) & 1UL) == 0) continue;
+                }
                 if (!filter.Accept(e.Value)) continue;
                 if (e.ExactBucketMatch)
                 {
@@ -734,17 +792,9 @@ public sealed class SelectorIndex<T>
                 }
                 if (ancestorBloom is not null && e.AncestorHashes.H0 != 0 && !ancestorBloom.MayContainAll(in e.AncestorHashes))
                     continue;
-                bool matched;
-                if (e.ContainsHas)
-                {
-                    hasCache ??= new HasMatchCache(); // 这次收集内的候选共享一个访问预算
-                    matched = SelectorMatcher.Matches(e.Selector, element, pseudoElement, hasCache, out bool hasEval);
-                    if (hasEval) evaluatedHas = true;
-                }
-                else
-                {
-                    matched = SelectorMatcher.Matches(e.Selector, element, pseudoElement, hasCache);
-                }
+                if (e.ContainsHas) hasCache ??= new HasMatchCache(); // 这次收集内的候选共享一个访问预算
+                bool matched = SelectorMatcher.MatchesIndexed(e.Selector, element, hasCache, out bool hasEval);
+                if (hasEval) evaluatedHas = true;
                 if (matched) result.Add(e);
             }
         }
@@ -764,7 +814,7 @@ public sealed class SelectorIndex<T>
     /// <summary>落入通配桶（每个元素都要检查）的选择器数，可用于诊断索引效率。</summary>
     public int UniversalCount => _normal.Universal.Count + _pseudo.Universal.Count;
 
-    /// <summary>冻结所有桶为只读 <see cref="FrozenDictionary{TKey, TValue}"/> 与平铺数组，加速后续大量查询。</summary>
+    /// <summary>冻结所有桶为只读索引与平铺数组，加速后续大量查询。</summary>
     internal void Freeze()
     {
         _normal.Freeze();
@@ -1054,7 +1104,9 @@ public sealed class SelectorIndex<T>
     public void Add(SelectorList list, T value)
     {
         if (list is null) throw new ArgumentNullException(nameof(list));
-        foreach (var s in list.Selectors) Add(s, value);
+        // IReadOnlyList 的接口枚举器会为每条规则分配；索引遍历仍按源码顺序登记。
+        var selectors = list.Selectors;
+        for (int i = 0, count = selectors.Count; i < count; i++) Add(selectors[i], value);
     }
 
     static void AddTo(Dictionary<string, List<Entry>> map, string key, Entry entry)

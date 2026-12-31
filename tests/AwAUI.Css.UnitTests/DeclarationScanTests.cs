@@ -4,6 +4,142 @@ namespace AwAUI.Css.UnitTests;
 
 public class DeclarationScanTests
 {
+    [Theory]
+    [InlineData(".one .two", "\r\n  ")]
+    [InlineData("a > #id", "")]
+    [InlineData(@".\31 st:hover", "\t\f")]
+    [InlineData(".a, .b", " /**/ ")]
+    public void Style_block_preserves_selector_and_nested_ranges(string selector, string gap)
+    {
+        string css = "\uFEFF\r\n" + selector + gap + "{ color:red; & .child\r\n { width: 2px } }";
+        var sheet = StyleSheet.Parse(css);
+        Assert.Empty(sheet.Diagnostics);
+        var rule = Assert.IsType<CssStyleRule>(Assert.Single(sheet.Rules));
+        Assert.Equal(selector, rule.SelectorText);
+        Assert.Equal(new SourcePosition(3, 2, 1), rule.PreludeRange.Start);
+        Assert.Equal(3 + selector.Length, rule.PreludeRange.End.Offset);
+        Assert.Equal(css.Length, rule.Range.End.Offset);
+        var child = Assert.IsType<CssStyleRule>(Assert.Single(rule.ChildRules));
+        Assert.Equal("& .child", child.SelectorText);
+        Assert.Equal(css.IndexOf('&'), child.Range.Start.Offset);
+        Assert.Equal(css.IndexOf('}') + 1, child.Range.End.Offset);
+    }
+
+    [Theory]
+    [InlineData("#123")]
+    [InlineData(":unsupported")]
+    [InlineData("a,")]
+    public void Invalid_selector_still_consumes_the_block_and_preserves_diagnostics(string selector)
+    {
+        const string tail = "{ b{color:green} } .ok{color:red}";
+        var compact = StyleSheet.Parse(selector + "    " + tail);
+        var general = StyleSheet.Parse(selector + "/**/" + tail);
+        Assert.NotEmpty(compact.Diagnostics);
+        Assert.Equal(general.Diagnostics.Select(d => d.Code), compact.Diagnostics.Select(d => d.Code));
+        Assert.Equal(".ok", Assert.IsType<CssStyleRule>(Assert.Single(compact.Rules)).SelectorText);
+        Assert.Equal(general.Rules[0].Range, compact.Rules[0].Range);
+    }
+
+    [Theory]
+    [InlineData("var(--Accent)")]
+    [InlineData("var(--a-2)")]
+    [InlineData("var(--a, rgb(2 3 4))")]
+    [InlineData("var( --a )")]
+    [InlineData(@"var(--\61 bc)")]
+    [InlineData("var(--é)")]
+    [InlineData("VAR(--A)")]
+    public void Variable_argument_text_and_offsets_match_general_tokenization(string value)
+    {
+        const string prefix = "\uFEFF\r\ncolor: ";
+        var d = Assert.Single(StyleSheet.ParseDeclarations(prefix + value + " !important;"));
+        var fn = Assert.IsType<CssFunction>(Assert.Single(d.Value));
+        var reference = Assert.IsType<CssFunction>(Assert.Single(CssComponentValue.ParseList(value)));
+        Assert.True(d.Important);
+        Assert.True(fn.IsClosed);
+        Assert.Equal(value, d.ValueText);
+        Assert.Equal(reference.Name, fn.Name);
+        Assert.Equal(reference.ToCss(), fn.ToCss());
+        Assert.Equal(new SourcePosition(prefix.Length, 2, 8), fn.Range.Start);
+        Assert.Equal(prefix.Length + value.Length, fn.Range.End.Offset);
+        Assert.Equal(reference.Arguments.Count, fn.Arguments.Count);
+        for (int i = 0; i < fn.Arguments.Count; i++)
+        {
+            Assert.Equal(prefix.Length + reference.Arguments[i].Range.Start.Offset, fn.Arguments[i].Range.Start.Offset);
+            Assert.Equal(prefix.Length + reference.Arguments[i].Range.End.Offset, fn.Arguments[i].Range.End.Offset);
+        }
+    }
+
+    [Theory]
+    [InlineData("width: 1px; height: 3px; opacity: 200%; top: -2px")]
+    [InlineData("; MiN-WiDth: 25%; bottom: 0; left: 9.5px; opacity: -.1")]
+    [InlineData("top: 2px; top: 3px; RIGHT: -5%; max-height: 14px")]
+    public void Simple_inline_writes_match_the_full_cascade(string text)
+    {
+        // 快路径以已经级联的样式为基础；根元素的 display 此时已经块级化。
+        var basis = Cascade.CascadeTestHelper.One("x {}", new El("x"));
+        Assert.True(CssInlineStyle.TryApplySimpleFast(basis, text, new StyleBuilder(), out var fast));
+        var full = Cascade.CascadeTestHelper.One("x { " + text + " }", new El("x"));
+        Assert.Equal(full.BoxGroup, fast.BoxGroup);
+        Assert.Equal(full.PositionGroup, fast.PositionGroup);
+        Assert.Equal(full.EffectsGroup, fast.EffectsGroup);
+        Assert.Equal(CssInlineStyle.ParseDeclarations(text).Select(d => d.ValueText), CssInlineStyle.Parse(text).Declarations.Select(d => d.ValueText));
+    }
+
+    [Theory]
+    [InlineData("width: 20px !important")]
+    [InlineData("top: 2px; left: 3/**/px")]
+    [InlineData(@"width: 2p\78")]
+    [InlineData("opacity: var(--opacity)")]
+    [InlineData("width: 1px; top: 2px; height: 3px; left: 4px; right: 5px")]
+    public void Non_simple_inline_falls_back_without_writing(string text)
+    {
+        var basis = ComputedStyle.Initial;
+        var builder = new StyleBuilder();
+        Assert.False(CssInlineStyle.TryApplySimpleFast(basis, text, builder, out var result));
+        Assert.Same(basis, result);
+        Assert.False(builder.AnyGroupOwned);
+    }
+
+    [Theory]
+    [InlineData("a\nb\n\nc\n")]
+    [InlineData("\uFEFFa\r\nb\r\n\fc\n")]
+    public void Range_line_hint_handles_forward_and_backward_lookups(string text)
+    {
+        var source = new CssSourceText(text);
+        var reference = new CssSourceText(text);
+        for (int start = source.Text.Length; start >= 0; start--)
+            for (int end = start; end <= source.Text.Length; end++)
+                Assert.Equal(new SourceRange(reference.GetPosition(start), reference.GetPosition(end)), source.GetRange(start, end));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\uFEFF")]
+    public void Single_line_inline_ranges_count_the_bom_only_in_offsets(string bom)
+    {
+        const string body = "color: red; margin: 2px 4px !important; width: bad";
+        var diagnostics = new List<CssDiagnostic>();
+        var style = CssInlineStyle.Parse(bom + body, diagnostics);
+        var margin = style.Declarations[1];
+        int start = body.IndexOf("2px", StringComparison.Ordinal);
+        Assert.Equal(new SourcePosition(start + bom.Length, 1, start + 1), margin.ValueRange.Start);
+        Assert.Equal(new SourcePosition(start + bom.Length + 7, 1, start + 8), margin.ValueRange.End);
+        Assert.Equal(4, style.Block.ImportantDeclarations.Count);
+        Assert.All(style.Block.ImportantDeclarations, d => Assert.Same(margin, d.Source));
+        Assert.Equal(style.Declarations[2].ValueRange, Assert.Single(diagnostics).Range);
+    }
+
+    [Fact]
+    public void Top_level_braces_must_stand_alone_except_in_custom_properties()
+    {
+        var only = Assert.Single(StyleSheet.ParseDeclarations("x: /**/ {a:b}  !important;"));
+        Assert.True(only.Important);
+        Assert.Equal("{a:b}", only.ValueText);
+        Assert.Empty(StyleSheet.ParseDeclarations("x: {a:b} tail;"));
+        Assert.Empty(StyleSheet.ParseDeclarations("x: head {a:b};"));
+        Assert.Equal("{a:b} tail", Assert.Single(StyleSheet.ParseDeclarations("--x: {a:b} tail;")).ValueText);
+    }
+
     [Fact]
     public void Declaration_boundaries_keep_original_offsets_and_custom_property_case()
     {

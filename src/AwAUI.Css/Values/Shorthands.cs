@@ -284,14 +284,17 @@ internal static partial class Shorthands
     public static bool Mask(IReadOnlyList<CssComponentValue> value, List<PropertyValue> output, CssPropertyId[] longhands)
     {
         var r = new ValueReader(value);
-        var images = new List<SpecifiedImage?>();
-        var positions = new List<string>();
-        var sizes = new List<string>();
-        var repeats = new List<string>();
-        var origins = new List<CssMaskOrigin>();
-        var clips = new List<CssMaskClip>();
-        var composites = new List<CssMaskComposite>();
-        var modes = new List<CssMaskMode>();
+        int length = r.CommaListLength();
+        if (length > 1024) return false;
+        int index = 0;
+        var images = new SpecifiedImage?[length];
+        var positions = new string[length];
+        var sizes = new string[length];
+        var repeats = new string[length];
+        var origins = new CssMaskOrigin[length];
+        var clips = new CssMaskClip[length];
+        var composites = new CssMaskComposite[length];
+        var modes = new CssMaskMode[length];
         bool dependent = false;
 
         while (true)
@@ -355,7 +358,7 @@ internal static partial class Shorthands
                 return false;
             }
 
-            if (!any || images.Count >= 1024) return false;
+            if (!any) return false;
 
             var origin = CssMaskOrigin.BorderBox;
             var clip = CssMaskClip.BorderBox;
@@ -388,15 +391,16 @@ internal static partial class Shorthands
             }
 
             dependent |= image?.IsContextDependent ?? false;
-            images.Add(image);
-            positions.Add(position ?? "0% 0%");
-            sizes.Add(size ?? "auto");
-            repeats.Add(repeat ?? "repeat");
-            origins.Add(origin);
-            clips.Add(clip);
-            composites.Add(composite ?? CssMaskComposite.Add);
-            modes.Add(mode ?? CssMaskMode.MatchSource);
+            images[index] = image;
+            positions[index] = position ?? "0% 0%";
+            sizes[index] = size ?? "auto";
+            repeats[index] = repeat ?? "repeat";
+            origins[index] = origin;
+            clips[index] = clip;
+            composites[index] = composite ?? CssMaskComposite.Add;
+            modes[index] = mode ?? CssMaskMode.MatchSource;
 
+            index++;
             if (r.AtEnd) break;
             if (!r.TryComma()) return false;
         }
@@ -404,20 +408,20 @@ internal static partial class Shorthands
         ImageList? computed = null;
         if (!dependent)
         {
-            var arr = new CssImage?[images.Count];
+            var arr = new CssImage?[images.Length];
             var ctx = BackgroundParsers.NeutralContext;
             for (int i = 0; i < arr.Length; i++) arr[i] = images[i]?.Compute(ctx);
             computed = arr.Length == 1 && arr[0] is null ? ImageList.None : new ImageList(arr);
         }
 
-        output.Add(new PropertyValue(longhands[0], new ImageListValue(images.ToArray(), computed)));
+        output.Add(new PropertyValue(longhands[0], new ImageListValue(images, computed)));
         output.Add(new PropertyValue(longhands[1], new PrecomputedValue<string>(string.Join(", ", positions))));
         output.Add(new PropertyValue(longhands[2], new PrecomputedValue<string>(string.Join(", ", sizes))));
         output.Add(new PropertyValue(longhands[3], new PrecomputedValue<string>(string.Join(", ", repeats))));
-        output.Add(new PropertyValue(longhands[4], new PrecomputedValue<CssList<CssMaskOrigin>>(new CssList<CssMaskOrigin>(origins.ToArray()))));
-        output.Add(new PropertyValue(longhands[5], new PrecomputedValue<CssList<CssMaskClip>>(new CssList<CssMaskClip>(clips.ToArray()))));
-        output.Add(new PropertyValue(longhands[6], new PrecomputedValue<CssList<CssMaskComposite>>(new CssList<CssMaskComposite>(composites.ToArray()))));
-        output.Add(new PropertyValue(longhands[7], new PrecomputedValue<CssList<CssMaskMode>>(new CssList<CssMaskMode>(modes.ToArray()))));
+        output.Add(new PropertyValue(longhands[4], new PrecomputedValue<CssList<CssMaskOrigin>>(new CssList<CssMaskOrigin>(origins))));
+        output.Add(new PropertyValue(longhands[5], new PrecomputedValue<CssList<CssMaskClip>>(new CssList<CssMaskClip>(clips))));
+        output.Add(new PropertyValue(longhands[6], new PrecomputedValue<CssList<CssMaskComposite>>(new CssList<CssMaskComposite>(composites))));
+        output.Add(new PropertyValue(longhands[7], new PrecomputedValue<CssList<CssMaskMode>>(new CssList<CssMaskMode>(modes))));
         return true;
 
         static CssMaskClip? MaskBox(string? k) => k switch

@@ -299,6 +299,10 @@ public static class CssInterpolation
         return Values.LengthPercentage.FromCalc(new CalcExpression.MinMax(false, new[] { ToExpression(v), new CalcExpression.Leaf(0, 0) }));
     }
 
+    // 与 Combine 的运算顺序、相同值短路和有限值钳制一致，避免物化两个零百分比。
+    internal static float LerpPixels(float a, float b, double p) =>
+        a.Equals(b) ? a : CalcMath.Finite(a * (1 - p) + b * p);
+
     internal static LengthPercentage LerpLength(LengthPercentage a, LengthPercentage b, double p, bool nonNegative)
     {
         if (a.Equals(b)) return a;
@@ -588,6 +592,20 @@ public static class CssInterpolation
         return r;
     }
 
+    internal static AwAUI.Color MixColor(in WideColor wa, in WideColor wb, double p)
+    {
+        // 这里只接收完全指定的 sRGB 颜色或其 Oklab 端点，没有缺失分量或极坐标色相。
+        // 保留 CssColorMath.Interpolate 的运算次序：先预乘，再用未钳制的 alpha 还原。
+        var a = CssColorMath.ConvertWide(wa, CssColorSpace.Oklab);
+        var b = CssColorMath.ConvertWide(wb, CssColorSpace.Oklab);
+        double alpha = Lerp(a.Alpha, b.Alpha, p);
+        double x = Lerp(a.C0 * a.Alpha, b.C0 * b.Alpha, p);
+        double y = Lerp(a.C1 * a.Alpha, b.C1 * b.Alpha, p);
+        double z = Lerp(a.C2 * a.Alpha, b.C2 * b.Alpha, p);
+        if (alpha != 0) { x /= alpha; y /= alpha; z /= alpha; }
+        return CssColorMath.ToSrgbClipped(CssColorSpace.Oklab, x, y, z, CalcMath.Clamp(alpha, 0, 1));
+    }
+
     internal static bool Color(CssColor a, CssColor b, double p, bool nonNegative, out CssColor result)
     {
         if (a.Equals(b))
@@ -599,9 +617,7 @@ public static class CssInterpolation
         {
             var wa = WideColor.FromSrgb(a.Value);
             var wb = WideColor.FromSrgb(b.Value);
-            var m = CssColorMath.Interpolate(wa, wb, p, CssColorSpace.Oklab, CssHueInterpolation.Shorter);
-            if (m.Alpha < 0 || m.Alpha > 1) m = new WideColor(m.Space, m.C0, m.C1, m.C2, CalcMath.Clamp(m.Alpha, 0, 1), m.Missing);
-            result = new CssColor(CssColorMath.ToSrgb(m));
+            result = new CssColor(MixColor(in wa, in wb, p));
             return true;
         }
         string text = "color-mix(in oklab, " + a + ", " + b + " " + ValueText.Percent((float)(p * 100)) + ")";

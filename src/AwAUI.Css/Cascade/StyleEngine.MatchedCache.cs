@@ -26,9 +26,9 @@ namespace AwAUI.Css.Cascade;
 // 样式表重新编译时整体清空。
 public sealed partial class StyleEngine
 {
-    const int InitialMatchedCacheSets = 64;   // 初始 64 组 × 4 路 = 256 槽（~2 KB），小树不浪费
-    const int MaxMatchedCacheSets = 1024;     // 上限 1024 组 × 4 路组相联 LRU = 4096 槽，兼顾明暗主题双态命中与低常驻堆占用
-    const int MatchedCacheWays = 4;
+    const int InitialMatchedCacheSets = 32;   // 初始 32 组 × 8 路 = 256 槽（~2 KB），小树不浪费
+    const int MaxMatchedCacheSets = 512;     // 上限 512 组 × 8 路组相联 LRU = 4096 槽，兼顾明暗主题双态命中与低常驻堆占用
+    const int MatchedCacheWays = 8;
     const int RootMatchedCacheSize = 8;  // 根元素独立 8 槽 LRU，防止被任意后代元素碰撞驱逐
     const int RootMatchedSlotSentinel = int.MaxValue;
 
@@ -165,6 +165,8 @@ public sealed partial class StyleEngine
             ref readonly var b = ref blocks[order[i]];
             h = unchecked((h ^ (uint)RuntimeHelpers.GetHashCode(b.Declarations)) * 16777619u ^ (uint)((b.Level << 8) | b.OriginRank));
         }
+        // 先混合高位再取组下标，避免低位相近的声明、父分组在小表中相互驱逐。
+        h ^= h >> 16;
         _lastMatchedHash = h;
         return (int)(h & (uint)(_matchedCacheSets - 1)) * MatchedCacheWays;
     }
@@ -172,7 +174,7 @@ public sealed partial class StyleEngine
     bool EntryMatches(MatchedEntry e, ComputedStyle parent, bool isRoot, byte dirHint)
     {
         int count = _blockCount;
-        if ((!isRoot && e.Hash != _lastMatchedHash) || e.IsRoot != isRoot || e.DirHint != dirHint
+        if (e.IsRoot != isRoot || e.DirHint != dirHint
             || e.EvaluatedHas != _evaluatedHas || e.BlockCount != count) return false;
         if (!ReferenceEquals(e.Parent, parent))
         {
@@ -186,6 +188,12 @@ public sealed partial class StyleEngine
             if (!keys[i].Matches(in blocks[order[i]])) return false;
         return true;
     }
+
+    // 只在最大表满组时探测。取主索引之外的高位确定奇数步长，避免主组冲突的
+    // 所有键又挤进同一个相邻组。查找和存入顺序相同，组内没有空洞。
+    const int ExtraProbes = 2;
+    int NextMatchedSet(int start) => (start + ((int)(_lastMatchedHash >> 16) | 1) * MatchedCacheWays)
+        & (MaxMatchedCacheSets * MatchedCacheWays - 1);
 
     /// <summary>槽位组中是否有与当前匹配结果和父样式相同的项；命中时按 LRU 提升到组首。</summary>
     ComputedStyle? MatchedCacheLookup(int slot, ComputedStyle parent, bool isRoot, byte dirHint)
@@ -204,20 +212,25 @@ public sealed partial class StyleEngine
             start = slot;
             count = MatchedCacheWays;
         }
-        for (int i = 0; i < count; i++)
+        for (int probe = 0; ; probe++)
         {
-            var e = table[start + i];
-            if (e is null) return null;
-            if (!EntryMatches(e, parent, isRoot, dirHint)) continue;
-            if (i > 0)
+            for (int i = 0; i < count; i++)
             {
-                for (int j = i; j > 0; j--) table[start + j] = table[start + j - 1];
-                table[start] = e;
+                var e = table[start + i];
+                if (e is null) return null;
+                if (!isRoot && e.Hash != _lastMatchedHash) continue;
+                if (!EntryMatches(e, parent, isRoot, dirHint)) continue;
+                if (i > 0)
+                {
+                    for (int j = i; j > 0; j--) table[start + j] = table[start + j - 1];
+                    table[start] = e;
+                }
+                _lastHit = e;
+                return e.Result;
             }
-            _lastHit = e;
-            return e.Result;
+            if (isRoot || probe == ExtraProbes || _matchedCacheSets != MaxMatchedCacheSets) return null;
+            start = NextMatchedSet(start);
         }
-        return null;
     }
 
     void MatchedCacheStore(int slot, ComputedStyle parent, bool isRoot, byte dirHint, ComputedStyle result)
@@ -234,8 +247,8 @@ public sealed partial class StyleEngine
         }
         else
         {
-            // 按需扩容（64 → 256 → 1024 组）：重哈希保留既有热项，避免扩容瞬间冷启动风暴
-            if (_matchedCachePopulated >= _matchedCacheSets * 2 && _matchedCacheSets < MaxMatchedCacheSets)
+            // 按需扩容（32 → 128 → 512 组）：重哈希保留既有热项，避免扩容瞬间冷启动风暴
+            if (_matchedCachePopulated >= _matchedCache.Length / 2 && _matchedCacheSets < MaxMatchedCacheSets)
             {
                 var oldTable = _matchedCache;
                 int newSets = Math.Min(_matchedCacheSets * 4, MaxMatchedCacheSets);
@@ -265,6 +278,15 @@ public sealed partial class StyleEngine
             table = _matchedCache;
             start = slot;
             count = MatchedCacheWays;
+            if (_matchedCacheSets == MaxMatchedCacheSets && table[slot + count - 1] is not null)
+            {
+                int candidate = slot;
+                for (int probe = 0; probe < ExtraProbes; probe++)
+                {
+                    candidate = NextMatchedSet(candidate);
+                    if (table[candidate + count - 1] is null) { start = candidate; break; }
+                }
+            }
         }
         // 若组末将被驱逐，原地复用其 MatchedEntry 与 BlockKey[] 缓冲，避免缓存未命中时持续分配
         var entry = table[start + count - 1];

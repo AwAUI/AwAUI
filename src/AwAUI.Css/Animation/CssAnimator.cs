@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using AwAUI.Css.Cascade;
 using AwAUI.Css.Selectors;
 using AwAUI.Css.Values;
@@ -41,11 +42,11 @@ public sealed class CssAnimator
     readonly StyleEngine _engine;
     readonly CascadeLevelSink _levels = new();
     readonly List<KeyValuePair<CssPropertyId, AnimatedValue>> _values = new();
-    readonly Dictionary<CssPropertyId, AnimatedValue> _current = new();
+    ushort[]? _compositionSlots;
     readonly Dictionary<string, CustomPropertyValue> _currentCustom = new(StringComparer.Ordinal);
     readonly Dictionary<CssList<string>, TransitionPlan> _plans = new();
     readonly List<CssPropertyId> _candidates = new();
-    readonly HashSet<CssPropertyId> _candidateSet = new();
+    LonghandSet _candidateSet;
     const int MaxCachedPlans = 256;
 
     public CssAnimator(StyleEngine engine) => _engine = engine ?? throw new ArgumentNullException(nameof(engine));
@@ -215,7 +216,7 @@ public sealed class CssAnimator
         if (newlyRendered)
             before = canTransition && _engine.HasStartingStyle(element, pseudoElement) ? _engine.ResolveStartingStyle(element, parentStyle, pseudoElement) : null;
         else if (st.Base is { } oldBase)
-            before = canTransition && st.Animations.Count > 0
+            before = canTransition && st.AnimationCount > 0
                 ? ComputeAnimated(st, oldBase, now, null, null, includeTransitions: false, recordAnimatedProperties: false)
                 : oldBase;
         else
@@ -241,7 +242,11 @@ public sealed class CssAnimator
         st.Base = baseStyle;
         UpdateAnimations(st, baseStyle, now, events);
         var afterChange = ComputeAnimated(st, baseStyle, now, events, null, includeTransitions: false, recordAnimatedProperties: canTransition);
-        if (canTransition) UpdateTransitions(st, before, afterChange, baseStyle, now, events);
+        if (canTransition)
+        {
+            UpdateTransitions(st, before, afterChange, baseStyle, now, events);
+            st.TransitionMask = SharedTransitionMask(st.Transitions);
+        }
         var final = st.Transitions.Count == 0 ? afterChange : ComputeAnimated(st, baseStyle, now, null, events, includeTransitions: true, recordAnimatedProperties: false);
 
         if (final.Display == CssDisplay.None)
@@ -272,19 +277,29 @@ public sealed class CssAnimator
     {
         if (state is null) throw new ArgumentNullException(nameof(state));
         if (state.Base is not { } baseStyle) throw new InvalidOperationException("状态还没有经过 Resolve。");
-        var final = ComputeAnimated(state, baseStyle, now, events, events, includeTransitions: true, recordAnimatedProperties: false);
+        var final = state.TransitionMask != 0 && state.Transitions.Count <= 2 && state.AnimationCount == 0 && state.AboveTransition.Count == 0
+            ? TickShort(state, baseStyle, now, events)
+            : ComputeAnimated(state, baseStyle, now, events, events, includeTransitions: true, recordAnimatedProperties: false);
         state.Final = final;
         return final;
     }
 
     /// <summary>
     /// 推进时间轴并直接返回常用动画值。单个 replace 动画的透明度、宽高、背景色与 transform 可跳过完整样式构造。
-    /// 多动画、过渡和其他属性沿用 <see cref="Tick"/>。帧内只调用二者之一；事件仍按元素独立派发。
+    /// 常用长属性的纯过渡也可延迟物化；多动画、混合合成和其他属性沿用 <see cref="Tick"/>。帧内只调用二者之一；事件仍按元素独立派发。
     /// </summary>
     public CssAnimationValues TickValues(CssAnimationState state, double now, List<CssAnimationEvent>? events)
     {
         ArgumentNullException.ThrowIfNull(state);
-        if (state.Base is not { } basis || state.Transitions.Count != 0 || state.Animations.Count != 1
+        return state.Base is { } basis && CanSampleTransitions(state)
+            ? TickTransitionValues(state, basis, now, events)
+            : TickKeyframeValues(state, now, events);
+    }
+
+    // 纯过渡不需要关键帧采样器的大栈帧与局部变量清零。
+    CssAnimationValues TickKeyframeValues(CssAnimationState state, double now, List<CssAnimationEvent>? events)
+    {
+        if (state.Base is not { } basis || state.Transitions.Count != 0 || state.AnimationCount != 1
             || state.Animations[0] is not { Composite: CssCompositeOperation.Replace, Keyframes: { CanSampleValues: true } kf } a)
             return new CssAnimationValues(Tick(state, now, events));
 
@@ -345,12 +360,74 @@ public sealed class CssAnimator
         return result;
     }
 
+    const byte OpacityMask = 1, TransformMask = 2, ForegroundMask = 4, BackgroundMask = 8, WidthMask = 16, HeightMask = 32;
+
+    static bool CanSampleTransitions(CssAnimationState state) => state.TransitionMask != 0
+        && (state.TransitionMask & ForegroundMask) == 0 && state.AnimationCount == 0 && state.AboveTransition.Count == 0;
+
+    // UI 仅对合成属性使用现有二维叶子路径；尺寸和背景的失效仍由正常样式管线处理。
+    internal static bool CanCompositeTransition(CssAnimationState state)
+    {
+        if ((state.TransitionMask & ~(OpacityMask | TransformMask)) != 0 || !CanSampleTransitions(state)) return false;
+        // none 或 3D 端点可能改变层叠上下文；直接走 Tick，避免延迟后立刻构造样式。
+        if ((state.TransitionMask & TransformMask) == 0) return true;
+        var t = state.Transitions[0];
+        if (t.Id != CssPropertyId.Transform) t = state.Transitions[1];
+        var from = t.Start.AsClass<CssTransformList>();
+        var to = t.End.AsClass<CssTransformList>();
+        return !from.IsNone && !to.IsNone && !TransformInterpolation.Is3D(from) && !TransformInterpolation.Is3D(to);
+    }
+
+    CssAnimationValues TickTransitionValues(CssAnimationState state, ComputedStyle basis, double now, List<CssAnimationEvent>? events)
+    {
+        float opacity = basis.Opacity;
+        var width = basis.Width;
+        var height = basis.Height;
+        var color = basis.BackgroundColor;
+        var from = basis.Transform;
+        CssTransformList? to = null;
+        double progress = 0;
+        var tracks = state.Transitions;
+        int count = tracks.Count;
+        for (int i = 0; i < tracks.Count; i++)
+        {
+            var t = tracks[i];
+            var phase = AdvanceTransition(state, t, now, events, out double p);
+            if (phase == AnimationPhase.After)
+            {
+                tracks.RemoveAt(i--);
+                continue;
+            }
+            if (t.Id == CssPropertyId.Transform)
+            {
+                from = t.Start.AsClass<CssTransformList>();
+                progress = p;
+                // Even at progress 0/1, active transform interpolation can change the function list.
+                if (phase == AnimationPhase.Active) to = t.End.AsClass<CssTransformList>();
+                continue;
+            }
+            var v = phase == AnimationPhase.Before ? t.Start : Interpolate(t, p);
+            switch (t.Id)
+            {
+                case CssPropertyId.Opacity: opacity = v.AsFloat(); break;
+                case CssPropertyId.Width: width = v.AsSize(); break;
+                case CssPropertyId.Height: height = v.AsSize(); break;
+                case CssPropertyId.BackgroundColor: color = v.AsColor(); break;
+            }
+        }
+        if (count != tracks.Count) state.TransitionMask = SharedTransitionMask(tracks);
+        var result = new CssAnimationValues(basis, opacity, width, height, color, from, to, progress);
+        if (tracks.Count == 0) state.Final = basis;
+        else state.DeferValues(result);
+        return result;
+    }
+
     // 与 Tick 共用时间轴、事件与插值；即使帧内切回普通路径，也不重复采样。
     internal ComputedStyle? TickTranslation(CssAnimationState state, double now, List<CssAnimationEvent> events,
         out CssTransformList? translation)
     {
         translation = null;
-        if (state.Base is not { } basis || state.Transitions.Count != 0 || state.Animations.Count != 1
+        if (state.Base is not { } basis || state.Transitions.Count != 0 || state.AnimationCount != 1
             || state.Animations[0] is not { Composite: CssCompositeOperation.Replace, Keyframes: { IsFastComposited: true } kf } a
             || kf.Tracks.Length != 1 || kf.Tracks[0].Id != CssPropertyId.Transform)
             return Tick(state, now, events);
@@ -366,9 +443,10 @@ public sealed class CssAnimator
     {
         if (state is null) throw new ArgumentNullException(nameof(state));
         foreach (var a in state.Animations) CancelAnimation(state, a, now, events);
-        state.Animations.Clear();
+        state.Animations = [];
         foreach (var t in state.Transitions) CancelTransition(state, t, now, events);
         state.Transitions.Clear();
+        state.TransitionMask = 0;
     }
 
     /// <summary>
@@ -405,13 +483,14 @@ public sealed class CssAnimator
         int gen = _engine.CompileGeneration;
         bool keyframesChanged = st.KeyframesGeneration != gen;
         st.KeyframesGeneration = gen;
-        if (names.Count == 0 && st.Animations.Count == 0) return;
+        if (names.Count == 0 && st.AnimationCount == 0) return;
 
         var old = st.Animations;
         // 单动画原位更新，不为每个元素每次重算创建标记数组和替换列表。
-        bool single = old.Count == 1 && names.Count == 1 && names[0] == old[0].Name;
-        var used = old.Count == 0 || single ? null : new bool[old.Count];
-        var list = single ? old : new List<RunningAnimation>(names.Count);
+        bool single = old.Length == 1 && names.Count == 1 && names[0] == old[0].Name;
+        var used = old.Length == 0 || single ? null : new bool[old.Length];
+        RunningAnimation[]? updated = null;
+        int count = 0;
         for (int i = 0; i < names.Count; i++)
         {
             var name = names[i];
@@ -419,7 +498,7 @@ public sealed class CssAnimator
             var keyframes = _engine.FindKeyframes(name);
             if (keyframes is null) continue;
             RunningAnimation? anim = single ? old[0] : null;
-            for (int k = 0; anim is null && k < old.Count; k++)
+            for (int k = 0; anim is null && k < old.Length; k++)
             {
                 if (used![k] || !string.Equals(old[k].Name, name, StringComparison.Ordinal)) continue;
                 used[k] = true;
@@ -456,22 +535,24 @@ public sealed class CssAnimator
             anim.Easing = Repeat(style.AnimationTimingFunction, i, CssEasingFunction.Ease);
             anim.Composite = (CssCompositeOperation)(byte)Repeat(style.AnimationComposition, i, CssAnimationComposition.Replace);
             if (single) return;
-            list.Add(anim);
+            updated ??= new RunningAnimation[names.Count];
+            updated[count++] = anim;
         }
         if (single)
         {
             // 同名规则由于 @media 或样式表变化不再可用。
             CancelAnimation(st, old[0], now, events);
-            old.Clear();
+            st.Animations = [];
             return;
         }
         if (used is not null)
         {
-            for (int k = 0; k < old.Count; k++)
+            for (int k = 0; k < old.Length; k++)
                 if (!used[k]) CancelAnimation(st, old[k], now, events);
         }
-        st.Animations.Clear();
-        st.Animations.AddRange(list);
+        // none 或未匹配到 @keyframes 的名称不进入运行列表。
+        if (updated is not null && count != updated.Length) Array.Resize(ref updated, count);
+        st.Animations = updated ?? [];
     }
 
     static T Repeat<T>(CssList<T> list, int i, T fallback) => list.Count == 0 ? fallback : list.GetRepeated(i);
@@ -557,6 +638,8 @@ public sealed class CssAnimator
 
     void AnimationEvents(CssAnimationState st, RunningAnimation a, in TimingInfo t, in Sample s, List<CssAnimationEvent>? events)
     {
+        // 阶段和迭代都未变时不会产生事件，无须计算事件区间或回写轨道。
+        if (a.LastPhase == s.Phase && a.LastIteration == s.Iteration) return;
         var prev = a.LastPhase;
         var cur = s.Phase;
         a.LastPhase = cur;
@@ -658,6 +741,23 @@ public sealed class CssAnimator
     TransformSampleEntry[]? _transformCache;
     bool _transformCacheUsed;
 
+    // 纯过渡按属性数选槽，命中还需相同的属性集合、基础样式和采样值。
+    // 直接对照上次的不可变结果，避免为每个槽复制一份 AnimatedValue 列表。
+    struct TransitionSample
+    {
+        public ComputedStyle? Basis, Result;
+        public int Mask;
+    }
+
+    [InlineArray(4)]
+    struct TransitionSamples { TransitionSample _first; }
+    TransitionSamples _transitionSamples;
+    bool _transitionSamplesUsed;
+
+    // 反转会在同一时刻交替采样旧轨道和新轨道，按阶段各保留最近两项。
+    TransformSampleEntry[]? _transitionTransforms;
+    bool _transitionTransformsUsed;
+
     /// <summary>清空本帧用于同值兄弟共享的临时插值缓存，避免动画结束后保留任何样式引用。</summary>
     public void ClearFrameCaches()
     {
@@ -665,6 +765,17 @@ public sealed class CssAnimator
         {
             Array.Clear(_transformCache, 0, _transformCache.Length);
             _transformCacheUsed = false;
+        }
+        if (_transitionTransformsUsed)
+        {
+            Array.Clear(_transitionTransforms!);
+            _transitionTransformsUsed = false;
+        }
+        if (_transitionSamplesUsed)
+        {
+            _transitionSamples = default;
+            _values.Clear(); // 直接采样路径的暂存列表也可能持有变换或延迟颜色。
+            _transitionSamplesUsed = false;
         }
         if (_shared.Endpoints is not null) _shared = default;
         if (_frameEndpoints is not null)
@@ -681,14 +792,18 @@ public sealed class CssAnimator
         // 512 槽 2 路组相联（256 组 × 2 路），消除 20+ 相位兄弟动画在 64 槽直接映射下的生日悖论乒乓驱逐
         var cache = _transformCache ??= new TransformSampleEntry[512];
         _transformCacheUsed = true;
-        uint h = unchecked((uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(from) * 2654435761u
-            ^ (uint)System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(to) * 2246822519u
+        uint h = unchecked((uint)RuntimeHelpers.GetHashCode(from) * 2654435761u
+            ^ (uint)RuntimeHelpers.GetHashCode(to) * 2246822519u
             ^ (uint)BitConverter.DoubleToInt64Bits(eased).GetHashCode() * 3266489917u);
         int baseSlot = (int)((h >> 23) & 255u) << 1;
-        ref var e0 = ref cache[baseSlot];
+        return InterpolateTransform(ref cache[baseSlot], ref cache[baseSlot + 1], from, to, eased);
+    }
+
+    static CssTransformList InterpolateTransform(ref TransformSampleEntry e0, ref TransformSampleEntry e1,
+        CssTransformList from, CssTransformList to, double eased)
+    {
         if (ReferenceEquals(e0.From, from) && ReferenceEquals(e0.To, to) && e0.Progress.Equals(eased) && e0.Result is not null)
             return e0.Result;
-        ref var e1 = ref cache[baseSlot + 1];
         if (ReferenceEquals(e1.From, from) && ReferenceEquals(e1.To, to) && e1.Progress.Equals(eased) && e1.Result is not null)
             return e1.Result;
         var res = TransformInterpolation.Interpolate(from, to, eased);
@@ -706,7 +821,24 @@ public sealed class CssAnimator
     {
         if (recordAnimatedProperties) st.AnimatedProperties.Clear();
 
-        if (st.Animations.Count == 1 && (!includeTransitions || st.Transitions.Count == 0))
+        if (st.AnimationCount == 0)
+        {
+            if (!includeTransitions || st.Transitions.Count == 0) return baseStyle;
+            int mask = st.TransitionMask;
+            if (mask != 0)
+            {
+                // 每个长属性至多一个过渡，无须经过动画合成索引。事件、结束和覆盖仍逐元素处理。
+                int count = st.Transitions.Count;
+                _values.Clear();
+                ApplyTransitions(st, now, transitionEvents, direct: true);
+                // 已结束或被覆盖的属性没有写入 _values，不能以原集合复用。
+                return _values.Count == count
+                    ? ApplyTransitionSample(baseStyle, mask)
+                    : _engine.ApplyComputedValues(baseStyle, _values);
+            }
+        }
+
+        if (st.AnimationCount == 1 && (!includeTransitions || st.Transitions.Count == 0))
         {
             var a0 = st.Animations[0];
             if (a0.Composite == CssCompositeOperation.Replace && a0.Keyframes is { } kf0)
@@ -718,20 +850,22 @@ public sealed class CssAnimator
             }
         }
 
-        _current.Clear();
+        _values.Clear();
         _currentCustom.Clear();
         foreach (var a in st.Animations) ApplyAnimation(st, a, baseStyle, now, animationEvents, recordAnimatedProperties);
-        if (includeTransitions && st.Transitions.Count > 0) ApplyTransitions(st, baseStyle, now, transitionEvents);
-        if (_current.Count == 0 && _currentCustom.Count == 0) return baseStyle;
+        if (includeTransitions && st.Transitions.Count > 0) ApplyTransitions(st, now, transitionEvents, direct: false);
+        if (_values.Count == 0 && _currentCustom.Count == 0) return baseStyle;
 
         // font-size、line-height 与自定义属性在级联中途替换（其他属性的计算依赖它们）
         EarlyAnimatedValues? early = null;
-        _values.Clear();
-        foreach (var kv in _current)
+        // 合成结束后才移走早期值，其他属性仍保持首次写入顺序。
+        for (int i = _values.Count - 1; i >= 0; i--)
         {
+            ref readonly var kv = ref System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_values)[i];
             if (kv.Key == CssPropertyId.FontSize) (early ??= new EarlyAnimatedValues()).FontSize = kv.Value.AsFloat();
             else if (kv.Key == CssPropertyId.LineHeight) (early ??= new EarlyAnimatedValues()).LineHeight = kv.Value.AsLineHeight();
-            else _values.Add(kv);
+            else continue;
+            _values.RemoveAt(i);
         }
         if (_currentCustom.Count > 0)
         {
@@ -743,6 +877,66 @@ public sealed class CssAnimator
             s0 = _engine.ResolveForAnimation(element, st.Parent, st.Pseudo, false, null, early);
         return _engine.ApplyComputedValues(s0, _values);
     }
+
+    static byte SharedTransitionMask(List<RunningTransition> transitions)
+    {
+        if (transitions.Count > 4) return 0;
+        byte mask = 0;
+        for (int i = 0; i < transitions.Count; i++)
+        {
+            var t = transitions[i];
+            if (t.Custom is not null) return 0;
+            switch (t.Id)
+            {
+                case CssPropertyId.Opacity: mask |= OpacityMask; break;
+                case CssPropertyId.Transform: mask |= TransformMask; break;
+                case CssPropertyId.Color: mask |= ForegroundMask; break;
+                case CssPropertyId.BackgroundColor: mask |= BackgroundMask; break;
+                case CssPropertyId.Width: mask |= WidthMask; break;
+                case CssPropertyId.Height: mask |= HeightMask; break;
+                default: return 0;
+            }
+        }
+        return mask;
+    }
+
+    ComputedStyle ApplyTransitionSample(ComputedStyle basis, int mask)
+    {
+        ref var sample = ref _transitionSamples[_values.Count - 1];
+        if (sample.Mask == mask && ReferenceEquals(sample.Basis, basis)
+            && sample.Result is { } cached && MatchesSample(cached)) return cached;
+        return RememberSample(ref sample, basis, mask, _engine.ApplyComputedValues(basis, _values));
+    }
+
+    ComputedStyle RememberSample(ref TransitionSample sample, ComputedStyle basis, int mask, ComputedStyle result)
+    {
+        sample.Basis = basis;
+        sample.Result = result;
+        sample.Mask = mask;
+        _transitionSamplesUsed = true;
+        return result;
+    }
+
+    bool MatchesSample(ComputedStyle style)
+    {
+        for (int i = 0; i < _values.Count; i++)
+        {
+            var kv = _values[i];
+            if (!MatchesValue(style, kv.Key, kv.Value)) return false;
+        }
+        return true;
+    }
+
+    static bool MatchesValue(ComputedStyle style, CssPropertyId id, in AnimatedValue value) => id switch
+    {
+        CssPropertyId.Opacity => style.Opacity == value.AsFloat(),
+        CssPropertyId.Transform => style.Transform.Equals(value.AsClass<CssTransformList>()),
+        CssPropertyId.Color => style.Color.Equals(value.AsColor()),
+        CssPropertyId.BackgroundColor => style.BackgroundColor.Equals(value.AsColor()),
+        CssPropertyId.Width => style.Width.Equals(value.AsSize()),
+        CssPropertyId.Height => style.Height.Equals(value.AsSize()),
+        _ => false,
+    };
 
     ComputedStyle ComputeSingleReplace(CssAnimationState st, RunningAnimation a, CssKeyframes kf, ComputedStyle baseStyle, double now,
         List<CssAnimationEvent>? events, bool recordAnimatedProperties)
@@ -898,6 +1092,24 @@ public sealed class CssAnimator
         return true;
     }
 
+    // 只为多动画/非简单合成创建反向索引。每次从空的 _values 开始，检查槽位和键
+    // 就能排除上一次采样留下的下标，无需逐帧清空整张表，也不再复制已合成的值。
+    int CurrentIndex(CssPropertyId id)
+    {
+        int i = _compositionSlots is null ? 0 : _compositionSlots[(int)id];
+        return i < _values.Count && _values[i].Key == id ? i : -1;
+    }
+
+    void SetCurrent(CssPropertyId id, int index, in AnimatedValue value)
+    {
+        if (index >= 0) _values[index] = new(id, value);
+        else
+        {
+            (_compositionSlots ??= new ushort[CssProperties.LonghandCount])[(int)id] = (ushort)_values.Count;
+            _values.Add(new(id, value));
+        }
+    }
+
     void ApplyAnimation(CssAnimationState st, RunningAnimation a, ComputedStyle baseStyle, double now, List<CssAnimationEvent>? events,
         bool recordAnimatedProperties)
     {
@@ -913,15 +1125,25 @@ public sealed class CssAnimator
         var tracks = kf.Tracks;
         var interpolateSize = baseStyle.InterpolateSize;
         bool checkAbove = st.AboveAnimation.Count > 0;
+        // 每个动画对同一长属性只有一条轨道。首个替换动画没有更早的合成值，
+        // 缺失端点直接从基础样式取，无须先读取每个底值再丢弃。
+        bool firstReplace = _values.Count == 0 && a.Composite == CssCompositeOperation.Replace && kf.IsSimpleReplace;
         for (int i = 0; i < tracks.Length; i++)
         {
             ref readonly var track = ref tracks[i];
             var id = track.Id;
             if (checkAbove && st.AboveAnimation.Contains(id)) continue;
             if (recordAnimatedProperties) st.AnimatedProperties.Add(id);
-            var underlying = _current.TryGetValue(id, out var u) ? u : AnimationDispatch.GetAnimatedValue(baseStyle, id);
+            if (firstReplace)
+            {
+                var replacement = SampleTrackReplace(a, track.Frames, id, baseStyle, interpolateSize, in s);
+                if (replacement.HasValue) SetCurrent(id, -1, in replacement);
+                continue;
+            }
+            int index = CurrentIndex(id);
+            var underlying = index >= 0 ? _values[index].Value : AnimationDispatch.GetAnimatedValue(baseStyle, id);
             var value = SampleProperty(a, track.Frames, id, in underlying, interpolateSize, in s);
-            if (value.HasValue) _current[id] = value;
+            if (value.HasValue) SetCurrent(id, index, value);
         }
         foreach (var name in kf.CustomProperties)
         {
@@ -1310,11 +1532,13 @@ public sealed class CssAnimator
         Begin(st, id, custom, in current, in after, in current, 1, now, delay, duration, easing, disc, interpolateSize);
     }
 
-    static void Begin(CssAnimationState st, CssPropertyId id, string? custom, in AnimatedValue start, in AnimatedValue end, in AnimatedValue reversingAdjustedStart, double factor,
+    void Begin(CssAnimationState st, CssPropertyId id, string? custom, in AnimatedValue start, in AnimatedValue end, in AnimatedValue reversingAdjustedStart, double factor,
         double styleChangeTime, double delay, double duration, CssEasingFunction easing, bool discrete, CssInterpolateSize interpolateSize)
     {
         st.Transitions.Add(new RunningTransition(id, custom)
         {
+            ColorSlot = id is CssPropertyId.Color or CssPropertyId.BackgroundColor && !discrete
+                ? PrepareColors(start.AsColor(), end.AsColor()) : (byte)0,
             Start = start,
             End = end,
             ReversingAdjustedStart = reversingAdjustedStart,
@@ -1338,6 +1562,8 @@ public sealed class CssAnimator
             discrete = true;
             return allowDiscrete;
         }
+        // 合法的透明度和颜色总能插值；变换的分解失败由插值器内部离散处理。无需先计算一次中点。
+        if (id is CssPropertyId.Transform or CssPropertyId.Opacity or CssPropertyId.Color or CssPropertyId.BackgroundColor) return true;
         if (AnimationDispatch.IsInterpolable(id) && CssInterpolation.TryInterpolateCore(id, in a, in b, 0.5, interpolateSize, out _)) return true;
         discrete = true;
         return allowDiscrete && CssProperties.Get(id).Animatable != CssAnimatable.No;
@@ -1350,10 +1576,10 @@ public sealed class CssAnimator
         if (active <= 0) return t.Start;
         if (t.Duration <= 0 || active >= t.Duration) return t.End;
         double p = t.Easing.Evaluate(active / t.Duration);
-        return Interpolate(t, p);
+        return Interpolate(t, p, beforeChange: true);
     }
 
-    AnimatedValue Interpolate(RunningTransition t, double p)
+    AnimatedValue Interpolate(RunningTransition t, double p, bool beforeChange = false)
     {
         if (t.Custom is not null)
         {
@@ -1363,32 +1589,150 @@ public sealed class CssAnimator
             return AnimatedValue.FromClass(r);
         }
         if (t.Discrete) return CssInterpolation.Discrete(t.Id, in t.Start, in t.End, p);
+        if (t.Id == CssPropertyId.Opacity)
+        {
+            CssInterpolation.Alpha(t.Start.AsFloat(), t.End.AsFloat(), p, false, out float opacity);
+            return new AnimatedValue(opacity);
+        }
+        if (t.ColorSlot != 0) return SampleColors(t, p);
+        if (t.Id == CssPropertyId.Transform)
+        {
+            var cache = _transitionTransforms ??= new TransformSampleEntry[4];
+            _transitionTransformsUsed = true;
+            int slot = beforeChange ? 2 : 0;
+            return AnimatedValue.FromClass(InterpolateTransform(ref cache[slot], ref cache[slot + 1],
+                t.Start.AsClass<CssTransformList>(), t.End.AsClass<CssTransformList>(), p));
+        }
+        if (t.Id is CssPropertyId.Width or CssPropertyId.Height)
+        {
+            var a = t.Start.AsSize();
+            var b = t.End.AsSize();
+            if (a.IsLengthPercentage && b.IsLengthPercentage && a.Value.IsFixed && b.Value.IsFixed)
+                return new AnimatedValue(SizeValue.FromPx(Math.Max(0, CssInterpolation.LerpPixels(a.Value.Length, b.Value.Length, p))));
+        }
         CssInterpolation.Interpolate(t.Id, in t.Start, in t.End, p, t.InterpolateSize, out var v);
         return v;
     }
 
-    void ApplyTransitions(CssAnimationState st, ComputedStyle baseStyle, double now, List<CssAnimationEvent>? events)
+    // 每个 animator 只为实际出现的纯色过渡准备有限数量的端点。槽可被覆盖，
+    // 因此每次使用前仍校验两个原色；不保留元素、样式或依赖 currentColor 的表达式。
+    struct ColorEndpoints
     {
+        public Color From, To;
+        public WideColor A, B;
+        public double Progress;
+        public Color Result;
+    }
+
+    ColorEndpoints[]? _colors;
+    int _nextColor;
+
+    byte PrepareColors(CssColor from, CssColor to)
+    {
+        if (from.DeferredExpr is not null || to.DeferredExpr is not null || from.Equals(to)) return 0;
+        var colors = _colors ??= new ColorEndpoints[8];
+        for (int i = 0; i < colors.Length; i++)
+            if (colors[i].From.Equals(from.Value) && colors[i].To.Equals(to.Value)) return (byte)(i + 1);
+        int slot = _nextColor;
+        _nextColor = (slot + 1) % colors.Length;
+        colors[slot] = new ColorEndpoints
+        {
+            From = from.Value, To = to.Value,
+            A = CssColorMath.ConvertWide(WideColor.FromSrgb(from.Value), CssColorSpace.Oklab),
+            B = CssColorMath.ConvertWide(WideColor.FromSrgb(to.Value), CssColorSpace.Oklab),
+            Progress = double.NaN,
+        };
+        return (byte)(slot + 1);
+    }
+
+    AnimatedValue SampleColors(RunningTransition t, double p)
+    {
+        if (_colors is not null)
+        {
+            ref var pair = ref _colors[t.ColorSlot - 1];
+            if (t.Start.MatchesSrgb(pair.From) && t.End.MatchesSrgb(pair.To))
+            {
+                if (pair.Progress != p)
+                {
+                    pair.Result = CssInterpolation.MixColor(in pair.A, in pair.B, p);
+                    pair.Progress = p;
+                }
+                return new AnimatedValue(new CssColor(pair.Result));
+            }
+        }
+        return new AnimatedValue(CssInterpolation.InterpolateColor(t.Start.AsColor(), t.End.AsColor(), p));
+    }
+
+    AnimationPhase AdvanceTransition(CssAnimationState st, RunningTransition t, double now, List<CssAnimationEvent>? events, out double p)
+    {
+        double active = now - t.StartTime - t.Delay;
+        var phase = active < 0 ? AnimationPhase.Before : active >= t.Duration ? AnimationPhase.After : AnimationPhase.Active;
+        if (phase != t.LastPhase) TransitionEvents(st, t, phase, active, events);
+        p = phase == AnimationPhase.Active ? t.Easing.Evaluate(active / t.Duration) : 0;
+        return phase;
+    }
+
+    // 一到两条常用轨道：在栈上取样，共享命中时不写临时列表。尺寸沿用 calc-size / 离散插值。
+    ComputedStyle TickShort(CssAnimationState st, ComputedStyle basis, double now, List<CssAnimationEvent>? events)
+    {
+        var tracks = st.Transitions;
+        var first = tracks[0];
+        var phase = AdvanceTransition(st, first, now, events, out double p);
+        if (phase == AnimationPhase.After)
+        {
+            tracks.RemoveAt(0);
+            st.TransitionMask = SharedTransitionMask(tracks);
+            return tracks.Count == 0 ? basis : TickShort(st, basis, now, events);
+        }
+        var a = phase == AnimationPhase.Before ? first.Start : Interpolate(first, p);
+        RunningTransition? second = null;
+        AnimatedValue b = default;
+        if (tracks.Count == 2)
+        {
+            var other = tracks[1];
+            phase = AdvanceTransition(st, other, now, events, out p);
+            if (phase == AnimationPhase.After)
+            {
+                tracks.RemoveAt(1);
+                st.TransitionMask = SharedTransitionMask(tracks);
+            }
+            else
+            {
+                second = other;
+                b = phase == AnimationPhase.Before ? other.Start : Interpolate(other, p);
+            }
+        }
+        ref var sample = ref _transitionSamples[tracks.Count - 1];
+        if (sample.Mask == st.TransitionMask && ReferenceEquals(sample.Basis, basis)
+            && sample.Result is { } cached && MatchesValue(cached, first.Id, in a)
+            && (second is null || MatchesValue(cached, second.Id, in b))) return cached;
+        var result = _engine.ApplyTransitionPair(basis, first.Id, in a, second, in b);
+        return RememberSample(ref sample, basis, st.TransitionMask, result);
+    }
+
+    void ApplyTransitions(CssAnimationState st, double now, List<CssAnimationEvent>? events, bool direct)
+    {
+        int count = st.Transitions.Count;
         for (int i = 0; i < st.Transitions.Count; i++)
         {
             var t = st.Transitions[i];
-            double active = now - t.StartTime - t.Delay;
-            var phase = active < 0 ? AnimationPhase.Before : active >= t.Duration ? AnimationPhase.After : AnimationPhase.Active;
-            TransitionEvents(st, t, phase, active, events);
+            var phase = AdvanceTransition(st, t, now, events, out double p);
             if (phase == AnimationPhase.After)
             {
                 st.Transitions.RemoveAt(i--);
                 continue;
             }
-            AnimatedValue value = phase == AnimationPhase.Before ? t.Start : Interpolate(t, t.Easing.Evaluate(active / t.Duration));
+            AnimatedValue value = phase == AnimationPhase.Before ? t.Start : Interpolate(t, p);
             if (t.Custom is not null)
             {
                 _currentCustom[t.Custom] = value.AsClass<CustomPropertyValue>();
                 continue;
             }
             if (st.AboveTransition.Contains(t.Id)) continue;
-            _current[t.Id] = value;
+            if (direct) _values.Add(new(t.Id, value));
+            else SetCurrent(t.Id, CurrentIndex(t.Id), value);
         }
+        if (count != st.Transitions.Count) st.TransitionMask = SharedTransitionMask(st.Transitions);
     }
 
     void TransitionEvents(CssAnimationState st, RunningTransition t, AnimationPhase cur, double active, List<CssAnimationEvent>? events)

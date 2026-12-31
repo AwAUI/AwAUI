@@ -366,11 +366,11 @@ public sealed class OpenTypeShaper : TextShaper
         var infos = b.Info;
         if (scratch.Next.Length < n + 1) scratch.Next = new int[Math.Max(n + 1, scratch.Next.Length * 2)];
         var next = scratch.Next;
-        var done = new HashSet<uint>();
+        var done = new HashSet<int>();
         for (int k = ranged.Count - 1; k >= 0; k--)
         {
             uint tag = ranged[k].Tag;
-            if (!done.Add(tag)) continue;
+            if (!done.Add(unchecked((int)tag))) continue;
             if (plan.FindFeature(tag) is not { } fm) continue;
             for (int i = 0; i <= n; i++) next[i] = i;
             for (int r = k; r >= 0; r--)

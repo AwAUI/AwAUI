@@ -188,8 +188,9 @@ public sealed partial class RenderPipeline
         && style.TransformStyle != CssTransformStyle.Preserve3d && !style.Transform.IsNone
         && style.Translate.IsNone && style.Rotate.IsNone && style.Scale.IsNone
         && style.Filter.IsNone && style.BackdropFilter.IsNone && style.ClipPath.Kind == CssClipPathKind.None
-        && state.Transitions.Count == 0 && state.Animations.Count == 1
-        && state.Animations[0] is { Composite: CssCompositeOperation.Replace, Keyframes: { CanSampleValues: true, IsFastComposited: false } }
+        && (state.Transitions.Count != 0 ? CssAnimator.CanCompositeTransition(state)
+            : state.AnimationCount == 1 && state.Animations[0] is
+                { Composite: CssCompositeOperation.Replace, Keyframes: { CanSampleValues: true, IsFastComposited: false } })
         && CanFoldLeaf(box, style);
 
     /// <summary>
@@ -236,7 +237,7 @@ public sealed partial class RenderPipeline
             if (!defer && CanTickLeaf(e, box, basis, entry.State))
             {
                 var values = animator.TickValues(entry.State, _animationTime, _animationEventScratch);
-                if (values.HasAffineTransform && values.Opacity is > 0f and <= 1f)
+                if (!entry.State.IsEmpty && values.HasAffineTransform && values.Opacity is > 0f and <= 1f)
                 {
                     QueueAnimationEvents(e);
                     _leafTicks.Add((box, values));

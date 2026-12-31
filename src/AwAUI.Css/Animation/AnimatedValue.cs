@@ -36,6 +36,14 @@ internal readonly struct AnimatedValue : IUnion, IEquatable<AnimatedValue>
     const byte TagBorderSpacing = 20;
     const byte TagAutoColor = 21;
     const byte TagObject = 22;
+    const byte TagGridLine = 23;
+    const byte TagSvgPaint = 24;
+    const byte TagScrollSnapType = 25;
+    const byte TagScrollSnapAlign = 26;
+    const byte TagBorderImageRepeat = 27;
+    const byte TagBorderImageSlice = 28;
+    const byte TagListStyleType = 29;
+    const byte TagScrollbarAuto = 30;
 
     static class EnumBoxer<TEnum> where TEnum : struct, Enum
     {
@@ -103,17 +111,16 @@ internal readonly struct AnimatedValue : IUnion, IEquatable<AnimatedValue>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public AnimatedValue(CssColor value)
+    public AnimatedValue(in CssColor value)
     {
-        var c = value.Value;
         _obj = value.DeferredExpr;
-        _v = new Vector4(c.R, c.G, c.B, c.A);
+        _v = CssColor.Channels(value.Value);
         _i0 = 0;
         _meta = TagColor;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public AnimatedValue(SizeValue value)
+    public AnimatedValue(in SizeValue value)
     {
         _obj = value._obj;
         _v = new Vector4(value._val, 0, 0, 0);
@@ -310,11 +317,55 @@ internal readonly struct AnimatedValue : IUnion, IEquatable<AnimatedValue>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public AnimatedValue(CssAutoColor value)
     {
-        var c = value.Color.Value;
         _obj = value.Color.DeferredExpr;
-        _v = new Vector4(c.R, c.G, c.B, c.A);
+        _v = CssColor.Channels(value.Color.Value);
         _i0 = 0;
         _meta = Meta(TagAutoColor, value.IsAuto ? (byte)0 : (byte)1);
+    }
+
+    public AnimatedValue(CssScrollSnapType value)
+        : this(null, default, 0, Meta(TagScrollSnapType, (byte)value.Axis, value.Mandatory ? (byte)1 : (byte)0)) { }
+
+    public AnimatedValue(CssScrollSnapAlign value)
+        : this(null, default, 0, Meta(TagScrollSnapAlign, (byte)value.Block, (byte)value.Inline)) { }
+
+    public AnimatedValue(CssBorderImageRepeat value)
+        : this(null, default, 0, Meta(TagBorderImageRepeat, (byte)value.Horizontal, (byte)value.Vertical)) { }
+
+    public AnimatedValue(in CssBorderImageSlice slice)
+        : this(null, new Vector4(slice.Top, slice.Right, slice.Bottom, slice.Left), 0,
+            Meta(TagBorderImageSlice, slice.PercentMask, slice.Fill ? (byte)1 : (byte)0)) { }
+
+    public AnimatedValue(CssListStyleType marker)
+    {
+        // 合法的 CSS 标记在计数器名和字面文本之间二选一；保留调用方同时给出两者的值。
+        this = marker.Text is not null && marker.CounterStyle is not null
+            ? FromStructFallback(marker)
+            : new AnimatedValue(marker.Text ?? marker.CounterStyle, default, 0,
+                Meta(TagListStyleType, marker.Text is null ? (byte)0 : (byte)1));
+    }
+
+    public AnimatedValue(in CssScrollbarColor colors)
+    {
+        this = colors.IsAuto ? new AnimatedValue(null, default, 0, TagScrollbarAuto) : FromStructFallback(colors);
+    }
+
+    public AnimatedValue(CssGridLine line)
+        : this(line.Name, default, line.Integer, Meta(TagGridLine, (byte)line.Kind)) { }
+
+    public AnimatedValue(in CssSvgPaint paint)
+    {
+        // URL 和延迟颜色需要两个引用；仅在二者同时出现时退回装箱。
+        var color = paint.Color;
+        if (paint.Url is not null && color.DeferredExpr is not null)
+        {
+            this = FromStructFallback(paint);
+            return;
+        }
+        _obj = (object?)paint.Url ?? color.DeferredExpr;
+        _v = CssColor.Channels(color.Value);
+        _i0 = 0;
+        _meta = Meta(TagSvgPaint, (byte)paint.Kind);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -351,6 +402,14 @@ internal readonly struct AnimatedValue : IUnion, IEquatable<AnimatedValue>
         CssDecorationThickness dt => new(dt),
         CssBorderSpacing bs => new(bs),
         CssAutoColor ac => new(ac),
+        CssScrollSnapType v => new(v),
+        CssScrollSnapAlign v => new(v),
+        CssBorderImageRepeat v => new(v),
+        CssBorderImageSlice slice => new(slice),
+        CssListStyleType marker => new(marker),
+        CssScrollbarColor colors => new(colors),
+        CssGridLine line => new(line),
+        CssSvgPaint paint => new(paint),
         CssDisplay d => FromEnum(d),
         CssVisibility v => FromEnum(v),
         _ => new AnimatedValue(value, default, 0, TagObject),
@@ -386,6 +445,14 @@ internal readonly struct AnimatedValue : IUnion, IEquatable<AnimatedValue>
         TagDecorationThickness => AsDecorationThickness(),
         TagBorderSpacing => AsBorderSpacing(),
         TagAutoColor => AsAutoColor(),
+        TagScrollSnapType => AsScrollSnapType(),
+        TagScrollSnapAlign => AsScrollSnapAlign(),
+        TagBorderImageRepeat => AsBorderImageRepeat(),
+        TagBorderImageSlice => AsBorderImageSlice(),
+        TagListStyleType => AsListStyleType(),
+        TagScrollbarAuto => CssScrollbarColor.Auto,
+        TagGridLine => AsGridLine(),
+        TagSvgPaint => AsSvgPaint(),
         _ => _obj,
     };
 
@@ -400,7 +467,13 @@ internal readonly struct AnimatedValue : IUnion, IEquatable<AnimatedValue>
         Tag == TagEnum ? IntToEnum<TEnum>(_i0) : (TEnum)_obj!;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public CssColor AsColor() => CssColor.FromRaw((CssDeferredColor?)_obj, new Color(_v.X, _v.Y, _v.Z, _v.W));
+    public CssColor AsColor() => _obj is null
+        ? new CssColor(Unsafe.BitCast<Vector4, Color>(_v))
+        : CssColor.FromRaw((CssDeferredColor)_obj, default);
+
+    // 仅用于已确认无延迟表达式的颜色轨道。
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool MatchesSrgb(Color color) => _v == CssColor.Channels(color);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public SizeValue AsSize() => new(_obj, _v.X, (SizeKind)B0, B1);
@@ -467,6 +540,30 @@ internal readonly struct AnimatedValue : IUnion, IEquatable<AnimatedValue>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T AsClass<T>() where T : class => (T)_obj!;
+
+    public CssScrollSnapType AsScrollSnapType() => Tag == TagScrollSnapType
+        ? new((CssScrollSnapAxis)B0, B1 != 0) : (CssScrollSnapType)_obj!;
+
+    public CssScrollSnapAlign AsScrollSnapAlign() => Tag == TagScrollSnapAlign
+        ? new((CssScrollSnapAlignment)B0, (CssScrollSnapAlignment)B1) : (CssScrollSnapAlign)_obj!;
+
+    public CssBorderImageRepeat AsBorderImageRepeat() => Tag == TagBorderImageRepeat
+        ? new((CssBorderImageRepeatStyle)B0, (CssBorderImageRepeatStyle)B1) : (CssBorderImageRepeat)_obj!;
+
+    public CssBorderImageSlice AsBorderImageSlice() => Tag == TagBorderImageSlice
+        ? new(_v.X, _v.Y, _v.Z, _v.W, B0, B1 != 0) : (CssBorderImageSlice)_obj!;
+
+    public CssListStyleType AsListStyleType() => Tag != TagListStyleType ? (CssListStyleType)_obj!
+        : B0 == 0 ? new((string?)_obj, null) : new(null, (string?)_obj);
+
+    public CssScrollbarColor AsScrollbarColor() => Tag == TagScrollbarAuto ? CssScrollbarColor.Auto : (CssScrollbarColor)_obj!;
+
+    public CssGridLine AsGridLine() => Tag == TagGridLine
+        ? new((CssGridLineKind)B0, _i0, (string?)_obj) : (CssGridLine)_obj!;
+
+    public CssSvgPaint AsSvgPaint() => Tag == TagSvgPaint
+        ? new((CssSvgPaintKind)B0, CssColor.FromRaw(_obj as CssDeferredColor, new Color(_v.X, _v.Y, _v.Z, _v.W)), _obj as string)
+        : (CssSvgPaint)_obj!;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T AsStructFallback<T>() where T : struct => (T)_obj!;
@@ -561,6 +658,12 @@ internal readonly struct AnimatedValue : IUnion, IEquatable<AnimatedValue>
             TagDecorationThickness => AsDecorationThickness().Equals(other.AsDecorationThickness()),
             TagBorderSpacing => AsBorderSpacing().Equals(other.AsBorderSpacing()),
             TagAutoColor => AsAutoColor().Equals(other.AsAutoColor()),
+            TagScrollSnapType or TagScrollSnapAlign or TagBorderImageRepeat => _meta == other._meta,
+            TagBorderImageSlice => AsBorderImageSlice().Equals(other.AsBorderImageSlice()),
+            TagListStyleType => AsListStyleType().Equals(other.AsListStyleType()),
+            TagScrollbarAuto => true,
+            TagGridLine => AsGridLine().Equals(other.AsGridLine()),
+            TagSvgPaint => AsSvgPaint().Equals(other.AsSvgPaint()),
             _ => Equals(_obj, other._obj),
         };
     }

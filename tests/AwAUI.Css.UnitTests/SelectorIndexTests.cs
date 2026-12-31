@@ -5,6 +5,43 @@ namespace AwAUI.Css.UnitTests;
 public class SelectorIndexTests
 {
     [Fact]
+    public void Frozen_buckets_check_full_keys_even_when_samples_collide_and_rebuild_after_add()
+    {
+        // 相同长度、首中尾相同，强制走溢出表；标签和属性值只折叠 ASCII。
+        var css = string.Concat(Enumerable.Range(0, 48).Select(i =>
+            $".a{i:D2}-common-end {{}} T{i:D2}-common-end {{}} [data-x='V{i:D2}-common-end' i] {{}}"));
+        var index = Index(css + " .Case {} Éx {} [data-x=''] {} [data-x='É' i] {}");
+        var elements = Enumerable.Range(0, 49).Select(i => new El($"t{i:D2}-COMMON-END", classes: $"a{i:D2}-common-end a{i:D2}-common-end")
+            .Attr("data-x", $"v{i:D2}-COMMON-END")).ToList();
+        elements.Add(new El("éX", classes: "case").Attr("data-x", "é"));
+        elements.Add(new El("ÉX", classes: "Case").Attr("data-x", ""));
+        int[] Collect(El el, bool match)
+        {
+            var results = new List<SelectorIndex<string>.Entry>();
+            if (match) index.CollectMatches(el, results);
+            else index.CollectCandidates(el, results);
+            return results.Select(e => e.Order).ToArray();
+        }
+        var expected = elements.Select(e => (Candidates: Collect(e, false), Matches: Collect(e, true))).ToArray();
+        Assert.Equal(3, expected[47].Matches.Length);
+        Assert.Empty(expected[48].Matches);
+        Assert.Empty(expected[49].Matches);
+        Assert.Equal(3, expected[50].Matches.Length);
+        index.Freeze();
+        for (int i = 0; i < elements.Count; i++)
+        {
+            Assert.Equal(expected[i].Candidates, Collect(elements[i], false));
+            Assert.Equal(expected[i].Matches, Collect(elements[i], true));
+        }
+        foreach (var rule in StyleSheet.Parse(".a48-common-end {} [data-x='V48-common-end' i] {}").EnumerateRules().OfType<CssStyleRule>())
+            index.Add(rule.Selectors, "new");
+        Assert.Equal(2, Collect(elements[48], true).Length);
+        index.Freeze();
+        Assert.Equal(2, Collect(elements[48], true).Length);
+        Assert.Equal(expected[47].Matches, Collect(elements[47], true));
+    }
+
+    [Fact]
     public void Buckets_by_rightmost_key_and_collects_in_source_order()
     {
         var sheet = StyleSheet.Parse(@"

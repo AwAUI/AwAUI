@@ -8,4 +8,7 @@
     <IsPackable>false</IsPackable>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../AwAUI.Css/Values/CssNameIndex.cs" Link="CssNameIndex.cs" />
+  </ItemGroup>
 </Project>

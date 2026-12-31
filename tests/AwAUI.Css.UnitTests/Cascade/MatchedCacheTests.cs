@@ -15,6 +15,29 @@ namespace AwAUI.Css.UnitTests.Cascade;
 /// </summary>
 public class MatchedCacheTests
 {
+    [Fact]
+    public void Saturated_sets_preserve_the_correct_declarations_across_eviction_and_invalidation()
+    {
+        const int count = 4608; // 超过最大表；从正、反两个方向经过满组和溢出槽。
+        var css = new StringBuilder();
+        var root = new El("body");
+        var items = new El[count];
+        for (int i = 0; i < count; i++)
+        {
+            css.Append(".c").Append(i).Append("{width:").Append(i + 1).Append("px}");
+            items[i] = new El("div", classes: "c" + i);
+            root.Add(items[i]);
+        }
+        var engine = CascadeTestHelper.Engine(css.ToString());
+        var parent = engine.Resolve(root, null);
+        for (int i = 0; i < count; i++) Assert.Equal(i + 1f, engine.Resolve(items[i], parent).Width.Value.Length);
+        long hits = engine.MatchedCacheHits;
+        for (int i = count - 1; i >= 0; i--) Assert.Equal(i + 1f, engine.Resolve(items[i], parent).Width.Value.Length);
+        Assert.True(engine.MatchedCacheHits > hits);
+        engine.AddStyleSheet(StyleSheet.Parse("div { width: 37px !important }"));
+        for (int i = 0; i < count; i++) Assert.Equal(37f, engine.Resolve(items[i], parent).Width.Value.Length);
+    }
+
     static readonly string[] Selectors =
     [
         ".a", ".b", ".c", "div", "span", "li", "*", ".a > .b", ".a .c", ".b + .c", ".a ~ .d", ":first-child", "li:nth-child(2n)",

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using AwAUI.Css.Selectors;
 using AwAUI.Css.Values;
 
@@ -69,18 +71,52 @@ public readonly struct CssPendingMotion : IEquatable<CssPendingMotion>
 /// <summary>动画或过渡所处的阶段（Web Animations §4.5.? 的 before / active / after；Idle 表示尚未报告过事件）。</summary>
 internal enum AnimationPhase : byte { Idle, Before, Active, After }
 
+// 长属性 ID 连续且范围由清单确定。直接内嵌位集，空动画状态也不需要分配哈希表。
+internal struct LonghandSet
+{
+    const int WordCount = (CssProperties.LonghandCount + 63) / 64;
+    [InlineArray(WordCount)]
+    struct Words { ulong _first; }
+
+    Words _words;
+    public int Count { get; private set; }
+
+    public void Clear() => this = default;
+
+    public readonly bool Contains(CssPropertyId id) => (_words[(int)id >> 6] & (1UL << (int)id)) != 0;
+
+    public bool Add(CssPropertyId id)
+    {
+        ref ulong word = ref _words[(int)id >> 6];
+        ulong bit = 1UL << (int)id;
+        if ((word & bit) != 0) return false;
+        word |= bit;
+        Count++;
+        return true;
+    }
+
+    public readonly List<CssPropertyId> ToSortedList()
+    {
+        List<CssPropertyId> ids = [with(capacity: Count)];
+        for (int i = 0; i < WordCount; i++)
+            for (ulong word = _words[i]; word != 0; word &= word - 1)
+                ids.Add((CssPropertyId)((i << 6) + BitOperations.TrailingZeroCount(word)));
+        return ids;
+    }
+}
+
 /// <summary>
 /// 一个元素（或伪元素）上的 CSS 动画与过渡状态，由 <see cref="CssAnimator"/> 维护。宿主按元素保存它，并在每次重算样式或时间前进时交回动画引擎。
 /// 实例只能在 UI 线程上使用。
 /// </summary>
 public sealed class CssAnimationState
 {
-    internal readonly List<RunningAnimation> Animations = new();
+    // 重算时整批替换，单轨道同名更新只改元素。空状态和纯过渡不分配动画列表。
+    internal RunningAnimation[] Animations = [];
     internal readonly List<RunningTransition> Transitions = new();
-    internal readonly HashSet<CssPropertyId> AboveAnimation = new();
-    internal readonly HashSet<CssPropertyId> AboveTransition = new();
-    internal readonly HashSet<CssPropertyId> AnimatedProperties = new();
-    internal readonly HashSet<string> AnimatedCustom = new(StringComparer.Ordinal);
+    internal LonghandSet AboveAnimation;
+    internal LonghandSet AboveTransition;
+    internal LonghandSet AnimatedProperties;
 
     /// <summary>不含动画的级联结果（最近一次重算样式）。</summary>
     internal ComputedStyle? Base;
@@ -132,6 +168,8 @@ public sealed class CssAnimationState
     internal ComputedStyle? Parent;
     internal StyleElement? Element;
     internal PseudoElementKind Pseudo;
+    // 更新过渡列表时一次分类，逐帧采样不再遍历两遍。
+    internal byte TransitionMask;
     internal int KeyframesGeneration = -1;
 
     /// <summary>不含动画与过渡的级联结果（最近一次重算样式时）。</summary>
@@ -141,7 +179,7 @@ public sealed class CssAnimationState
     public ComputedStyle? CurrentStyle => Final;
 
     /// <summary>CSS 动画的个数（含已结束但仍在 <c>animation-name</c> 中的）。</summary>
-    public int AnimationCount => Animations.Count;
+    public int AnimationCount => Animations.Length;
 
     /// <summary>进行中（含延迟阶段）的过渡个数。</summary>
     public int TransitionCount => Transitions.Count;
@@ -176,7 +214,7 @@ public sealed class CssAnimationState
     }
 
     /// <summary>没有任何动画与过渡记录（宿主可以丢弃本状态）。</summary>
-    public bool IsEmpty => Animations.Count == 0 && Transitions.Count == 0;
+    public bool IsEmpty => AnimationCount == 0 && Transitions.Count == 0;
 }
 
 /// <summary>一个 CSS 动画（<c>animation-name</c> 中的一项）。</summary>
@@ -237,4 +275,5 @@ internal sealed class RunningTransition
     public CssInterpolateSize InterpolateSize;
 
     public AnimationPhase LastPhase;
+    public byte ColorSlot; // 0: 常规插值；否则为动画引擎内的端点槽号 + 1
 }

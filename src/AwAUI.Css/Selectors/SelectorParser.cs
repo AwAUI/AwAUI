@@ -50,7 +50,55 @@ public static class SelectorParser
         return list;
     }
 
-    sealed class Parser
+    // 列表、复合选择器、组合器大多只有零到两项。前两项留在解析栈上，
+    // 长列表才扩容；最终数组独立交给选择器树，不跨解析或递归层次共享缓冲。
+    struct Items<T>
+    {
+        T? _first, _second;
+        T[]? _many;
+        int _count;
+
+        public void Add(T value)
+        {
+            if (_count == 0) _first = value;
+            else if (_count == 1) _second = value;
+            else AddMore(value);
+            _count++;
+        }
+
+        void AddMore(T value)
+        {
+            if (_many is null) _many = new T[4];
+            else if (_count == _many.Length) Array.Resize(ref _many, _count * 2);
+            _many[_count] = value;
+        }
+
+        public readonly T[] ToArray() => _count switch
+        {
+            0 => Array.Empty<T>(),
+            1 => [_first!],
+            2 => [_first!, _second!],
+            _ => Finish(0),
+        };
+
+        public readonly T[] WithFirst(T prefix)
+        {
+            var result = Finish(1);
+            result[0] = prefix;
+            return result;
+        }
+
+        readonly T[] Finish(int offset)
+        {
+            var result = new T[_count + offset];
+            if (_count > 0) result[offset] = _first!;
+            if (_count > 1) result[offset + 1] = _second!;
+            if (_count > 2) Array.Copy(_many!, 2, result, offset + 2, _count - 2);
+            return result;
+        }
+    }
+
+    struct Parser
     {
         readonly SelectorList? _parent;
         readonly List<CssDiagnostic> _d;
@@ -94,7 +142,7 @@ public static class SelectorParser
 
         public SelectorList? ParseList(IReadOnlyList<CssComponentValue> v, int start, int end, bool forgiving, bool relative, SourceRange wholeRange)
         {
-            var result = new List<ComplexSelector>();
+            var result = new Items<ComplexSelector>();
             int segStart = start;
             for (int i = start; i <= end; i++)
             {
@@ -111,7 +159,7 @@ public static class SelectorParser
                 }
                 segStart = i + 1;
             }
-            return new SelectorList(result.Count == 0 ? Array.Empty<ComplexSelector>() : result.ToArray());
+            return new SelectorList(result.ToArray());
         }
 
         // ---------- 复杂选择器 ----------
@@ -140,8 +188,9 @@ public static class SelectorParser
                 while (pos < end && IsWs(v[pos])) pos++;
             }
 
-            var compounds = new List<CompoundSelector>();
-            var combinators = new List<Combinator>();
+            var compounds = new Items<CompoundSelector>();
+            var combinators = new Items<Combinator>();
+            bool misplacedPseudo = false;
             while (true)
             {
                 var compound = ParseCompound(v, ref pos, end);
@@ -150,6 +199,7 @@ public static class SelectorParser
                 bool sawWs = false;
                 while (pos < end && IsWs(v[pos])) { pos++; sawWs = true; }
                 if (pos >= end) break;
+                if (compound.PseudoElement is not null) misplacedPseudo = true;
                 if (TryCombinator(v, pos, out var comb))
                 {
                     pos++;
@@ -167,34 +217,20 @@ public static class SelectorParser
                 }
             }
 
-            for (int i = 0; i < compounds.Count - 1; i++)
-            {
-                if (compounds[i].PseudoElement is not null)
-                    return Fail<ComplexSelector>("伪元素必须位于选择器末尾，其后不能再接组合器", range);
-            }
+            if (misplacedPseudo)
+                return Fail<ComplexSelector>("伪元素必须位于选择器末尾，其后不能再接组合器", range);
 
             bool containsNesting = _nestingCount > nestingBefore;
-            bool implicitNesting = false;
-            if (relative && _inHas)
+            if (relative && (_inHas || leading is not null || !containsNesting))
             {
-                // :has() 的相对选择器：总是以锚点开头（缺省组合器为后代）
-                compounds.Insert(0, new CompoundSelector(new SimpleSelector[] { HasAnchorSelector.Instance }, null, CompoundSelector.NoSelectors, isImplicit: true));
-                combinators.Insert(0, leading ?? Combinator.Descendant);
-                implicitNesting = true;
+                // :has() 总是添加锚点；嵌套规则补隐式的 &，@scope 中补零特异性的 :where(:scope)。
+                SimpleSelector anchor = _inHas ? HasAnchorSelector.Instance :
+                    _parent is { IsScopeRoot: true } ? ScopeRootSelector.Implicit : new NestingSelector(_parent);
+                var first = new CompoundSelector(new SimpleSelector[] { anchor }, null, CompoundSelector.NoSelectors, isImplicit: true);
+                return new ComplexSelector(compounds.WithFirst(first), combinators.WithFirst(leading ?? Combinator.Descendant),
+                    true, leading is not null, range);
             }
-            else if (relative && (leading is not null || !containsNesting))
-            {
-                // 嵌套规则：不含 & 或以组合器开头的选择器前补隐式的 &；@scope 规则体中补零特异性的 :where(:scope)（CSS Cascade 6 §2.5.2）
-                SimpleSelector anchor = _parent is { IsScopeRoot: true } ? ScopeRootSelector.Implicit : new NestingSelector(_parent);
-                compounds.Insert(0, new CompoundSelector(new SimpleSelector[] { anchor }, null,
-                    CompoundSelector.NoSelectors, isImplicit: true));
-                combinators.Insert(0, leading ?? Combinator.Descendant);
-                implicitNesting = true;
-            }
-            return new ComplexSelector(
-                compounds.Count == 0 ? Array.Empty<CompoundSelector>() : compounds.ToArray(),
-                combinators.Count == 0 ? Array.Empty<Combinator>() : combinators.ToArray(),
-                implicitNesting, leading is not null, range);
+            return new ComplexSelector(compounds.ToArray(), combinators.ToArray(), false, leading is not null, range);
         }
 
         static bool TryCombinator(IReadOnlyList<CssComponentValue> v, int pos, out Combinator combinator)
@@ -215,12 +251,12 @@ public static class SelectorParser
         CompoundSelector? ParseCompound(IReadOnlyList<CssComponentValue> v, ref int pos, int end)
         {
             int start = pos;
-            var simples = new List<SimpleSelector>();
+            var simples = new Items<SimpleSelector>();
             PseudoElementSelector? pseudoElement = null;
             List<SimpleSelector>? after = null;
 
             // 类型选择器 / 通配，可带命名空间前缀
-            if (!ParseTypeSelector(v, ref pos, end, simples)) return null;
+            if (!ParseTypeSelector(v, ref pos, end, ref simples)) return null;
 
             while (pos < end)
             {
@@ -319,7 +355,7 @@ public static class SelectorParser
 
             if (pos == start) return Fail<CompoundSelector>("期望选择器", pos < v.Count ? v[pos].Range : default);
             return new CompoundSelector(
-                simples.Count == 0 ? CompoundSelector.NoSelectors : simples.ToArray(),
+                simples.ToArray(),
                 pseudoElement,
                 after is null ? CompoundSelector.NoSelectors : after.ToArray(),
                 isImplicit: false);
@@ -328,7 +364,7 @@ public static class SelectorParser
         CompoundSelector? AfterPseudoElement(PseudoElementSelector pe, CssComponentValue c)
             => Fail<CompoundSelector>($"伪元素 '{pe}' 之后不能再接 '{c}'", c.Range);
 
-        bool ParseTypeSelector(IReadOnlyList<CssComponentValue> v, ref int pos, int end, List<SimpleSelector> simples)
+        bool ParseTypeSelector(IReadOnlyList<CssComponentValue> v, ref int pos, int end, ref Items<SimpleSelector> simples)
         {
             if (pos >= end || v[pos] is not CssToken t) return true;
             bool isName = t.Type == CssTokenType.Ident || t.IsDelim('*');

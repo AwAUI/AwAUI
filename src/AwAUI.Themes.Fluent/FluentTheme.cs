@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using AwAUI.Css;
 using AwAUI.UI;
 
@@ -21,7 +22,7 @@ public static class FluentTheme
     internal const string OptInAttribute = "data-aw-fluent";
     const string ThemeAttribute = "data-theme";
     const string CompactAttribute = "data-aw-compact";
-    const string ResourceName = "AwAUI.Themes.Fluent.Styles.fluent.css";
+    const string ResourceName = "AwAUI.Themes.Fluent.Styles.fluent.css.deflate";
 
     static readonly Lazy<StyleSheet> s_styleSheet = new(LoadStyleSheet);
 
@@ -57,7 +58,8 @@ public static class FluentTheme
     {
         using var stream = typeof(FluentTheme).Assembly.GetManifestResourceStream(ResourceName)
             ?? throw new InvalidOperationException("Missing embedded Fluent stylesheet: " + ResourceName);
-        using var reader = new StreamReader(stream);
+        using var deflate = new DeflateStream(stream, CompressionMode.Decompress);
+        using var reader = new StreamReader(deflate);
         var sheet = StyleSheet.Parse(reader.ReadToEnd(), "AwAUI.Themes.Fluent/Styles/fluent.css");
         sheet.PreparseDeclarations();
         return sheet;

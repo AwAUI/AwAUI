@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using AwAUI.Css.Values;
 
 namespace AwAUI.Tools.CssPropertyGen;
 
@@ -126,7 +127,7 @@ internal static class PropertyCodeGenerator
         ["GridLine"] = new("CssGridLine", "GridParsers.Line(ref r)", "c.ComputeGridLine(value)", "x.ToString()", true),
         ["GridAutoFlow"] = new("CssGridAutoFlow", "GridParsers.AutoFlow(ref r)", "(CssGridAutoFlow)c.Keyword(value)", "GridText.AutoFlow(x)", Kind.Enum),
         // ---- 第九批：变换、滤镜、裁剪、内容、文本、过渡与动画、交互与滚动 ----
-        ["KeywordList"] = Pre("CssList<{0}>", "AnimationParsers.KeywordList(ref r, KeywordTables.{0}, static i => ({0})i)", "x.Join(e => KeywordTables.{0}.NameOf((int)e), \"none\")", Kind.Class),
+        ["KeywordList"] = Pre("CssList<{0}>", "AnimationParsers.KeywordList<{0}>(ref r, KeywordTables.{0})", "x.Join(e => KeywordTables.{0}.NameOf((int)e), \"none\")", Kind.Class),
         ["TimeList"] = Pre("CssList<float>", "AnimationParsers.TimeList(ref r, {1})", "x.Join(ValueText.Time, \"0s\")", Kind.Class),
         ["EasingList"] = Pre("CssList<CssEasingFunction>", "AnimationParsers.EasingList(ref r)", "x.Join(e => e.ToString(), \"ease\")", Kind.Class),
         ["TransitionProperty"] = Pre("CssList<string>", "AnimationParsers.TransitionProperty(ref r)", "x.Join(s => s, \"none\")", Kind.Class),
@@ -460,7 +461,8 @@ internal static class PropertyCodeGenerator
         {
             ["CssPropertyId.g.cs"] = GenIds(longhands, shorthands, groups),
             ["CssKeywords.g.cs"] = GenKeywords(enums),
-            ["CssProperties.g.cs"] = GenTable(longhands, shorthands, planned, unsupported),
+            ["CssNamedColors.g.cs"] = GenNamedColors(root),
+            ["CssProperties.g.cs"] = GenTable(groups, longhands, shorthands, planned, unsupported),
             ["PropertyParsers.g.cs"] = GenParsers(longhands, shorthands),
             ["ComputedStyle.g.cs"] = GenComputedStyle(groups, longhands),
             ["AnimationDispatch.g.cs"] = GenAnimationDispatch(groups, longhands),
@@ -501,10 +503,91 @@ internal static class PropertyCodeGenerator
         return w.ToString();
     }
 
+    // 每个名称域使用独立的线性探测表。容量取 2 的幂，最多半满，保证未命中时能遇到空槽。
+    static ushort[] NameSlots(List<string> names, int start = 0)
+    {
+        if (names.Count > ushort.MaxValue - start) throw new FormatException("CSS 名称池超过 ushort 索引上限");
+        int length = 1;
+        while (length < names.Count * 2) length *= 2;
+        var slots = new ushort[length];
+        for (int i = 0; i < names.Count; i++)
+        {
+            string name = names[i];
+            if (name.Length is 0 or > 64 || name.AsSpan().ContainsAnyExcept("abcdefghijklmnopqrstuvwxyz0123456789-"))
+                throw new FormatException($"无效 CSS 名称：{name}");
+            int slot = CssNameIndex.Hash(name) & (length - 1);
+            while (slots[slot] != 0)
+            {
+                if (names[slots[slot] - start - 1] == name) throw new FormatException($"重复的 CSS 名称：{name}");
+                slot = (slot + 1) & (length - 1);
+            }
+            slots[slot] = checked((ushort)(start + i + 1));
+        }
+        return slots;
+    }
+
+    static void WriteTable<T>(Writer w, string declaration, IReadOnlyList<T> data, bool hex = false) where T : IFormattable
+    {
+        w.Line(declaration + " =>");
+        w.Line("[");
+        w.Indent++;
+        for (int i = 0; i < data.Count; i += 16)
+        {
+            var line = new StringBuilder();
+            for (int j = i; j < Math.Min(i + 16, data.Count); j++)
+            {
+                if (j > i) line.Append(' ');
+                if (hex) line.Append("0x");
+                line.Append(data[j].ToString(hex ? "X2" : null, CultureInfo.InvariantCulture)).Append(',');
+            }
+            w.Line(line.ToString());
+        }
+        w.Indent--;
+        w.Line("];");
+    }
+
+    static void WriteNamePool(Writer w, List<string> names)
+    {
+        string initializer = names.Count == 0 ? "[]" : $"\"{string.Join(' ', names)}\".Split(' ')";
+        w.Line($"internal static readonly string[] Names = {initializer};");
+    }
+
+    static string GenNamedColors(Dictionary<string, object?> root)
+    {
+        var colors = new SortedDictionary<string, object?>(StringComparer.Ordinal);
+        if (root.TryGetValue("namedColors", out var data))
+        {
+            if (data is not Dictionary<string, object?> entries) throw new FormatException("namedColors 应为名称到 RGB 的对象");
+            foreach (var pair in entries) colors.Add(pair.Key, pair.Value);
+        }
+        var names = new List<string>(colors.Keys);
+        var rgb = new List<byte>();
+        foreach (var (name, value) in colors)
+        {
+            if (value is not string { Length: 6 } hex || !int.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var color))
+                throw new FormatException($"{name}: 需要 6 位十六进制 RGB 值");
+            rgb.Add((byte)(color >> 16));
+            rgb.Add((byte)(color >> 8));
+            rgb.Add((byte)color);
+        }
+        var w = new Writer();
+        w.Raw(Header);
+        w.Line("using System;").Line();
+        w.Line("namespace AwAUI.Css.Values;").Line();
+        w.Line("internal static partial class CssNamedColors");
+        w.Open();
+        WriteNamePool(w, names);
+        WriteTable(w, "static ReadOnlySpan<ushort> Slots", NameSlots(names));
+        WriteTable(w, "static ReadOnlySpan<byte> RgbBytes", rgb, hex: true);
+        w.Close();
+        return w.ToString();
+    }
+
     static string GenKeywords(List<EnumDef> enums)
     {
         var w = new Writer();
         w.Raw(Header);
+        w.Line("using System;").Line();
         w.Line("namespace AwAUI.Css.Values;");
         foreach (var e in enums)
         {
@@ -521,69 +604,115 @@ internal static class PropertyCodeGenerator
             w.Close();
         }
         w.Line();
-        w.Line("/// <summary>各关键字枚举的名称表（ASCII 小写），下标即枚举值。</summary>");
+        w.Line("/// <summary>关键字表共享名称池、槽位和枚举值数组；每个表独立查找，别名只参与解析。</summary>");
         w.Line("internal static class KeywordTables");
         w.Open();
+        var names = new List<string>();
+        var values = new List<byte>();
+        var index = new List<ushort>();
         foreach (var e in enums)
         {
-            var list = new StringBuilder();
-            for (int i = 0; i < e.Values.Count; i++)
+            // 规范名称按枚举值顺序存放，旧别名接在后面，不能被 NameOf 返回。
+            var keys = new List<string>(e.Values);
+            for (int i = 0; i < e.Values.Count; i++) values.Add(checked((byte)i));
+            foreach (var (alias, target) in e.Aliases)
             {
-                if (i > 0) list.Append(", ");
-                list.Append('"').Append(e.Values[i]).Append('"');
+                keys.Add(alias);
+                values.Add(checked((byte)e.Values.IndexOf(target)));
             }
-            if (e.Aliases.Count == 0)
-            {
-                w.Line($"public static readonly KeywordTable {e.Name} = new(new[] {{ {list} }});");
-                continue;
-            }
-            var aliases = new StringBuilder();
-            foreach (var kv in e.Aliases)
-            {
-                if (aliases.Length > 0) aliases.Append(", ");
-                aliases.Append("(\"").Append(kv.Key).Append("\", ").Append(e.Values.IndexOf(kv.Value)).Append(')');
-            }
-            w.Line($"public static readonly KeywordTable {e.Name} = new(new[] {{ {list} }}, new[] {{ {aliases} }});");
+            var slots = NameSlots(keys, names.Count);
+            w.Line($"public static readonly KeywordTable {e.Name} = new({names.Count}, {e.Values.Count}, {index.Count}, {slots.Length});");
+            index.AddRange(slots);
+            names.AddRange(keys);
         }
+        w.Line();
+        WriteNamePool(w, names);
+        WriteTable(w, "internal static ReadOnlySpan<ushort> Index", index);
+        WriteTable(w, "internal static ReadOnlySpan<byte> Values", values);
         w.Close();
         return w.ToString();
     }
 
-    static string GenTable(List<Longhand> longhands, List<Shorthand> shorthands, List<(string Name, int Phase)> planned,
+    static string GenTable(List<Group> groups, List<Longhand> longhands, List<Shorthand> shorthands, List<(string Name, int Phase)> planned,
         List<(string Name, string Hint)> unsupported)
     {
+        var groupIndex = new Dictionary<string, byte>(StringComparer.Ordinal);
+        for (int i = 0; i < groups.Count; i++) groupIndex[groups[i].Name] = (byte)i;
+        var longhandIndex = new Dictionary<string, ushort>(StringComparer.Ordinal);
+        for (int i = 0; i < longhands.Count; i++) longhandIndex[longhands[i].Name] = (ushort)i;
+
+        var namesSb = new StringBuilder();
+        var initialsSb = new StringBuilder();
+        var meta = new List<byte>((longhands.Count + shorthands.Count) * 8);
+        var lhPool = new List<byte>();
+
+        static byte AnimCode(string a) => a switch { "discrete" => 1, "by-computed-value" => 2, _ => 0 };
+        static byte AffectsCode(string a) => a switch
+        {
+            "structure" => 1 << 4,
+            "layout" => 1 << 3,
+            "paint" => 1 << 2,
+            "composite" => 1 << 1,
+            _ => 1 << 0,
+        };
+
+        for (int i = 0; i < longhands.Count; i++)
+        {
+            var l = longhands[i];
+            if (l.Name.Contains('\0') || l.Initial.Contains('\0')) throw new FormatException($"{l.Name}: contains NUL");
+            if (i > 0) { namesSb.Append("\\0"); initialsSb.Append("\\0"); }
+            namesSb.Append(Escape(l.Name));
+            initialsSb.Append(Escape(l.Initial));
+            byte flags = (byte)((l.Inherited ? 1 : 0) | (AnimCode(l.Animatable) << 1) | (l.Phase << 3));
+            meta.Add(flags);
+            meta.Add(AffectsCode(l.Affects));
+            meta.Add(groupIndex[l.Group.Name]);
+            meta.Add(0);
+            meta.Add(0); meta.Add(0);
+            meta.Add(0); meta.Add(0);
+        }
+
+        foreach (var s in shorthands)
+        {
+            if (s.Name.Contains('\0')) throw new FormatException($"{s.Name}: contains NUL");
+            namesSb.Append("\\0").Append(Escape(s.Name));
+            int start = lhPool.Count / 2;
+            int count = s.Longhands.Count;
+            foreach (var n in s.Longhands)
+            {
+                ushort id = longhandIndex[n];
+                lhPool.Add((byte)(id & 0xFF));
+                lhPool.Add((byte)(id >> 8));
+            }
+            byte flags = (byte)(s.Phase << 3);
+            meta.Add(flags);
+            meta.Add(0); // StyleDifference.None
+            meta.Add(0xFF); // Group = null
+            meta.Add(0);
+            meta.Add((byte)(start & 0xFF)); meta.Add((byte)(start >> 8));
+            meta.Add((byte)(count & 0xFF)); meta.Add((byte)(count >> 8));
+        }
+
         var w = new Writer();
         w.Raw(Header);
+        w.Line("using System;");
+        w.Line();
         w.Line("namespace AwAUI.Css.Values;");
         w.Line();
         w.Line("public static partial class CssProperties");
         w.Open();
-        // 静态字段按文本顺序初始化：长属性数组必须写在 s_all 之前
-        foreach (var s in shorthands)
-        {
-            w.Line($"static readonly CssPropertyId[] {LonghandsName(s)} =");
-            w.Line("{");
-            w.Indent++;
-            foreach (var n in s.Longhands) w.Line($"CssPropertyId.{Pascal(n)},");
-            w.Indent--;
-            w.Line("};");
-            w.Line();
-        }
-        w.Line("static readonly CssProperty[] s_all =");
-        w.Line("{");
-        w.Indent++;
-        foreach (var l in longhands)
-        {
-            w.Line($"new(CssPropertyId.{l.Pascal}, \"{l.Name}\", inherited: {B(l.Inherited)}, CssAnimatable.{Pascal(l.Animatable)}, " +
-                   $"{Affects(l.Affects)}, CssPropertyGroup.{l.Group.Name}, phase: {l.Phase}, initial: \"{Escape(l.Initial)}\", System.Array.Empty<CssPropertyId>()),");
-        }
-        foreach (var s in shorthands)
-        {
-            w.Line($"new(CssPropertyId.{s.Pascal}, \"{s.Name}\", inherited: false, CssAnimatable.No, StyleDifference.None, null, " +
-                   $"phase: {s.Phase}, initial: null, {LonghandsName(s)}),");
-        }
-        w.Indent--;
-        w.Line("};");
+        w.Line($"const string s_namesBlob = \"{namesSb}\";");
+        w.Line($"const string s_initialsBlob = \"{initialsSb}\";");
+        w.Line();
+        WriteTable(w, "static ReadOnlySpan<byte> MetaBytes", meta, hex: true);
+        w.Line();
+        WriteTable(w, "static ReadOnlySpan<byte> LonghandPoolBytes", lhPool, hex: true);
+        w.Line();
+        var names = longhands.ConvertAll(l => l.Name);
+        names.AddRange(shorthands.ConvertAll(s => s.Name));
+        WriteTable(w, "static ReadOnlySpan<ushort> NameSlots", NameSlots(names));
+        w.Line("static readonly string[] s_names = s_namesBlob.Split('\\0');");
+        w.Line("static readonly CssProperty[] s_all = BuildAllProperties(s_names, s_initialsBlob, MetaBytes, LonghandPoolBytes);");
         w.Line();
         w.Line("/// <summary>清单中计划在后续阶段支持的属性：名称 → 期。</summary>");
         w.Line("static readonly (string Name, int Phase)[] s_planned =");
@@ -812,7 +941,13 @@ internal static class PropertyCodeGenerator
             w.Line($"public sealed partial class {g.Type} : IEquatable<{g.Type}>");
             w.Open();
             foreach (var l in g.Members)
-                w.Line($"/// <summary><c>{l.Name}</c></summary>").Line($"public {Cs(l)} {l.Pascal} {{ get; internal set; }}{(IsClass(l) ? " = null!;" : "")}").Line();
+            {
+                if (NeedsFrame(l)) w.Line($"internal {Cs(l)} _{l.Pascal};");
+                w.Line($"/// <summary><c>{l.Name}</c></summary>");
+                if (NeedsFrame(l)) w.Line($"public {Cs(l)} {l.Pascal} {{ get => _{l.Pascal}; internal set => _{l.Pascal} = value; }}");
+                else w.Line($"public {Cs(l)} {l.Pascal} {{ get; internal set; }}{(IsClass(l) ? " = null!;" : "")}");
+                w.Line();
+            }
             w.Line($"internal {g.Type} Clone() => ({g.Type})MemberwiseClone();");
             w.Line();
             w.Line("/// <summary>复制全部属性（StyleBuilder 复用未发布的实例，见 ShareEqualGroups）。</summary>");
@@ -888,7 +1023,20 @@ internal static class PropertyCodeGenerator
             w.Line($"static StyleDifference Diff{g.Name}({g.Type} x, {g.Type} y)");
             w.Open();
             w.Line("var d = StyleDifference.None;");
-            foreach (var l in g.Members) w.Line($"if ({NotEqual(l, "x." + l.Pascal, "y." + l.Pascal)}) d |= {Affects(l.Affects)};");
+            // 一个分组中，影响完全相同的属性只需找到首个差异。
+            var remaining = new List<Longhand>(g.Members);
+            while (remaining.Count != 0)
+            {
+                var affects = remaining[0].Affects;
+                var checks = remaining.FindAll(l => l.Affects == affects);
+                remaining.RemoveAll(l => l.Affects == affects);
+                for (int i = 0; i < checks.Count; i++)
+                {
+                    var l = checks[i];
+                    string comparison = NotEqual(l, "x." + l.Pascal, "y." + l.Pascal);
+                    w.Line((i == 0 ? "if (" : "    || ") + comparison + (i == checks.Count - 1 ? $") d |= {Affects(affects)};" : ""));
+                }
+            }
             w.Line("return d;");
             w.Close();
         }
@@ -997,7 +1145,8 @@ internal static class PropertyCodeGenerator
         foreach (var l in longhands)
         {
             if (!l.Computed) continue;
-            w.Line($"case CssPropertyId.{l.Pascal}: Copy{l.Pascal}(source); return;");
+            var copy = NeedsFrame(l) ? $"Set{l.Pascal}(in source.{l.Group.Prop}._{l.Pascal})" : $"Set{l.Pascal}(source.{l.Group.Prop}.{l.Pascal})";
+            w.Line($"case CssPropertyId.{l.Pascal}: {copy}; return;");
         }
         w.Close();
         w.Close();
@@ -1005,8 +1154,25 @@ internal static class PropertyCodeGenerator
         {
             if (!l.Computed) continue;
             w.Line();
+            if (Types[l.Type].Kind == Kind.Enum)
+            {
+                // 高频的不变枚举直接比较，只有改变时才进入写时复制路径。
+                w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+                w.Line($"internal void Set{l.Pascal}({Cs(l)} x) {{ if ({l.Group.Name}.{l.Pascal} != x) Mutable{l.Group.Name}().{l.Pascal} = x; }}");
+                continue;
+            }
             w.Line(NoInlining);
-            w.Line($"void Copy{l.Pascal}(ComputedStyle source) {{ var x = source.{l.Group.Prop}.{l.Pascal}; if ({NotEqual(l, $"{l.Group.Name}.{l.Pascal}", "x")}) Mutable{l.Group.Name}().{l.Pascal} = x; }}");
+            string modifier = NeedsFrame(l) ? "in " : "";
+            string mutable = $"({l.Group.Field}Owned ? {l.Group.Name} : Mutable{l.Group.Name}())";
+            string changed = ByRefComparison(l) ? $"!{l.Group.Name}._{l.Pascal}.EqualsByRef(in x)" : NotEqual(l, $"{l.Group.Name}.{l.Pascal}", "x");
+            string store = $"if ({changed}) {mutable}.{l.Pascal} = x;";
+            w.Line($"internal void Set{l.Pascal}({modifier}{Cs(l)} x) {{ {store} }}");
+            if (DirectSample(l))
+            {
+                w.Line();
+                w.Line(NoInlining);
+                w.Line($"internal void SetAnimated{l.Pascal}(in AwAUI.Css.Animation.AnimatedValue value) {{ var x = {UnpackAnimated(l, "value")}; {store} }}");
+            }
         }
         w.Line();
         w.Line("/// <summary>把指定值计算后写入（值相同则不复制分组）。</summary>");
@@ -1014,27 +1180,28 @@ internal static class PropertyCodeGenerator
         w.Open();
         w.Line("switch (id)");
         w.Open();
+        // 值类型计算单独限栈：避免一次设置任意一个属性都清零所有结构体临时变量。
+        static string Compute(Longhand l) => string.Format(CultureInfo.InvariantCulture, Types[l.Type].Compute, l.Enum, FlagsExpr(l.Flags), B(l.Flags.Contains("NonNegative")));
         foreach (var l in longhands)
         {
             if (!l.Computed) continue;
-            w.Line($"case CssPropertyId.{l.Pascal}: Apply{l.Pascal}(value, c); return;");
+            var action = NeedsFrame(l) ? $"Apply{l.Pascal}(value, c)" : $"Set{l.Pascal}({Compute(l)})";
+            w.Line($"case CssPropertyId.{l.Pascal}: {action}; return;");
         }
         w.Close();
         w.Close();
         foreach (var l in longhands)
         {
-            if (!l.Computed) continue;
-            var t = Types[l.Type];
-            var compute = string.Format(CultureInfo.InvariantCulture, t.Compute, l.Enum, FlagsExpr(l.Flags), B(l.Flags.Contains("NonNegative")));
+            if (!l.Computed || !NeedsFrame(l)) continue;
             w.Line();
             w.Line(NoInlining);
-            w.Line($"void Apply{l.Pascal}(CssValue value, StyleComputer c) {{ var x = {compute}; if ({NotEqual(l, $"{l.Group.Name}.{l.Pascal}", "x")}) Mutable{l.Group.Name}().{l.Pascal} = x; }}");
+            w.Line($"void Apply{l.Pascal}(CssValue value, StyleComputer c) => Set{l.Pascal}({Compute(l)});");
         }
         w.Close();
         return w.ToString();
     }
 
-    // 每个属性一个小方法：全部写在一个 switch 里时，所有分支的结构体临时变量合在同一个栈帧，每次调用都要先清零约 3.5 KB
+    // 禁止把结构体临时量重新内联进分派表，避免每次调用都清零数 KB 的栈帧。
     const string NoInlining = "[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]";
 
     static string GenAnimationDispatch(List<Group> groups, List<Longhand> longhands)
@@ -1045,80 +1212,68 @@ internal static class PropertyCodeGenerator
         w.Line();
         w.Line("namespace AwAUI.Css.Animation;");
         w.Line();
-        w.Line("/// <summary>按属性分派的计算值读写、插值与合成（动画引擎热路径以零装箱 <see cref=\"AnimatedValue\"/> 传递；按 16 属性分块跳转以保证每块局部变量远低于 RyuJIT 寄存器提升上限）。</summary>");
+        w.Line("/// <summary>按属性分派的计算值读写、插值与合成（动画引擎热路径以零装箱 <see cref=\"AnimatedValue\"/> 传递；按计算类型隔离大结构体临时量）。</summary>");
         w.Line("internal static class AnimationDispatch");
         w.Open();
-        const int ChunkShift = 4;
-        const int ChunkSize = 1 << ChunkShift;
-        int chunkCount = (longhands.Count + ChunkSize - 1) / ChunkSize;
-
-        // 1. GetAnimatedValue
-        w.Line("/// <summary>读取长属性的零装箱计算值联合体。</summary>");
-        w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
-        w.Line("public static AnimatedValue GetAnimatedValue(ComputedStyle s, CssPropertyId id) => ((int)id >> 4) switch");
-        w.Open();
-        for (int c = 0; c < chunkCount; c++)
-            w.Line($"{c} => GetAnimatedValue_{c}(s, id),");
-        w.Line("_ => throw new System.ArgumentOutOfRangeException(nameof(id)),");
-        w.Indent--;
-        w.Line("};");
-        for (int c = 0; c < chunkCount; c++)
-        {
-            w.Line();
-            w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
-            w.Line($"static AnimatedValue GetAnimatedValue_{c}(ComputedStyle s, CssPropertyId id)");
-            w.Open();
-            w.Line("switch (id)");
-            w.Open();
-            int start = c * ChunkSize, end = Math.Min(start + ChunkSize, longhands.Count);
-            for (int i = start; i < end; i++)
-            {
-                var l = longhands[i];
-                if (!l.Computed) continue;
-                w.Line($"case CssPropertyId.{l.Pascal}: return {PackAnimated(l, $"s.{l.Group.Prop}.{l.Pascal}")};");
-            }
-            w.Line("default: throw new System.ArgumentOutOfRangeException(nameof(id));");
-            w.Close();
-            w.Close();
-        }
+        const int ChunkSize = 16;
+        // 主跳转表保持单层，标量和引用直接分派。其余值从分组的后备字段按引用
+        // 传入按类型共享的小方法，避免分支里的结构体临时量累加成一个大栈帧。
+        w.Line("/// <summary>读取长属性的计算值。</summary>");
+        EmitDispatch("AnimatedValue GetAnimatedValue(ComputedStyle s, CssPropertyId id)", l =>
+            l.Name is "width" or "height" ? $"return new AnimatedValue(in s.{l.Group.Prop}._{l.Pascal});" :
+            NeedsFrame(l) ? $"return Pack(in s.{l.Group.Prop}._{l.Pascal});" : $"return {PackAnimated(l, $"s.{l.Group.Prop}.{l.Pascal}")};");
         w.Line();
-        w.Line("/// <summary>读取长属性的计算值（装箱，供测试与外部反射辅助使用）。</summary>");
         w.Line("public static object GetValue(ComputedStyle s, CssPropertyId id) => GetAnimatedValue(s, id).Value!;");
-
-        // 2. ValueEquals
         w.Line();
-        w.Line("/// <summary>直接比较两个计算样式在同一长属性上的计算值是否相等（零装箱，供 transition: all 差异过滤使用）。</summary>");
-        w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
-        w.Line("public static bool ValueEquals(ComputedStyle a, ComputedStyle b, CssPropertyId id) => ((int)id >> 4) switch");
-        w.Open();
-        for (int c = 0; c < chunkCount; c++)
-            w.Line($"{c} => ValueEquals_{c}(a, b, id),");
-        w.Line("_ => throw new System.ArgumentOutOfRangeException(nameof(id)),");
-        w.Indent--;
-        w.Line("};");
-        for (int c = 0; c < chunkCount; c++)
+        w.Line("/// <summary>比较同一属性的两个计算值，供 transition: all 过滤未变项。</summary>");
+        EmitDispatch("bool ValueEquals(ComputedStyle a, ComputedStyle b, CssPropertyId id)", l =>
+            DirectSample(l) ? $"return Same{l.Pascal}(a, b);" :
+            NeedsFrame(l) ? $"return Same(in a.{l.Group.Prop}._{l.Pascal}, in b.{l.Group.Prop}._{l.Pascal});"
+                : $"return {Equal(l, $"a.{l.Group.Prop}.{l.Pascal}", $"b.{l.Group.Prop}.{l.Pascal}")};");
+        foreach (var l in longhands)
         {
+            if (!l.Computed || !DirectSample(l)) continue;
             w.Line();
-            w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
-            w.Line($"static bool ValueEquals_{c}(ComputedStyle a, ComputedStyle b, CssPropertyId id)");
+            w.Line(NoInlining);
+            w.Line($"static bool Same{l.Pascal}(ComputedStyle a, ComputedStyle b) => a.{l.Group.Prop}._{l.Pascal}.EqualsByRef(in b.{l.Group.Prop}._{l.Pascal});");
+        }
+        var shared = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var l in longhands)
+        {
+            if (!l.Computed || !NeedsFrame(l)) continue;
+            var equality = ByRefComparison(l) ? "x.EqualsByRef(in y)" : Equal(l, "x", "y");
+            // 长度的 Equals 对 NaN 也自反。两个分组共享同一字段时，跳过复合载荷比较。
+            if (Cs(l) is "SizeValue" or "LengthPercentage" or "CornerRadius" or "PositionValue")
+                equality = $"System.Runtime.CompilerServices.Unsafe.AreSame(in x, in y) || {equality}";
+            if (shared.TryGetValue(Cs(l), out var prior))
+            {
+                if (prior != equality) throw new InvalidOperationException($"{l.Name}: {Cs(l)} 比较规则不一致");
+                continue;
+            }
+            shared.Add(Cs(l), equality);
+            w.Line();
+            w.Line(NoInlining);
+            w.Line($"static AnimatedValue Pack(in {Cs(l)} x) => {PackAnimated(l, "x")};");
+            w.Line();
+            w.Line(NoInlining);
+            w.Line($"static bool Same(in {Cs(l)} x, in {Cs(l)} y) => {equality};");
+        }
+
+        void EmitDispatch(string signature, Func<Longhand, string> emit, bool throwOnMissing = true)
+        {
+            w.Line(NoInlining);
+            w.Line($"public static {signature}");
             w.Open();
             w.Line("switch (id)");
             w.Open();
-            int start = c * ChunkSize, end = Math.Min(start + ChunkSize, longhands.Count);
-            for (int i = start; i < end; i++)
-            {
-                var l = longhands[i];
-                if (!l.Computed) continue;
-                var left = $"a.{l.Group.Prop}.{l.Pascal}";
-                var right = $"b.{l.Group.Prop}.{l.Pascal}";
-                w.Line($"case CssPropertyId.{l.Pascal}: return {Equal(l, left, right)};");
-            }
-            w.Line("default: throw new System.ArgumentOutOfRangeException(nameof(id));");
+            foreach (var l in longhands)
+                if (l.Computed) w.Line($"case CssPropertyId.{l.Pascal}: {emit(l)}");
+            if (throwOnMissing) w.Line("default: throw new System.ArgumentOutOfRangeException(nameof(id));");
             w.Close();
             w.Close();
         }
 
-        // 3. GetGroup
+        // 访问样式分组
         w.Line();
         w.Line("/// <summary>样式的一个分组实例（按引用比较两个样式的分组是否相同）。</summary>");
         w.Line("public static object GetGroup(ComputedStyle s, CssPropertyGroup g)");
@@ -1130,35 +1285,18 @@ internal static class PropertyCodeGenerator
         w.Close();
         w.Close();
 
-        // 4. SetAnimatedValue
+        // 写入动画值
         w.Line();
         w.Line("/// <summary>把零装箱计算值直接写入构建器（值相同则不复制分组）。</summary>");
-        w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
-        w.Line("public static void SetAnimatedValue(StyleBuilder b, CssPropertyId id, in AnimatedValue value)");
-        w.Open();
-        w.Line("switch ((int)id >> 4)");
-        w.Open();
-        for (int c = 0; c < chunkCount; c++)
-            w.Line($"case {c}: SetAnimatedValue_{c}(b, id, in value); return;");
-        w.Close();
-        w.Close();
-        for (int c = 0; c < chunkCount; c++)
+        EmitDispatch("void SetAnimatedValue(StyleBuilder b, CssPropertyId id, in AnimatedValue value)", l =>
+            DirectSample(l) ? $"b.SetAnimated{l.Pascal}(in value); return;" :
+            NeedsFrame(l) ? $"Set{l.Pascal}(b, in value); return;" : $"b.Set{l.Pascal}({UnpackAnimated(l, "value")}); return;", throwOnMissing: false);
+        foreach (var l in longhands)
         {
+            if (!l.Computed || !NeedsFrame(l) || DirectSample(l)) continue;
             w.Line();
-            w.Line("[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]");
-            w.Line($"static void SetAnimatedValue_{c}(StyleBuilder b, CssPropertyId id, in AnimatedValue value)");
-            w.Open();
-            w.Line("switch (id)");
-            w.Open();
-            int start = c * ChunkSize, end = Math.Min(start + ChunkSize, longhands.Count);
-            for (int i = start; i < end; i++)
-            {
-                var l = longhands[i];
-                if (!l.Computed) continue;
-                w.Line($"case CssPropertyId.{l.Pascal}: {{ var x = {UnpackAnimated(l, "value")}; if ({NotEqual(l, $"b.{l.Group.Name}.{l.Pascal}", "x")}) b.Mutable{l.Group.Name}().{l.Pascal} = x; return; }}");
-            }
-            w.Close();
-            w.Close();
+            w.Line(NoInlining);
+            w.Line($"static void Set{l.Pascal}(StyleBuilder b, in AnimatedValue value) => b.Set{l.Pascal}({UnpackAnimated(l, "value")});");
         }
         w.Line();
         w.Line("/// <summary>把装箱计算值直接写入构建器（值相同则不复制分组）。</summary>");
@@ -1280,6 +1418,14 @@ internal static class PropertyCodeGenerator
 
     // ================= 辅助 =================
 
+    // 这四个常用动画结构体直接比较、直接写入，避免为比较取两个字段地址或在解包后再转发。
+    static bool DirectSample(Longhand l) => l.Name is "width" or "height" or "color" or "background-color";
+
+    // 直接比较后备字段，避免将整个计算值复制到临时栈槽。
+    static bool ByRefComparison(Longhand l) => Cs(l) is "CssColor" or "SizeValue" or "LengthPercentage" or "CornerRadius";
+
+    static bool NeedsFrame(Longhand l) => !IsClass(l) && Types[l.Type].Kind != Kind.Enum && Cs(l) is not ("float" or "int");
+
     static string Cs(Longhand l) => string.Format(CultureInfo.InvariantCulture, Types[l.Type].CsType, l.Enum);
 
     static string NotEqual(Longhand l, string a, string b)
@@ -1298,7 +1444,9 @@ internal static class PropertyCodeGenerator
                 or "IntegerOrAuto" or "AspectRatioValue" or "CornerRadius" or "PositionValue"
                 or "CssTranslate" or "CssRotate" or "CssScale" or "CssTransformOrigin"
                 or "CssVerticalAlign" or "CssTextIndent" or "CssTabSize" or "CssDecorationThickness"
-                or "CssBorderSpacing" or "CssAutoColor" => $"new AnimatedValue({expr})",
+                or "CssBorderSpacing" or "CssAutoColor" or "CssGridLine" or "CssSvgPaint"
+                or "CssScrollSnapType" or "CssScrollSnapAlign" or "CssBorderImageRepeat"
+                or "CssBorderImageSlice" or "CssListStyleType" or "CssScrollbarColor" => $"new AnimatedValue({expr})",
             _ => $"AnimatedValue.FromStructFallback({expr})",
         };
     }
@@ -1330,6 +1478,14 @@ internal static class PropertyCodeGenerator
             "CssDecorationThickness" => $"{expr}.AsDecorationThickness()",
             "CssBorderSpacing" => $"{expr}.AsBorderSpacing()",
             "CssAutoColor" => $"{expr}.AsAutoColor()",
+            "CssScrollSnapType" => $"{expr}.AsScrollSnapType()",
+            "CssScrollSnapAlign" => $"{expr}.AsScrollSnapAlign()",
+            "CssBorderImageRepeat" => $"{expr}.AsBorderImageRepeat()",
+            "CssBorderImageSlice" => $"{expr}.AsBorderImageSlice()",
+            "CssScrollbarColor" => $"{expr}.AsScrollbarColor()",
+            "CssListStyleType" => $"{expr}.AsListStyleType()",
+            "CssGridLine" => $"{expr}.AsGridLine()",
+            "CssSvgPaint" => $"{expr}.AsSvgPaint()",
             _ => $"{expr}.AsStructFallback<{cs}>()",
         };
     }

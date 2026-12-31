@@ -43,7 +43,9 @@ internal static partial class UnicodeTables
     static int ReadUInt16(ReadOnlySpan<byte> data, int index)
     {
 #if NET8_0_OR_GREATER
-        return System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(index << 1));
+        // 生成表按 16 位元素索引；按元素检查一次边界，不为每级查询切片。
+        ushort value = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(data)[index];
+        return BitConverter.IsLittleEndian ? value : System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(value);
 #else
         index <<= 1;
         return data[index] | (data[index + 1] << 8);

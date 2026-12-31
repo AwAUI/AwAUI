@@ -23,6 +23,13 @@ public class SmokeTests
     }
 
     [Fact]
+    public void Style_summary_matches_property_serialization()
+    {
+        var s = One("div { display: flex; font-size: 17.5px }", new El("div"));
+        Assert.Equal($"ComputedStyle(display: {s.Text("display")}, font-size: {s.Text("font-size")})", s.ToString());
+    }
+
+    [Fact]
     public void Simple_rule_applies()
     {
         var el = new El("div", classes: "a");

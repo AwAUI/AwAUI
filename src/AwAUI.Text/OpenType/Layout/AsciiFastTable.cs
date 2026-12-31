@@ -65,7 +65,7 @@ internal sealed class AsciiFastTable
         // 先收集主字型支持的可打印 ASCII 字形集合，用于精确判定 GSUB Type 4 连字与 Type 6 上下文替换在纯 ASCII 下是否可能触发
         var rawGlyphs = new ushort[CharCount];
         var allowedList = new System.Collections.Generic.List<ushort>(CharCount);
-        var allowedSet = new System.Collections.Generic.HashSet<ushort>();
+        var allowedSet = new System.Collections.Generic.HashSet<int>();
         for (int idx = 0; idx < CharCount; idx++)
         {
             if (face.TryGetGlyph(FirstChar + idx, out ushort g))
@@ -121,7 +121,7 @@ internal sealed class AsciiFastTable
     }
 
     static bool CoveredByActiveGsub(LayoutTable gsub, ShapePlan plan, ushort g,
-        ReadOnlySpan<ushort> allowedGlyphs, System.Collections.Generic.HashSet<ushort> allowedSet)
+        ReadOnlySpan<ushort> allowedGlyphs, System.Collections.Generic.HashSet<int> allowedSet)
     {
         uint globalMask = plan.GlobalMask;
         var stages = plan.GsubStages;

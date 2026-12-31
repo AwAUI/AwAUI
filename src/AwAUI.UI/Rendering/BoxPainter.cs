@@ -399,8 +399,21 @@ internal static partial class BoxPainter
         dc.Restore();
     }
 
+    sealed class RingKey : IEquatable<RingKey>
+    {
+        public RoundRect Outer;
+        public RoundRect Inner;
+
+        public bool Equals(RingKey? other) => other is not null && Outer.Equals(other.Outer) && Inner.Equals(other.Inner);
+
+        public override bool Equals(object? obj) => obj is RingKey k && Equals(k);
+
+        public override int GetHashCode() => HashCodeCompat.Combine(Outer.GetHashCode(), Inner.GetHashCode());
+    }
+
     [ThreadStatic] static PathBuilder? t_scratch;
-    [ThreadStatic] static Dictionary<(RoundRect Outer, RoundRect Inner), VectorPath>? t_rings;
+    [ThreadStatic] static Dictionary<RingKey, VectorPath>? t_rings;
+    [ThreadStatic] static RingKey? t_ringProbe;
 
     /// <summary>边框环路径缓存的上限；满了整体清空（边框形状的种类通常远少于此）。</summary>
     const int MaxCachedRings = 512;
@@ -419,15 +432,17 @@ internal static partial class BoxPainter
     /// </summary>
     static VectorPath Ring(in RoundRect outer, in RoundRect inner)
     {
-        var cache = t_rings ??= new Dictionary<(RoundRect, RoundRect), VectorPath>();
-        var key = (outer, inner);
-        if (cache.TryGetValue(key, out var cached)) return cached;
+        var cache = t_rings ??= new Dictionary<RingKey, VectorPath>();
+        var probe = t_ringProbe ??= new RingKey();
+        probe.Outer = outer;
+        probe.Inner = inner;
+        if (cache.TryGetValue(probe, out var cached)) return cached;
         var pb = Scratch(FillRule.EvenOdd);
         pb.AddRoundRect(outer);
         if (inner.Rect.Width > 0 && inner.Rect.Height > 0) pb.AddRoundRect(inner);
         var path = pb.ToPath();
         if (cache.Count >= MaxCachedRings) cache.Clear();
-        cache[key] = path;
+        cache[new RingKey { Outer = outer, Inner = inner }] = path;
         return path;
     }
 

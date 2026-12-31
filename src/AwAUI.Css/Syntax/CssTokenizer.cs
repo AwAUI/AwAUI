@@ -62,7 +62,7 @@ public sealed class CssTokenizer
     /// <summary>读取下一个记号；到达结尾后持续返回 EOF 记号。</summary>
     public CssToken Next()
     {
-        ConsumeComments();
+        if (At(_pos) == '/') ConsumeComments();
         int start = _pos;
         if (_pos >= _s.Length) return Make(CssTokenType.EndOfFile, start);
         char c = _s[_pos];
@@ -144,6 +144,22 @@ public sealed class CssTokenizer
         return true;
     }
 
+    // 选择器末尾仅有空白和左花括号时，二者的 token 都不会进入规则树。
+    // 遇到注释或更多选择器时不消耗字符，后代组合器仍交给常规分词。
+    internal bool TryConsumeRuleBrace(out SourceRange brace)
+    {
+        int p = _pos;
+        while (p < _s.Length && IsWhitespace(_s[p])) p++;
+        if (p >= _s.Length || _s[p] != '{')
+        {
+            brace = default;
+            return false;
+        }
+        _pos = p + 1;
+        brace = _src.GetRange(p, _pos);
+        return true;
+    }
+
     // 常用的 ASCII 属性名紧接冒号。其余形式（转义、注释、空白等）交给常规分词器。
     internal bool TryConsumeDeclarationHead(out string name, out SourceRange range)
     {
@@ -169,10 +185,24 @@ public sealed class CssTokenizer
     {
         while (true)
         {
-            ConsumeComments();
+            if (At(_pos) == '/') ConsumeComments();
             if (!IsWhitespace(At(_pos))) return;
             do { _pos++; } while (IsWhitespace(At(_pos)));
         }
+    }
+
+    // 声明中常见的单参数 var(--name)。不生成转瞬即弃的 Function 记号，
+    // 如果有转义、空白、fallback 或缺少右括号则保持游标不动，让完整语法处理。
+    internal CssFunction? TryConsumeSimpleVar()
+    {
+        int start = _pos;
+        if (_s.Length - start < 8 || _s[start] != 'v' || !_s.AsSpan(start, 6).SequenceEqual("var(--")) return null;
+        int length = _s.AsSpan(start + 4).IndexOfAnyExcept(s_asciiIdentChars);
+        if (length <= 2 || _s[start + 4 + length] != ')') return null;
+        int end = start + 4 + length;
+        var arg = new CssToken(CssTokenType.Ident, _src.GetRange(start + 4, end)) { Value = Name(start + 4, length) };
+        _pos = end + 1;
+        return new CssFunction("var", [arg], _src.GetRange(start, _pos), true);
     }
 
     // ---- 记号构造 ----
@@ -258,6 +288,7 @@ public sealed class CssTokenizer
             return Name(start, _pos - start);
         }
         _pos += nonAsciiOrStop;
+        if (_s[_pos] < 0x80 && _s[_pos] != '\\') return Name(start, nonAsciiOrStop);
         while (_pos < _s.Length && IsIdentCodePoint(_s[_pos])) _pos++;
         if (!IsValidEscape(_pos)) return Name(start, _pos - start);
 
@@ -274,17 +305,22 @@ public sealed class CssTokenizer
     }
 
     /// <summary>
-    /// 标识符、单位、函数名等高度重复：用一个小的直接映射缓存复用字符串实例，减少分配。
-    /// 缓存属于分词器实例，没有共享状态。
+    /// 标识符、单位、函数名等高度重复：用一个小的双路缓存复用字符串实例，减少分配。
+    /// 散列只用于选槽，名称仍做完整的序号比较。
     /// </summary>
     string Name(int start, int length)
     {
         if (length > 24) return _s.Substring(start, length);
-        uint h = 2166136261;
-        for (int i = start; i < start + length; i++) h = (h ^ _s[i]) * 16777619;
-        int slot = (int)(h & (NameCacheSize - 1));
+        var name = _s.AsSpan(start, length);
+        int slot = (length == 1 ? name[0] : Values.CssNameIndex.Hash(name)) & (NameCacheSize - 1);
         var cached = _names[slot];
-        if (cached is not null && cached.Length == length && string.CompareOrdinal(cached, 0, _s, start, length) == 0) return cached;
+        if (cached is not null && name.SequenceEqual(cached)) return cached;
+        if (cached is not null)
+        {
+            var other = _names[slot ^ 1];
+            if (other is not null && name.SequenceEqual(other)) return other;
+            _names[slot ^ 1] = cached;
+        }
         var s = _s.Substring(start, length);
         _names[slot] = s;
         return s;

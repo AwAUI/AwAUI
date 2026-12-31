@@ -31,8 +31,8 @@ public sealed class ImageCache
     public static readonly TimeSpan ClampedFrameDuration = TimeSpan.FromMilliseconds(100);
 
     readonly UIRoot _root;
-    readonly Dictionary<CacheKey, ImageEntry> _entries = new();
-    readonly Dictionary<CacheKey, LinkedListNode<RetainedEntry>> _retained = new();
+    readonly Dictionary<ImageSource, ImageEntry> _entries = new(ImageSourceKeyComparer.Instance);
+    readonly Dictionary<ImageSource, LinkedListNode<RetainedEntry>> _retained = new(ImageSourceKeyComparer.Instance);
     readonly LinkedList<RetainedEntry> _retainedLru = new();
     long _retainedBytes;
     long _maxRetainedDecodedBytes;
@@ -131,20 +131,19 @@ public sealed class ImageCache
 
     internal ImageEntry Acquire(ImageSource source, IImageUser user)
     {
-        var key = new CacheKey(source);
-        if (!_entries.TryGetValue(key, out var entry))
+        if (!_entries.TryGetValue(source, out var entry))
         {
-            if (_retained.Remove(key, out var retainedNode))
+            if (_retained.Remove(source, out var retainedNode))
             {
                 _retainedLru.Remove(retainedNode);
                 _retainedBytes -= retainedNode.Value.Bytes;
                 entry = new ImageEntry(this, source) { Result = retainedNode.Value.Content };
-                _entries.Add(key, entry);
+                _entries.Add(source, entry);
                 entry.Users.Add(user);
                 return entry;
             }
             entry = new ImageEntry(this, source);
-            _entries.Add(key, entry);
+            _entries.Add(source, entry);
             entry.Users.Add(user);
             StartLoad(entry);
             return entry;
@@ -158,7 +157,7 @@ public sealed class ImageCache
     internal void Release(ImageEntry entry, IImageUser user)
     {
         if (!entry.Users.Remove(user) || entry.Users.Count > 0) return;
-        var key = new CacheKey(entry.Source);
+        var key = entry.Source;
         _entries.Remove(key);
         entry.Released = true;
         entry.ResetPlayback();
@@ -170,7 +169,7 @@ public sealed class ImageCache
         }
     }
 
-    bool TryRetain(CacheKey key, ImageContent content)
+    bool TryRetain(ImageSource key, ImageContent content)
     {
         if (_maxRetainedDecodedBytes <= 0) return false;
         if (content.Animation is not null) return false;
@@ -211,14 +210,14 @@ public sealed class ImageCache
 
     readonly struct RetainedEntry
     {
-        public RetainedEntry(CacheKey key, ImageContent content, long bytes)
+        public RetainedEntry(ImageSource key, ImageContent content, long bytes)
         {
             Key = key;
             Content = content;
             Bytes = bytes;
         }
 
-        public readonly CacheKey Key;
+        public readonly ImageSource Key;
         public readonly ImageContent Content;
         public readonly long Bytes;
     }
@@ -237,10 +236,9 @@ public sealed class ImageCache
     public bool NotifyChanged(ImageSource source)
     {
         if (source is null) throw new ArgumentNullException(nameof(source));
-        var key = new CacheKey(source);
-        if (!_entries.TryGetValue(key, out var entry))
+        if (!_entries.TryGetValue(source, out var entry))
         {
-            if (_retained.Remove(key, out var retainedNode))
+            if (_retained.Remove(source, out var retainedNode))
             {
                 _retainedLru.Remove(retainedNode);
                 _retainedBytes -= retainedNode.Value.Bytes;
@@ -474,17 +472,13 @@ public sealed class ImageCache
         foreach (var u in entry.Users) u.OnContentChanged(layout: false);
     }
 
-    readonly struct CacheKey : IEquatable<CacheKey>
+    sealed class ImageSourceKeyComparer : IEqualityComparer<ImageSource>
     {
-        public CacheKey(ImageSource source) => Source = source;
+        public static readonly ImageSourceKeyComparer Instance = new();
 
-        public readonly ImageSource Source;
+        public bool Equals(ImageSource? x, ImageSource? y) => ReferenceEquals(x, y) || (x is not null && y is not null && x.Equals(y));
 
-        public bool Equals(CacheKey other) => Source.Equals(other.Source);
-
-        public override bool Equals(object? obj) => obj is CacheKey k && Equals(k);
-
-        public override int GetHashCode() => HashCodeCompat.Combine(Source.GetType().GetHashCode(), Source.Key.GetHashCode());
+        public int GetHashCode(ImageSource obj) => HashCodeCompat.Combine(obj.GetType().GetHashCode(), obj.Key.GetHashCode());
     }
 }
 

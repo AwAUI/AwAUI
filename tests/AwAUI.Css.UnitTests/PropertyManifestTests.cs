@@ -1,4 +1,7 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
+using AwAUI.Css.Animation;
+using AwAUI.Css.Introspection;
 using AwAUI.Css.Values;
 using AwAUI.Tools.CssPropertyGen;
 
@@ -37,11 +40,45 @@ public class PropertyManifestTests
             Assert.True(files.ContainsKey(Path.GetFileName(f)), $"多余的生成文件 {f}");
     }
 
+    [Fact]
+    public void Generated_animation_accessors_and_copy_cover_every_stored_longhand()
+    {
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "src", "AwAUI.Css", "Properties.json")));
+        var source = Cascade.CascadeTestHelper.One("x { display: flex; color: blue; width: 15%; height: 4px; border: 1px solid red; border-radius: 5px; opacity: .4; transform: translateX(3px); font-size: 19px; animation-name: foo; transition-duration: 1s }", new El("x"));
+        var target = new StyleBuilder();
+        target.ResetGroupsFrom(ComputedStyle.Initial);
+        var read = new StyleBuilder();
+        read.ResetGroupsFrom(ComputedStyle.Initial);
+        foreach (var entry in manifest.RootElement.GetProperty("longhands").EnumerateArray())
+        {
+            Assert.True(CssProperties.TryGet(entry.GetProperty("name").GetString()!, out var property));
+            var id = property.Id;
+            if (entry.TryGetProperty("computed", out var computed) && !computed.GetBoolean())
+            {
+                Assert.Throws<ArgumentOutOfRangeException>(() => AnimationDispatch.GetAnimatedValue(source, id));
+                Assert.Throws<ArgumentOutOfRangeException>(() => AnimationDispatch.ValueEquals(source, source, id));
+                continue;
+            }
+            var value = AnimationDispatch.GetAnimatedValue(source, id);
+            AnimationDispatch.SetAnimatedValue(target, id, in value);
+            read.CopyFrom(id, source);
+            Assert.True(AnimationDispatch.ValueEquals(source, new ComputedStyle(target), id), property.Name);
+            Assert.True(AnimationDispatch.ValueEquals(source, new ComputedStyle(read), id), property.Name);
+        }
+        Assert.True(target.ShareEqualGroups(source));
+        Assert.True(read.ShareEqualGroups(source));
+        Assert.False(AnimationDispatch.ValueEquals(ComputedStyle.Initial, source, CssPropertyId.Width));
+        Assert.False(AnimationDispatch.ValueEquals(ComputedStyle.Initial, source, CssPropertyId.Display));
+    }
+
     /// <summary>
-    /// 每个属性一个方法：把所有分支写进同一个 switch 时，各分支的结构体临时变量合在一个栈帧里，
+    /// 生成的分派表必须隔离结构体临时量：直接内联每个分支时，各分支的结构体临时变量合在一个栈帧里，
     /// 每设置一个属性都要先清零数 KB（曾占整页重算样式的约 16%）。
     /// </summary>
     [Theory]
+    [InlineData(typeof(AnimationDispatch), "GetAnimatedValue")]
+    [InlineData(typeof(AnimationDispatch), "SetAnimatedValue")]
+    [InlineData(typeof(AnimationDispatch), "ValueEquals")]
     [InlineData(typeof(StyleBuilder), "Apply")]
     [InlineData(typeof(StyleBuilder), "CopyFrom")]
     [InlineData(typeof(ComputedStyle), "DiffGroups")]
@@ -116,6 +153,101 @@ public class PropertyManifestTests
         Assert.Equal(CssProperties.LonghandCount, CssProperties.Get(CssPropertyId.All).Longhands.Count);
         Assert.Equal(CssProperties.Count, CssProperties.All.Count);
         for (int i = 0; i < CssProperties.All.Count; i++) Assert.Equal((CssPropertyId)i, CssProperties.All[i].Id);
+    }
+
+    [Fact]
+    public void Generated_property_index_matches_the_registry_and_rejects_collisions()
+    {
+        foreach (var property in CssProperties.All)
+        {
+            string upper = property.Name.ToUpperInvariant();
+            Assert.True(CssProperties.TryGet(upper, out var actual), upper);
+            Assert.Same(property, actual);
+            Assert.True(CssPropertyRegistry.TryGet(("!" + upper).AsSpan(1), out var metadata), upper);
+            Assert.Equal(property.Id, metadata.Id);
+        }
+
+        // 只改未采样的位置，或用 ASCII 折叠时与 '-' 落入同一桶的控制字符。
+        Assert.Equal(CssNameIndex.Hash("display"), CssNameIndex.Hash("dixplay"));
+        foreach (string unknown in new[] { "", "dixplay", "font\rsize", "wİdth", "--color", new string('x', 65) })
+        {
+            Assert.False(CssProperties.TryGet(unknown, out var missing));
+            Assert.Null(missing);
+            Assert.False(CssPropertyRegistry.TryGet(unknown.AsSpan(), out _));
+        }
+        Assert.True(CssProperties.TryGetPlannedPhase("-AW-HIT-SLOP", out int phase));
+        Assert.Equal(2, phase);
+    }
+
+    [Fact]
+    public void Generated_keywords_and_aliases_round_trip_in_their_own_table()
+    {
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "src", "AwAUI.Css", "Properties.json")));
+        foreach (var entry in manifest.RootElement.GetProperty("enums").EnumerateArray())
+        {
+            var name = entry.GetProperty("name").GetString()!;
+            var table = Assert.IsType<KeywordTable>(typeof(KeywordTables).GetField(name)!.GetValue(null));
+            int index = 0;
+            foreach (var word in entry.GetProperty("values").EnumerateArray())
+            {
+                string key = word.GetString()!;
+                Assert.True(table.TryGet(key.ToUpperInvariant(), out int value), key);
+                Assert.Equal(index++, value);
+                Assert.Equal(key, table.NameOf(value));
+            }
+            Assert.Empty(table.NameOf(-1));
+            Assert.Empty(table.NameOf(index));
+            Assert.False(table.TryGet("not-a-keyword", out _));
+            if (!entry.TryGetProperty("aliases", out var aliases)) continue;
+            foreach (var alias in aliases.EnumerateObject())
+            {
+                Assert.True(table.TryGet(alias.Name.ToUpperInvariant(), out int value));
+                Assert.Equal(alias.Value.GetString(), table.NameOf(value));
+            }
+        }
+        Assert.False(KeywordTables.CssDisplay.TryGet("sticky", out _));
+        Assert.False(KeywordTables.CssPosition.TryGet("stickY!", out _));
+    }
+
+    [Fact]
+    public void Suggestions_match_scalar_edit_distance_in_manifest_order()
+    {
+        static int Distance(string a, string b)
+        {
+            Span<int> row = stackalloc int[b.Length + 1];
+            for (int j = 0; j < row.Length; j++) row[j] = j;
+            for (int i = 1; i <= a.Length; i++)
+            {
+                int diagonal = row[0];
+                row[0] = i;
+                for (int j = 1; j <= b.Length; j++)
+                {
+                    int prior = row[j];
+                    row[j] = Math.Min(Math.Min(row[j - 1], prior) + 1, diagonal + (a[i - 1] == b[j - 1] ? 0 : 1));
+                    diagonal = prior;
+                }
+            }
+            return row[b.Length];
+        }
+
+        var queries = new List<string> { "", "x", "CoLr", "wİdth", "Kolor", "-webkit-text-decoration", new string('x', 64) };
+        foreach (var property in CssProperties.All)
+            queries.Add(property.Name.Remove(property.Name.Length / 2, 1));
+        foreach (var query in queries)
+        {
+            string lower = Syntax.CssSerializer.ToAsciiLower(query);
+            int limit = Math.Max(2, query.Length / 3);
+            string? expected = null;
+            foreach (var property in CssProperties.All)
+            {
+                if (Math.Abs(property.Name.Length - lower.Length) > limit) continue;
+                int distance = Distance(lower, property.Name);
+                if (distance > limit) continue;
+                expected = property.Name;
+                limit = distance - 1;
+            }
+            Assert.Equal(expected, CssProperties.SuggestName(query));
+        }
     }
 
     [Fact]

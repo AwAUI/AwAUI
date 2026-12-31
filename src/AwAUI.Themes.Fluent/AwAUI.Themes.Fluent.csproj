@@ -6,8 +6,43 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="/" />
+    <None Include="Styles/fluent.css" />
     <ProjectReference Include="../AwAUI.Css/AwAUI.Css.csproj" />
     <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" />
-    <EmbeddedResource Include="Styles/fluent.css" LogicalName="AwAUI.Themes.Fluent.Styles.fluent.css" />
   </ItemGroup>
+  <UsingTask TaskName="AwAUICompressDeflate"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <InputFile ParameterType="System.String" Required="true" />
+      <OutputFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.IO.Compression" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        Directory.CreateDirectory(Path.GetDirectoryName(OutputFile));
+        using (var input = File.OpenRead(InputFile))
+        using (var output = File.Create(OutputFile))
+        using (var deflate = new DeflateStream(output, CompressionLevel.Optimal))
+        {
+            input.CopyTo(deflate);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="CompressFluentStylesheet"
+          BeforeTargets="AssignTargetPaths"
+          Inputs="Styles/fluent.css"
+          Outputs="$(IntermediateOutputPath)fluent.css.deflate">
+    <AwAUICompressDeflate InputFile="Styles/fluent.css" OutputFile="$(IntermediateOutputPath)fluent.css.deflate" />
+  </Target>
+  <Target Name="IncludeCompressedFluentStylesheet"
+          BeforeTargets="AssignTargetPaths"
+          DependsOnTargets="CompressFluentStylesheet">
+    <ItemGroup>
+      <EmbeddedResource Include="$(IntermediateOutputPath)fluent.css.deflate"
+                        LogicalName="AwAUI.Themes.Fluent.Styles.fluent.css.deflate" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -387,7 +387,7 @@ internal sealed class ColrTable
     readonly int _layerListOffset, _numLayerPaints;
     readonly int _clipListOffset, _numClips;
     readonly object _lock = new();
-    readonly Dictionary<ushort, ColrGlyph?> _v1Glyphs = new();
+    readonly Dictionary<int, ColrGlyph?> _v1Glyphs = new();
 
     ColrTable(ReadOnlyMemory<byte> data, int version, int numBaseGlyphs, int baseGlyphsOffset, int layersOffset, int numLayers,
         int baseGlyphListOffset, int numBaseGlyphPaintRecords, int layerListOffset, int numLayerPaints, int clipListOffset, int numClips)

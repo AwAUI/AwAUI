@@ -113,16 +113,26 @@ public readonly struct LengthPercentage : IEquatable<LengthPercentage>
     };
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public bool Equals(LengthPercentage other)
+    public bool Equals(LengthPercentage other) => EqualsByRef(in other);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal bool EqualsByRef(in LengthPercentage other)
     {
         if (((_tag | other._tag) & ~1) == 0)
             return _tag == other._tag && _val.Equals(other._val);
         return EqualsSlow(other);
     }
 
+    // 生成的样式读写和差异比较会重复内联 Equals；混合长度和表达式比较只保留一份。
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     bool EqualsSlow(in LengthPercentage other)
-        => Length.Equals(other.Length) && Percentage.Equals(other.Percentage) && HasPercentage == other.HasPercentage
-           && (ReferenceEquals(Calc, other.Calc) || (Calc is not null && Calc.Equals(other.Calc)));
+    {
+        // 两个线性值都含百分比基准且不含表达式；直接比较两个 float，保留 float.Equals 的 NaN 语义。
+        if (_tag == TagLinear && other._tag == TagLinear)
+            return ((LinearLengthPayload)_obj!).Equals((LinearLengthPayload)other._obj!);
+        return Length.Equals(other.Length) && Percentage.Equals(other.Percentage) && HasPercentage == other.HasPercentage
+            && (ReferenceEquals(Calc, other.Calc) || (Calc is not null && Calc.Equals(other.Calc)));
+    }
 
     public override bool Equals(object? obj) => obj is LengthPercentage l && Equals(l);
     public override int GetHashCode() => HashCodeCompat.Combine(Length.GetHashCode(), Percentage.GetHashCode(), Calc?.GetHashCode() ?? 0);
@@ -438,14 +448,28 @@ public readonly struct SizeValue : IEquatable<SizeValue>
     public bool IsCalcSize => _kind == SizeKind.CalcSize;
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public bool Equals(SizeValue other)
+    public bool Equals(SizeValue other) => EqualsByRef(in other);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    internal bool EqualsByRef(in SizeValue other)
     {
         if (_kind != other._kind) return false;
-        if (_kind == SizeKind.CalcSize) return ((CalcSizeValue)_obj!).Equals((CalcSizeValue)other._obj!);
+        if (_kind == SizeKind.CalcSize) return EqualsSlow(in other);
         if (((_lpTag | other._lpTag) & ~1) == 0)
             return _lpTag == other._lpTag && _val.Equals(other._val);
+        return EqualsSlow(in other);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    bool EqualsSlow(in SizeValue other)
+    {
+        if (_kind == SizeKind.CalcSize) return ((CalcSizeValue)_obj!).Equals((CalcSizeValue)other._obj!);
+        // 直接用内联的标记和负载，避免重建两个 LengthPercentage 再次进入慢路径。
+        if (_lpTag == LengthPercentage.TagLinear && other._lpTag == LengthPercentage.TagLinear)
+            return ((LinearLengthPayload)_obj!).Equals((LinearLengthPayload)other._obj!);
         return Value.Equals(other.Value);
     }
+
     public override bool Equals(object? obj) => obj is SizeValue s && Equals(s);
     public override int GetHashCode() => _kind == SizeKind.CalcSize
         ? HashCodeCompat.Combine((int)_kind, _obj!.GetHashCode())
@@ -484,7 +508,10 @@ public readonly struct CornerRadius : IEquatable<CornerRadius>
 
     public bool IsZero => Horizontal.IsFixed && Horizontal.Length == 0 && Vertical.IsFixed && Vertical.Length == 0;
 
-    public bool Equals(CornerRadius other) => Horizontal.Equals(other.Horizontal) && Vertical.Equals(other.Vertical);
+    public bool Equals(CornerRadius other) => EqualsByRef(in other);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    internal bool EqualsByRef(in CornerRadius other) => Horizontal.Equals(other.Horizontal) && Vertical.Equals(other.Vertical);
     public override bool Equals(object? obj) => obj is CornerRadius r && Equals(r);
     public override int GetHashCode() => HashCodeCompat.Combine(Horizontal.GetHashCode(), Vertical.GetHashCode());
     public static bool operator ==(CornerRadius a, CornerRadius b) => a.Equals(b);

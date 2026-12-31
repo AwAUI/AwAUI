@@ -159,6 +159,7 @@ public readonly struct CssBorderImageSides : IEquatable<CssBorderImageSides>
         }
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public bool Equals(CssBorderImageSides o) => Top.Equals(o.Top) && Right.Equals(o.Right) && Bottom.Equals(o.Bottom) && Left.Equals(o.Left);
     public override bool Equals(object? obj) => obj is CssBorderImageSides s && Equals(s);
     public override int GetHashCode() => HashCodeCompat.Combine(Top.GetHashCode(), Right.GetHashCode(), Bottom.GetHashCode(), Left.GetHashCode());

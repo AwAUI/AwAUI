@@ -291,6 +291,29 @@ public sealed partial class StyleEngine
         return result;
     }
 
+    static ComputedStyle FinishOverride(ComputedStyle baseStyle, StyleBuilder b)
+    {
+        if (!b.AnyGroupOwned) return baseStyle;
+        b.CustomProperties = baseStyle.CustomProperties;
+        b.RootFontSize = baseStyle.RootFontSize;
+        b.RootLineHeight = baseStyle.RootLineHeight;
+        b.Flags = baseStyle.Flags;
+        return new ComputedStyle(b) { IsAnimatedSample = true };
+    }
+
+    // 纯过渡只有一两条时，直接写入覆盖构造器，不把含引用的 AnimatedValue 拷进临时 List。
+    internal ComputedStyle ApplyTransitionPair(ComputedStyle basis, CssPropertyId first, in AnimatedValue a,
+        RunningTransition? second, in AnimatedValue b)
+    {
+        var builder = _overrideBuilder;
+        builder.ResetGroupsFrom(basis);
+        if (first == CssPropertyId.Opacity) builder.SetOpacity(a.AsFloat());
+        else if (first == CssPropertyId.Transform) builder.SetTransform(a.AsClass<CssTransformList>());
+        else AnimationDispatch.SetAnimatedValue(builder, first, in a);
+        if (second != null) AnimationDispatch.SetAnimatedValue(builder, second.Id, in b);
+        return FinishOverride(basis, builder);
+    }
+
     /// <summary>
     /// 在 <paramref name="baseStyle"/> 上覆盖若干属性的计算值（动画与过渡的结果）。没有任何值与基础样式不同时返回 <paramref name="baseStyle"/> 本身。
     /// </summary>
@@ -304,12 +327,7 @@ public sealed partial class StyleEngine
             var kv = values[i];
             AnimationDispatch.SetAnimatedValue(b, kv.Key, kv.Value);
         }
-        if (!b.AnyGroupOwned) return baseStyle;
-        b.CustomProperties = baseStyle.CustomProperties;
-        b.RootFontSize = baseStyle.RootFontSize;
-        b.RootLineHeight = baseStyle.RootLineHeight;
-        b.Flags = baseStyle.Flags;
-        return new ComputedStyle(b) { IsAnimatedSample = true };
+        return FinishOverride(baseStyle, b);
     }
 
     internal ComputedStyle ApplyComputedValues(ComputedStyle baseStyle, List<KeyValuePair<CssPropertyId, object>> values)
@@ -318,11 +336,6 @@ public sealed partial class StyleEngine
         var b = _overrideBuilder;
         b.ResetGroupsFrom(baseStyle);
         foreach (var kv in values) AnimationDispatch.SetValue(b, kv.Key, kv.Value);
-        if (!b.AnyGroupOwned) return baseStyle;
-        b.CustomProperties = baseStyle.CustomProperties;
-        b.RootFontSize = baseStyle.RootFontSize;
-        b.RootLineHeight = baseStyle.RootLineHeight;
-        b.Flags = baseStyle.Flags;
-        return new ComputedStyle(b) { IsAnimatedSample = true };
+        return FinishOverride(baseStyle, b);
     }
 }

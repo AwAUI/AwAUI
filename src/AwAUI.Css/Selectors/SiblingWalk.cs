@@ -37,7 +37,7 @@ internal sealed class SiblingWalk
 
     // 交错组超过暂存容量后，保留局部 :has 的连续区间。只有同一选择器和同一父组
     // 才能取回，复用时仍须验证具体的起点。不为普通顺序、逆序或小规模嵌套分配。
-    Dictionary<HasMatchCache.Key, Entry>? _overflow;
+    Dictionary<SelectorMatchKey, Entry>? _overflow;
 
     void RememberOverflow(in Entry position)
     {

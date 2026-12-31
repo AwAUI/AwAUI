@@ -1,7 +1,4 @@
 using System;
-using System.Collections.Frozen;
-using System.Collections.Generic;
-using AwAUI.Css.Syntax;
 using AwAUI.Css.Values;
 
 namespace AwAUI.Css.Introspection;
@@ -57,18 +54,7 @@ public static partial class CssPropertyRegistry
         "width", "height", "inline-size", "block-size", "aspect-ratio", "orientation",
     };
 
-    static readonly FrozenDictionary<string, int> s_byName;
-    static readonly FrozenDictionary<string, int>.AlternateLookup<ReadOnlySpan<char>> s_byNameSpan;
-    static readonly CssNamedColor[] s_namedColors;
-
-    static CssPropertyRegistry()
-    {
-        var map = new Dictionary<string, int>(s_all.Length, StringComparer.Ordinal);
-        for (int i = 0; i < s_all.Length; i++) map[s_all[i].Name] = i;
-        s_byName = map.ToFrozenDictionary(StringComparer.Ordinal);
-        s_byNameSpan = s_byName.GetAlternateLookup<ReadOnlySpan<char>>();
-        s_namedColors = BuildNamedColors();
-    }
+    static readonly CssNamedColor[] s_namedColors = BuildNamedColors();
 
     /// <summary>全部已支持属性的元数据（长属性在前，简写在后；长度与 Properties.json 的属性总数一致）。</summary>
     public static ReadOnlySpan<CssPropertyMetadata> All => s_all;
@@ -98,58 +84,32 @@ public static partial class CssPropertyRegistry
     public static bool TryGet(string name, out CssPropertyMetadata metadata)
     {
         if (name is null) throw new ArgumentNullException(nameof(name));
-        if (s_byName.TryGetValue(name, out var index))
-        {
-            metadata = s_all[index];
-            return true;
-        }
-        if (CssProperties.TryGetLowerSpan(s_byNameSpan, name, out index))
-        {
-            metadata = s_all[index];
-            return true;
-        }
-        metadata = default;
-        return false;
+        return TryGet(name.AsSpan(), out metadata);
     }
 
     /// <summary>按名称查找（零字符串分配；名称超过 64 个字符时返回 false）。</summary>
     public static bool TryGet(ReadOnlySpan<char> name, out CssPropertyMetadata metadata)
     {
-        if (name.Length <= 64 && s_byNameSpan.TryGetValue(name, out var index))
-        {
-            metadata = s_all[index];
-            return true;
-        }
-        if (CssProperties.TryGetLowerSpan(s_byNameSpan, name, out index))
-        {
-            metadata = s_all[index];
-            return true;
-        }
-        metadata = default;
-        return false;
+        int index = CssProperties.IndexOf(name);
+        metadata = index >= 0 ? s_all[index] : default;
+        return index >= 0;
     }
 
     /// <summary>按名称查找命名色（ASCII 大小写不敏感）。</summary>
     public static bool TryGetNamedColor(string name, out CssNamedColor color)
     {
         if (name is null) throw new ArgumentNullException(nameof(name));
-        var lower = CssSerializer.ToAsciiLower(name);
-        if (CssColorParser.NamedColors.TryGetValue(lower, out var rgb))
-        {
-            color = new CssNamedColor(lower, (uint)rgb);
-            return true;
-        }
-        color = default;
-        return false;
+        ArgumentNullException.ThrowIfNull(name);
+        int index = CssNamedColors.IndexOf(name);
+        color = index >= 0 ? s_namedColors[index] : default;
+        return index >= 0;
     }
 
     static CssNamedColor[] BuildNamedColors()
     {
-        var colors = new CssNamedColor[CssColorParser.NamedColors.Count];
-        int i = 0;
-        foreach (var pair in CssColorParser.NamedColors)
-            colors[i++] = new CssNamedColor(pair.Key, (uint)pair.Value);
-        Array.Sort(colors, static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+        var colors = new CssNamedColor[CssNamedColors.Names.Length];
+        for (int i = 0; i < colors.Length; i++)
+            colors[i] = new CssNamedColor(CssNamedColors.Names[i], (uint)CssNamedColors.Rgb(i));
         return colors;
     }
 }

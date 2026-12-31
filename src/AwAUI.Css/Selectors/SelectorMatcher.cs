@@ -50,6 +50,12 @@ public static class SelectorMatcher
             evaluatedHas = false;
             return false;
         }
+        return MatchesIndexed(selector, element, hasCache, out evaluatedHas);
+    }
+
+    // SelectorIndex 已检查 TargetPseudo，且索引项与元素非空，不再逐候选读取伪元素。
+    internal static bool MatchesIndexed(ComplexSelector selector, StyleElement element, HasMatchCache? hasCache, out bool evaluatedHas)
+    {
         var context = new MatchContext { HasCache = hasCache };
         bool matched = MatchFrom(selector, selector.Compounds.Count - 1, element, ref context) == Result.Matched;
         evaluatedHas = context.EvaluatedHas;
@@ -245,7 +251,7 @@ internal struct MatchContext
     StyleElement? _e0, _e1, _e2, _e3;
     bool _v0, _v1, _v2, _v3;
     int _inline;
-    Dictionary<Key, bool>? _memo;
+    Dictionary<SelectorMatchKey, bool>? _memo;
 
     /// <summary><c>@scope</c> 中的作用域根（<c>:scope</c> 与 <see cref="ScopeRootSelector"/> 匹配它）；为 null 时 <c>:scope</c> 即根元素。</summary>
     public StyleElement? ScopeRoot;
@@ -302,7 +308,7 @@ internal struct MatchContext
             case 3: result = _v3; return true;
         }
         result = false;
-        return _memo is not null && _memo.TryGetValue(new Key(list, element), out result);
+        return _memo is not null && _memo.TryGetValue(new SelectorMatchKey(list, element), out result);
     }
 
     public void Set(SelectorList list, StyleElement element, bool result)
@@ -316,7 +322,7 @@ internal struct MatchContext
             case 2: _l2 = list; _e2 = element; _v2 = result; return;
             case 3: _l3 = list; _e3 = element; _v3 = result; return;
         }
-        (_memo ??= new Dictionary<Key, bool>())[new Key(list, element)] = result;
+        (_memo ??= new Dictionary<SelectorMatchKey, bool>())[new SelectorMatchKey(list, element)] = result;
     }
 
     /// <summary>内联槽位中 (列表, 元素) 的下标（按引用比较），没有时为 -1。</summary>
@@ -328,26 +334,6 @@ internal struct MatchContext
         if (n > 2 && ReferenceEquals(_l2, list) && ReferenceEquals(_e2, element)) return 2;
         if (n > 3 && ReferenceEquals(_l3, list) && ReferenceEquals(_e3, element)) return 3;
         return -1;
-    }
-
-    /// <summary>按引用比较的键（元素适配器可能重写了 Equals）。</summary>
-    readonly struct Key : IEquatable<Key>
-    {
-        readonly SelectorList _list;
-        readonly StyleElement _element;
-
-        public Key(SelectorList list, StyleElement element)
-        {
-            _list = list;
-            _element = element;
-        }
-
-        public bool Equals(Key other) => ReferenceEquals(_list, other._list) && ReferenceEquals(_element, other._element);
-
-        public override bool Equals(object? obj) => obj is Key k && Equals(k);
-
-        public override int GetHashCode()
-            => unchecked(RuntimeHelpers.GetHashCode(_list) * -1521134295 + RuntimeHelpers.GetHashCode(_element));
     }
 }
 
@@ -375,7 +361,7 @@ public sealed class HasMatchCache
     internal SiblingWalk? ExistingSiblings => _siblings;
 
     // 大多数页面没有 :has()。只在第一个可缓存的结果出现时创建字典。
-    Dictionary<Key, bool>? _results;
+    Dictionary<SelectorMatchKey, bool>? _results;
     readonly int _maxVisitsPerResolve;
     readonly int _maxVisitsPerBatch;
     int _budget;
@@ -403,7 +389,7 @@ public sealed class HasMatchCache
 
     internal bool TryGet(HasSelector selector, StyleElement element, out bool result)
     {
-        if (_results is not null) return _results.TryGetValue(new Key(selector, element), out result);
+        if (_results is not null) return _results.TryGetValue(new SelectorMatchKey(selector, element), out result);
         result = false;
         return false;
     }
@@ -411,7 +397,7 @@ public sealed class HasMatchCache
     internal void Set(HasSelector selector, StyleElement element, bool result)
     {
         // 预算耗尽后的结果不可信，不缓存
-        if (_budget >= 0) (_results ??= new())[new Key(selector, element)] = result;
+        if (_budget >= 0) (_results ??= new())[new SelectorMatchKey(selector, element)] = result;
     }
 
     internal bool Visit()
@@ -439,20 +425,21 @@ public sealed class HasMatchCache
         _budget = _maxVisitsPerResolve;
         _batchBudget = _maxVisitsPerBatch;
     }
+}
 
-    internal readonly struct Key : IEquatable<Key>
+/// <summary>选择器列表或 :has() 和锚点均按引用比较，元素适配器可能重写 Equals。</summary>
+internal readonly struct SelectorMatchKey : IEquatable<SelectorMatchKey>
+{
+    readonly object _selector;
+    readonly StyleElement _element;
+
+    public SelectorMatchKey(object selector, StyleElement element)
     {
-        readonly HasSelector _selector;
-        readonly StyleElement _element;
-
-        public Key(HasSelector selector, StyleElement element)
-        {
-            _selector = selector;
-            _element = element;
-        }
-
-        public bool Equals(Key other) => ReferenceEquals(_selector, other._selector) && ReferenceEquals(_element, other._element);
-        public override bool Equals(object? obj) => obj is Key k && Equals(k);
-        public override int GetHashCode() => unchecked(RuntimeHelpers.GetHashCode(_selector) * -1521134295 + RuntimeHelpers.GetHashCode(_element));
+        _selector = selector;
+        _element = element;
     }
+
+    public bool Equals(SelectorMatchKey other) => ReferenceEquals(_selector, other._selector) && ReferenceEquals(_element, other._element);
+    public override bool Equals(object? obj) => obj is SelectorMatchKey k && Equals(k);
+    public override int GetHashCode() => unchecked(RuntimeHelpers.GetHashCode(_selector) * -1521134295 + RuntimeHelpers.GetHashCode(_element));
 }

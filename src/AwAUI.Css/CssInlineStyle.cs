@@ -31,11 +31,14 @@ public sealed class CssInlineStyle
     public static CssInlineStyle Parse(string text, List<CssDiagnostic>? diagnostics = null)
     {
         if (text is null) throw new ArgumentNullException(nameof(text));
-        if (TryParseSimpleFast(text, out var fast))
+        // 常见的完整声明列表首项就不是尺寸、定位、opacity，避免创建快路径的栈缓冲。
+        if (text.Length is > 0 and <= 160 && CanStartSimple(text[0]) && TryParseSimpleFast(text, out var fast))
             return fast!;
         var declarations = ParseDeclarations(text, diagnostics);
         return new CssInlineStyle(text, declarations, PropertyDeclarationBlock.ParseCore(declarations, diagnostics, releaseParsedTokens: true));
     }
+
+    static bool CanStartSimple(char c) => (c | 32) is 't' or 'l' or 'r' or 'b' or 'w' or 'h' or 'm' or 'o' || c == ';' || IsAsciiWs(c);
 
     /// <summary>
     /// 高频动态内联样式零词法器快路径：直接从 <see cref="ReadOnlySpan{Char}"/> 解析 1–4 条常见定位/尺寸/不透明度声明
@@ -45,79 +48,17 @@ public sealed class CssInlineStyle
     static bool TryParseSimpleFast(string text, out CssInlineStyle? result)
     {
         result = null;
-        var span = text.AsSpan();
-        int len = span.Length;
-        if (len == 0 || len > 160) return false;
-
-        // 含 !important、函数调用、注释、转义、引号或自定义属性时直接走完整解析器
-        for (int i = 0; i < len; i++)
-        {
-            char c = span[i];
-            if (c is '!' or '(' or '/' or '\\' or '"' or '\'' or '{' or '}')
-                return false;
-        }
-
-        // 最多 4 条简单声明
-        CssPropertyId id0 = default, id1 = default, id2 = default, id3 = default;
-        CssValue? v0 = null, v1 = null, v2 = null, v3 = null;
-        string? n0 = null, n1 = null, n2 = null, n3 = null;
-        int valStart0 = 0, valLen0 = 0, valStart1 = 0, valLen1 = 0, valStart2 = 0, valLen2 = 0, valStart3 = 0, valLen3 = 0;
-        int count = 0;
-
-        int pos = 0;
-        while (pos < len)
-        {
-            while (pos < len && IsAsciiWs(span[pos])) pos++;
-            if (pos >= len) break;
-            if (span[pos] == ';') { pos++; continue; }
-
-            int semi = span.Slice(pos).IndexOf(';');
-            int declEnd = semi < 0 ? len : pos + semi;
-            var declSpan = span.Slice(pos, declEnd - pos);
-            int colon = declSpan.IndexOf(':');
-            if (colon <= 0) return false;
-
-            var nameSpan = TrimAscii(declSpan.Slice(0, colon));
-            int vOff = pos + colon + 1;
-            int vEnd = declEnd;
-            while (vOff < vEnd && IsAsciiWs(span[vOff])) vOff++;
-            while (vEnd > vOff && IsAsciiWs(span[vEnd - 1])) vEnd--;
-            if (nameSpan.IsEmpty || vOff >= vEnd) return false;
-
-            if (!TryMatchFastProperty(nameSpan, out var propId, out var canonicalName, out var kind))
-                return false;
-
-            var valSpan = span.Slice(vOff, vEnd - vOff);
-            if (!TryParseFastValue(valSpan, kind, out var cssVal))
-                return false;
-
-            switch (count)
-            {
-                case 0: id0 = propId; v0 = cssVal; n0 = canonicalName; valStart0 = vOff; valLen0 = vEnd - vOff; break;
-                case 1: id1 = propId; v1 = cssVal; n1 = canonicalName; valStart1 = vOff; valLen1 = vEnd - vOff; break;
-                case 2: id2 = propId; v2 = cssVal; n2 = canonicalName; valStart2 = vOff; valLen2 = vEnd - vOff; break;
-                case 3: id3 = propId; v3 = cssVal; n3 = canonicalName; valStart3 = vOff; valLen3 = vEnd - vOff; break;
-                default: return false;
-            }
-            count++;
-            pos = semi < 0 ? len : declEnd + 1;
-        }
-
-        if (count == 0) return false;
-
+        if (!TryReadSimple(text, out var items, out int count)) return false;
         var decls = new CssDeclaration[count];
         var parsed = new ParsedDeclaration[count];
         for (int i = 0; i < count; i++)
         {
-            CssPropertyId id; CssValue val; string name; int vs, vl;
-            if (i == 0) { id = id0; val = v0!; name = n0!; vs = valStart0; vl = valLen0; }
-            else if (i == 1) { id = id1; val = v1!; name = n1!; vs = valStart1; vl = valLen1; }
-            else if (i == 2) { id = id2; val = v2!; name = n2!; vs = valStart2; vl = valLen2; }
-            else { id = id3; val = v3!; name = n3!; vs = valStart3; vl = valLen3; }
-
-            var d = new CssDeclaration(name, null!, important: false, text.Substring(vs, vl), default, default, default);
+            ref readonly var item = ref items[i];
+            CssValue value = item.Kind == FastPropKind.Opacity ? new NumericValue(item.Number)
+                : SizeSpecifiedValue.FromPrecomputed(item.Length, item.Kind == FastPropKind.LengthPercentageNonNeg);
+            var d = new CssDeclaration(item.Name, null!, important: false, text.Substring(item.Start, item.LengthInText), default, default, default);
             decls[i] = d;
-            parsed[i] = new ParsedDeclaration(id, null, val, d);
+            parsed[i] = new ParsedDeclaration(item.Id, null, value, d);
         }
 
         result = new CssInlineStyle(text, decls, PropertyDeclarationBlock.CreateSimple(parsed));
@@ -153,7 +94,7 @@ public sealed class CssInlineStyle
                 if (old[j] is < '0' or > '9' || text[j] is < '0' or > '9') return null;
                 px = px * 10 + (text[j] - '0');
             }
-            var d = new CssDeclaration(source.Name, null!, false, text.Substring(start, range.Length), source.Range, source.NameRange, range);
+            var d = new CssDeclaration(source.Name, null!, false, text.Substring(start, range.Length), source.Range.End, source.NameRange, range);
             var declarations = new CssDeclaration[Declarations.Count];
             for (int j = 0; j < declarations.Length; j++)
                 declarations[j] = ReferenceEquals(Declarations[j], source) ? d : Declarations[j];
@@ -217,52 +158,109 @@ public sealed class CssInlineStyle
         }
     }
 
-    static bool TryParseFastValue(ReadOnlySpan<char> val, FastPropKind kind, out CssValue? result)
+    struct SimpleItem
     {
-        result = null;
-        if (kind == FastPropKind.Opacity)
-        {
-            if (val[val.Length - 1] == '%')
-            {
-                if (!TryParseFloatStrict(val.Slice(0, val.Length - 1), out float pct)) return false;
-                result = new NumericValue(pct * 0.01f);
-                return true;
-            }
-            if (!TryParseFloatStrict(val, out float num)) return false;
-            result = new NumericValue(num);
-            return true;
-        }
+        public CssPropertyId Id;
+        public FastPropKind Kind;
+        public string Name;
+        public int Start, LengthInText;
+        public float Number;
+        public LengthPercentage Length;
+    }
 
-        // 0（无单位长度）
-        bool nonNeg = kind == FastPropKind.LengthPercentageNonNeg;
-        if (val.Length == 1 && val[0] == '0')
+    [System.Runtime.CompilerServices.InlineArray(4)]
+    struct SimpleItems { SimpleItem _first; }
+
+    // 两条快路径使用同一套严格语法。先完全验证，再构造声明或写入分组；
+    // 名称和数字必须匹配整个切片，注释、转义、函数、!important 等都会回退。
+    static bool TryReadSimple(string text, out SimpleItems items, out int count)
+    {
+        items = default;
+        count = 0;
+        var span = text.AsSpan();
+        int len = span.Length;
+        if (len == 0 || len > 160) return false;
+
+        int pos = 0;
+        while (pos < len)
         {
-            result = SizeSpecifiedValue.FromPrecomputed(LengthPercentage.Zero, nonNeg);
-            return true;
+            while (pos < len && IsAsciiWs(span[pos])) pos++;
+            if (pos >= len) break;
+            if (span[pos] == ';') { pos++; continue; }
+
+            int semi = span.Slice(pos).IndexOf(';');
+            int declEnd = semi < 0 ? len : pos + semi;
+            var declSpan = span.Slice(pos, declEnd - pos);
+            int colon = declSpan.IndexOf(':');
+            if (colon <= 0) return false;
+
+            var nameSpan = TrimAscii(declSpan.Slice(0, colon));
+            int vOff = pos + colon + 1;
+            int vEnd = declEnd;
+            while (vOff < vEnd && IsAsciiWs(span[vOff])) vOff++;
+            while (vEnd > vOff && IsAsciiWs(span[vEnd - 1])) vEnd--;
+            if (nameSpan.IsEmpty || vOff >= vEnd) return false;
+
+            if (count == 4 || !TryMatchFastProperty(nameSpan, out var propId, out var name, out var kind))
+                return false;
+
+            var valSpan = span.Slice(vOff, vEnd - vOff);
+            LengthPercentage lp = default;
+            float op = 0f;
+            if (kind == FastPropKind.Opacity)
+            {
+                if (valSpan[valSpan.Length - 1] == '%')
+                {
+                    if (!TryParseFloatStrict(valSpan.Slice(0, valSpan.Length - 1), out float pct)) return false;
+                    op = pct * 0.01f;
+                }
+                else
+                {
+                    if (!TryParseFloatStrict(valSpan, out float num)) return false;
+                    op = num;
+                }
+            }
+            else
+            {
+                bool nonNeg = kind == FastPropKind.LengthPercentageNonNeg;
+                if (valSpan.Length == 1 && valSpan[0] == '0')
+                {
+                    lp = LengthPercentage.Zero;
+                }
+                else if (valSpan.Length >= 2 && valSpan[valSpan.Length - 1] == '%')
+                {
+                    if (!TryParseFloatStrict(valSpan.Slice(0, valSpan.Length - 1), out float pct)) return false;
+                    if (nonNeg && pct < 0f) return false;
+                    lp = LengthPercentage.FromPercentage(pct);
+                }
+                else if (valSpan.Length >= 3 && (valSpan[valSpan.Length - 2] is 'p' or 'P') && (valSpan[valSpan.Length - 1] is 'x' or 'X'))
+                {
+                    if (!TryParseFloatStrict(valSpan.Slice(0, valSpan.Length - 2), out float px)) return false;
+                    if (nonNeg && px < 0f) return false;
+                    lp = LengthPercentage.FromPx(px);
+                }
+                else return false;
+            }
+
+            items[count++] = new SimpleItem { Id = propId, Kind = kind, Name = name, Start = vOff,
+                LengthInText = vEnd - vOff, Number = op, Length = lp };
+            pos = semi < 0 ? len : declEnd + 1;
         }
-        // <num>%
-        if (val.Length >= 2 && val[val.Length - 1] == '%')
-        {
-            if (!TryParseFloatStrict(val.Slice(0, val.Length - 1), out float pct)) return false;
-            if (nonNeg && pct < 0f) return false;
-            result = SizeSpecifiedValue.FromPrecomputed(LengthPercentage.FromPercentage(pct), nonNeg);
-            return true;
-        }
-        // <num>px
-        if (val.Length >= 3 && (val[val.Length - 2] is 'p' or 'P') && (val[val.Length - 1] is 'x' or 'X'))
-        {
-            if (!TryParseFloatStrict(val.Slice(0, val.Length - 2), out float px)) return false;
-            if (nonNeg && px < 0f) return false;
-            result = SizeSpecifiedValue.FromPrecomputed(LengthPercentage.FromPx(px), nonNeg);
-            return true;
-        }
-        return false;
+        return count != 0;
     }
 
     static bool TryParseFloatStrict(ReadOnlySpan<char> s, out float value)
     {
         value = 0f;
         if (s.IsEmpty) return false;
+        // 不超过七位的非负十进制整数可由 float 精确表示。符号、小数和长数字仍由原解析器处理。
+        if (s.Length <= 7)
+        {
+            int n = 0, digits = 0;
+            while (digits < s.Length && (uint)(s[digits] - '0') <= 9)
+                n = n * 10 + (s[digits++] - '0');
+            if (digits == s.Length) { value = n; return true; }
+        }
         for (int i = 0; i < s.Length; i++)
         {
             char c = s[i];
@@ -291,186 +289,34 @@ public sealed class CssInlineStyle
     internal static bool TryApplySimpleFast(ComputedStyle baseStyle, string text, StyleBuilder builder, out ComputedStyle result)
     {
         result = baseStyle;
-        var span = text.AsSpan();
-        int len = span.Length;
-        if (len == 0 || len > 160) return false;
-
-        for (int i = 0; i < len; i++)
-        {
-            char c = span[i];
-            if (c is '!' or '(' or '/' or '\\' or '"' or '\'' or '{' or '}')
-                return false;
-        }
-
-        // 最多 4 条声明，全部在栈上收集，校验整串合法后再写入 builder
-        CssPropertyId id0 = default, id1 = default, id2 = default, id3 = default;
-        LengthPercentage lp0 = default, lp1 = default, lp2 = default, lp3 = default;
-        float op0 = 0f, op1 = 0f, op2 = 0f, op3 = 0f;
-        int count = 0;
-
-        int pos = 0;
-        while (pos < len)
-        {
-            while (pos < len && IsAsciiWs(span[pos])) pos++;
-            if (pos >= len) break;
-            if (span[pos] == ';') { pos++; continue; }
-
-            int semi = span.Slice(pos).IndexOf(';');
-            int declEnd = semi < 0 ? len : pos + semi;
-            var declSpan = span.Slice(pos, declEnd - pos);
-            int colon = declSpan.IndexOf(':');
-            if (colon <= 0) return false;
-
-            var nameSpan = TrimAscii(declSpan.Slice(0, colon));
-            int vOff = pos + colon + 1;
-            int vEnd = declEnd;
-            while (vOff < vEnd && IsAsciiWs(span[vOff])) vOff++;
-            while (vEnd > vOff && IsAsciiWs(span[vEnd - 1])) vEnd--;
-            if (nameSpan.IsEmpty || vOff >= vEnd) return false;
-
-            if (!TryMatchFastProperty(nameSpan, out var propId, out _, out var kind))
-                return false;
-
-            var valSpan = span.Slice(vOff, vEnd - vOff);
-            LengthPercentage lp = default;
-            float op = 0f;
-            if (kind == FastPropKind.Opacity)
-            {
-                if (valSpan[valSpan.Length - 1] == '%')
-                {
-                    if (!TryParseFloatStrict(valSpan.Slice(0, valSpan.Length - 1), out float pct)) return false;
-                    op = Math.Clamp(pct * 0.01f, 0f, 1f);
-                }
-                else
-                {
-                    if (!TryParseFloatStrict(valSpan, out float num)) return false;
-                    op = Math.Clamp(num, 0f, 1f);
-                }
-            }
-            else
-            {
-                bool nonNeg = kind == FastPropKind.LengthPercentageNonNeg;
-                if (valSpan.Length == 1 && valSpan[0] == '0')
-                {
-                    lp = LengthPercentage.Zero;
-                }
-                else if (valSpan.Length >= 2 && valSpan[valSpan.Length - 1] == '%')
-                {
-                    if (!TryParseFloatStrict(valSpan.Slice(0, valSpan.Length - 1), out float pct)) return false;
-                    if (nonNeg && pct < 0f) return false;
-                    lp = LengthPercentage.FromPercentage(pct);
-                }
-                else if (valSpan.Length >= 3 && (valSpan[valSpan.Length - 2] is 'p' or 'P') && (valSpan[valSpan.Length - 1] is 'x' or 'X'))
-                {
-                    if (!TryParseFloatStrict(valSpan.Slice(0, valSpan.Length - 2), out float px)) return false;
-                    if (nonNeg && px < 0f) return false;
-                    lp = LengthPercentage.FromPx(px);
-                }
-                else return false;
-            }
-
-            switch (count)
-            {
-                case 0: id0 = propId; lp0 = lp; op0 = op; break;
-                case 1: id1 = propId; lp1 = lp; op1 = op; break;
-                case 2: id2 = propId; lp2 = lp; op2 = op; break;
-                case 3: id3 = propId; lp3 = lp; op3 = op; break;
-                default: return false;
-            }
-            count++;
-            pos = semi < 0 ? len : declEnd + 1;
-        }
-
-        if (count == 0) return false;
+        if (!TryReadSimple(text, out var items, out int count)) return false;
 
         builder.ResetGroupsFrom(baseStyle);
         builder.CustomProperties = baseStyle.CustomProperties;
         builder.RootFontSize = baseStyle.RootFontSize;
         builder.RootLineHeight = baseStyle.RootLineHeight;
         builder.Flags = baseStyle.Flags;
-        bool changed = false;
-
         for (int i = 0; i < count; i++)
         {
-            CssPropertyId id; LengthPercentage lp; float op;
-            if (i == 0) { id = id0; lp = lp0; op = op0; }
-            else if (i == 1) { id = id1; lp = lp1; op = op1; }
-            else if (i == 2) { id = id2; lp = lp2; op = op2; }
-            else { id = id3; lp = lp3; op = op3; }
-
-            switch (id)
+            ref readonly var item = ref items[i];
+            var size = new SizeValue(SizeKind.LengthPercentage, item.Length);
+            switch (item.Id)
             {
-                case CssPropertyId.Width:
-                {
-                    var sv = new SizeValue(SizeKind.LengthPercentage, lp);
-                    if (!builder.Box.Width.Equals(sv)) { builder.MutableBox().Width = sv; changed = true; }
-                    break;
-                }
-                case CssPropertyId.Height:
-                {
-                    var sv = new SizeValue(SizeKind.LengthPercentage, lp);
-                    if (!builder.Box.Height.Equals(sv)) { builder.MutableBox().Height = sv; changed = true; }
-                    break;
-                }
-                case CssPropertyId.MinWidth:
-                {
-                    var sv = new SizeValue(SizeKind.LengthPercentage, lp);
-                    if (!builder.Box.MinWidth.Equals(sv)) { builder.MutableBox().MinWidth = sv; changed = true; }
-                    break;
-                }
-                case CssPropertyId.MaxWidth:
-                {
-                    var sv = new SizeValue(SizeKind.LengthPercentage, lp);
-                    if (!builder.Box.MaxWidth.Equals(sv)) { builder.MutableBox().MaxWidth = sv; changed = true; }
-                    break;
-                }
-                case CssPropertyId.MinHeight:
-                {
-                    var sv = new SizeValue(SizeKind.LengthPercentage, lp);
-                    if (!builder.Box.MinHeight.Equals(sv)) { builder.MutableBox().MinHeight = sv; changed = true; }
-                    break;
-                }
-                case CssPropertyId.MaxHeight:
-                {
-                    var sv = new SizeValue(SizeKind.LengthPercentage, lp);
-                    if (!builder.Box.MaxHeight.Equals(sv)) { builder.MutableBox().MaxHeight = sv; changed = true; }
-                    break;
-                }
-                case CssPropertyId.Top:
-                {
-                    var sv = new SizeValue(SizeKind.LengthPercentage, lp);
-                    if (!builder.Position.Top.Equals(sv)) { builder.MutablePosition().Top = sv; changed = true; }
-                    break;
-                }
-                case CssPropertyId.Right:
-                {
-                    var sv = new SizeValue(SizeKind.LengthPercentage, lp);
-                    if (!builder.Position.Right.Equals(sv)) { builder.MutablePosition().Right = sv; changed = true; }
-                    break;
-                }
-                case CssPropertyId.Bottom:
-                {
-                    var sv = new SizeValue(SizeKind.LengthPercentage, lp);
-                    if (!builder.Position.Bottom.Equals(sv)) { builder.MutablePosition().Bottom = sv; changed = true; }
-                    break;
-                }
-                case CssPropertyId.Left:
-                {
-                    var sv = new SizeValue(SizeKind.LengthPercentage, lp);
-                    if (!builder.Position.Left.Equals(sv)) { builder.MutablePosition().Left = sv; changed = true; }
-                    break;
-                }
-                case CssPropertyId.Opacity:
-                {
-                    if (!builder.Effects.Opacity.Equals(op)) { builder.MutableEffects().Opacity = op; changed = true; }
-                    break;
-                }
-                default:
-                    return false;
+                case CssPropertyId.Width: builder.SetWidth(size); break;
+                case CssPropertyId.Height: builder.SetHeight(size); break;
+                case CssPropertyId.MinWidth: builder.SetMinWidth(size); break;
+                case CssPropertyId.MaxWidth: builder.SetMaxWidth(size); break;
+                case CssPropertyId.MinHeight: builder.SetMinHeight(size); break;
+                case CssPropertyId.MaxHeight: builder.SetMaxHeight(size); break;
+                case CssPropertyId.Top: builder.SetTop(size); break;
+                case CssPropertyId.Right: builder.SetRight(size); break;
+                case CssPropertyId.Bottom: builder.SetBottom(size); break;
+                case CssPropertyId.Left: builder.SetLeft(size); break;
+                case CssPropertyId.Opacity: builder.SetOpacity(Math.Clamp(item.Number, 0f, 1f)); break;
+                default: return false;
             }
         }
-
-        result = changed ? new ComputedStyle(builder) : baseStyle;
+        result = builder.AnyGroupOwned ? new ComputedStyle(builder) : baseStyle;
         return true;
     }
 

@@ -33,8 +33,8 @@ internal sealed unsafe class MacCoreTextGlyphSource : PlatformGlyphSource
     int[]? _advances;        // 前进量 + 1；0 表示尚未查询。并发时重复查询无害
 
     readonly object _imageLock = new();
-    readonly Dictionary<(ushort Glyph, int Size), GlyphImage?> _images = new();
-    readonly Queue<(ushort Glyph, int Size)> _imageOrder = new();
+    readonly Dictionary<long, GlyphImage?> _images = new();
+    readonly Queue<long> _imageOrder = new();
     readonly IntPtr[] _imageFonts = new IntPtr[s_imageSizes.Length];
 
     MacCoreTextGlyphSource(IntPtr descriptor, IntPtr font, int glyphCount, int weight)
@@ -261,7 +261,7 @@ internal sealed unsafe class MacCoreTextGlyphSource : PlatformGlyphSource
         if (!_hasColorGlyphs || glyph >= _glyphCount) return null;
         int slot = 0;
         while (slot < s_imageSizes.Length - 1 && s_imageSizes[slot] < size) slot++;
-        var key = (glyph, s_imageSizes[slot]);
+        long key = ((long)s_imageSizes[slot] << 16) | glyph;
         lock (_imageLock)
         {
             if (_images.TryGetValue(key, out var image)) return image;

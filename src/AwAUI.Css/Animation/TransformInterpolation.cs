@@ -28,15 +28,26 @@ public static class TransformInterpolation
         if (to is null) throw new ArgumentNullException(nameof(to));
         if (from.Equals(to)) return from;
         if (from.IsNone && to.IsNone) return from;
-        var fa = from.Functions;
-        var fb = to.Functions;
-        int n = Math.Max(fa.Count, fb.Count);
+        var fa = from.AsSpan();
+        var fb = to.AsSpan();
+        int n = Math.Max(fa.Length, fb.Length);
         var result = new CssTransformFunction[n];
         int k = 0;
         for (int i = 0; i < n; i++)
         {
-            var a = i < fa.Count ? fa[i] : Identity(fb[i]);
-            var b = i < fb.Count ? fb[i] : Identity(a);
+            // none ↔ translate 只需一个零向量，无须逐帧创建恒等函数对象。
+            if (i >= fa.Length || i >= fb.Length)
+            {
+                var fn = i >= fa.Length ? fb[i] : fa[i];
+                if (PrimitiveOf(fn.Kind) == Primitive.Translate)
+                {
+                    var v = InterpolateTranslation(i < fa.Length ? fn : null, i < fb.Length ? fn : null, progress);
+                    result[k++] = Make(fn.Kind, v.X, v.Y, v.Z, 0, 0, 0, 0);
+                    continue;
+                }
+            }
+            var a = i < fa.Length ? fa[i] : Identity(fb[i]);
+            var b = i < fb.Length ? fb[i] : Identity(a);
             var r = InterpolatePrimitive(a, b, progress);
             if (r is null)
             {
@@ -199,15 +210,24 @@ public static class TransformInterpolation
     // 端点保持不可变。直接消费矩阵的调用方不需要构造插值后的函数列表。
     internal static Matrix4x4 InterpolateToMatrix(CssTransformList from, CssTransformList to, double p, float width, float height)
     {
-        if (p == 0 || from.Equals(to)) return from.ToMatrix(width, height);
-        if (p == 1) return to.ToMatrix(width, height);
-        var a = from.Functions;
-        var b = to.Functions;
-        var result = Matrix4x4.Identity;
-        for (int i = Math.Max(a.Count, b.Count) - 1; i >= 0; i--)
+        if (from.Equals(to)) return from.ToMatrix(width, height);
+        var a = from.AsSpan();
+        var b = to.AsSpan();
+        if (a.Length == 1 && b.Length == 1 && PrimitiveOf(a[0].Kind) == Primitive.Translate
+            && PrimitiveOf(b[0].Kind) == Primitive.Translate)
         {
-            var x = i < a.Count ? a[i] : null;
-            var y = i < b.Count ? b[i] : null;
+            var fromFn = a[0];
+            var toFn = b[0];
+            if (fromFn.X.IsFixed && fromFn.Y.IsFixed && toFn.X.IsFixed && toFn.Y.IsFixed)
+                return Matrix4x4.CreateTranslation(
+                    CssInterpolation.LerpPixels(fromFn.X.Length, toFn.X.Length, p),
+                    CssInterpolation.LerpPixels(fromFn.Y.Length, toFn.Y.Length, p), L(fromFn.Z, toFn.Z, p));
+        }
+        var result = Matrix4x4.Identity;
+        for (int i = Math.Max(a.Length, b.Length) - 1; i >= 0; i--)
+        {
+            var x = i < a.Length ? a[i] : null;
+            var y = i < b.Length ? b[i] : null;
             var primitive = PrimitiveOf((x ?? y!).Kind);
             if (y is not null && primitive != PrimitiveOf(y.Kind))
                 return Interpolate(from, to, p).ToMatrix(width, height);

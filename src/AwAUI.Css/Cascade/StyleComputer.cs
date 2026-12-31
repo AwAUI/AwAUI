@@ -245,6 +245,7 @@ internal sealed class StyleComputer
         return SizeValue.From(LengthPercentage(s.Node!, s.NonNegative));
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public LengthPercentage ComputeLengthPercentage(CssValue v, bool nonNegative)
     {
         var nv = (NumericValue)v;
@@ -252,6 +253,7 @@ internal sealed class StyleComputer
     }
 
     /// <summary>绝对长度（px，非负），如边框宽度。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public float ComputeLength(CssValue v)
     {
         var nv = (NumericValue)v;
@@ -461,6 +463,7 @@ internal sealed class StyleComputer
     public CssVerticalAlign ComputeVerticalAlign(CssValue v) => TextParsers.ComputeVerticalAlign(v, ContextFor(v));
 
     /// <summary>可为负的长度（px），如 letter-spacing、scroll-margin。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public float ComputeSignedLength(CssValue v) => CalcMath.Finite(Eval(((NumericValue)v).Node, Context).Px);
 
     public CssTextIndent ComputeTextIndent(CssValue v) => TextParsers.ComputeTextIndent(v, ContextFor(v));
