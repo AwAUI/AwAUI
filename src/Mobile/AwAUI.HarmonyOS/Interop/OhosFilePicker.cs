@@ -23,7 +23,10 @@ public sealed partial class OhosHostCallbacksBridge
     {
         if (!PickerCapabilities.HasFlag(FilePickerCapabilities.OpenFile)) return Array.Empty<StorageFile>();
         string[] paths = await PickAsync(FilePickerCapabilities.OpenFile, options).ConfigureAwait(false);
-        return Array.ConvertAll(paths, static path => (StorageFile)new OhosStorageFile(path));
+        // 开鸿 PC 的文件选择器在未选中文件时可能回传当前目录。
+        return Array.ConvertAll(paths, static path => Directory.Exists(path)
+            ? throw new InvalidDataException("The document picker returned a directory instead of a file.")
+            : (StorageFile)new OhosStorageFile(path));
     }
 
     public override async Task<StorageFile?> SaveFileAsync(FilePickerOptions options)

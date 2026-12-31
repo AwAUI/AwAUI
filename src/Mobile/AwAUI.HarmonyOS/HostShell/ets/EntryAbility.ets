@@ -13,6 +13,8 @@ import vibrator from '@ohos.vibrator';
 import pointer from '@ohos.multimodalInput.pointer';
 import picker from '@ohos.file.picker';
 import fileUri from '@ohos.file.fileuri';
+import fileShare from '@ohos.fileshare';
+import abilityAccessCtrl, { Permissions } from '@ohos.abilityAccessCtrl';
 import type { BusinessError } from '@ohos.base';
 import systemShare from '@hms.collaboration.systemShare';
 import uniformTypeDescriptor from '@ohos.data.uniformTypeDescriptor';
@@ -602,16 +604,55 @@ export default class EntryAbility extends UIAbility {
     awaui.notifyConfigChanged(prefersDark, fontScale, false, false);
   }
 
+  // 开鸿 PC 会从 Want 中移除无权转授的 URI，但 startAbility 仍会成功。
+  // 仅检查已有权限，不能因打开文件而把选择器的临时授权变为持久授权。
+  /** @throws { BusinessError } 权限检查失败时，由 hostRequest 的拒绝回调通知 C#。 */
+  private async canForwardDocument(path: string, uri: string): Promise<boolean> {
+    let permission: Permissions;
+    if (path.startsWith('/storage/Users/currentUser/Download/')) {
+      if (path.startsWith('/storage/Users/currentUser/Download/' + this.context.abilityInfo.bundleName + '/')) {
+        return true;
+      }
+      permission = 'ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY';
+    } else if (path.startsWith('/storage/Users/currentUser/Documents/')) {
+      permission = 'ohos.permission.READ_WRITE_DOCUMENTS_DIRECTORY';
+    } else if (path.startsWith('/storage/Users/currentUser/Desktop/')) {
+      permission = 'ohos.permission.READ_WRITE_DESKTOP_DIRECTORY';
+    } else {
+      return true;
+    }
+    const manager = abilityAccessCtrl.createAtManager();
+    const token = this.context.applicationInfo.accessTokenId;
+    if (manager.checkAccessTokenSync(token, permission) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED ||
+        manager.checkAccessTokenSync(token, 'ohos.permission.FILE_ACCESS_MANAGER') === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED ||
+        manager.checkAccessTokenSync(token, 'ohos.permission.PROXY_AUTHORIZATION_URI') === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+      return true;
+    }
+    const allowed = await fileShare.checkPersistentPermission([{ uri, operationMode: fileShare.OperationMode.READ_MODE }]);
+    return allowed[0] === true;
+  }
+
   /** @throws { BusinessError } 无法解析路径或系统拒绝启动时，由 hostRequest 的拒绝回调通知 C#。 */
-  private async launchPath(path: string, folder: boolean): Promise<string> {
+  private async launchPath(path: string, folder: boolean): Promise<string | null> {
+    const kaihongPC = deviceInfo.deviceType === 'pc' && deviceInfo.displayVersion.startsWith('KaihongOS ');
+    const uri = fileUri.getUriFromPath(path);
     const want: Want = {
       action: 'ohos.want.action.viewData',
-      uri: fileUri.getUriFromPath(path)
+      uri: uri
     };
     if (folder) {
-      // 交给注册了目录类型的文件管理器，不向其他应用授权整个目录。
+      // 目录不附带读授权。开鸿 PC 的文件管理器接收目录 URI，但未注册目录类型的隐式 Want。
       want.type = 'inode/directory';
+      if (kaihongPC) {
+        want.bundleName = 'com.kaihong.filemanager';
+        want.moduleName = 'entry';
+        want.abilityName = 'EntryAbility';
+      }
     } else {
+      if (kaihongPC && deviceInfo.sdkApiVersion >= 17 && uri.startsWith('file://docs/') &&
+          !(await this.canForwardDocument(path, uri))) {
+        return null;
+      }
       want.flags = wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION;
       const dot = path.lastIndexOf('.');
       if (dot > path.lastIndexOf('/') + 1 && dot < path.length - 1) {

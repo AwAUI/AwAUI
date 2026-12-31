@@ -77,6 +77,17 @@ public sealed class HarmonyOsFilePickerTests
     }
 
     [Fact]
+    public async Task File_picker_rejects_a_directory_returned_as_a_file()
+    {
+        var provider = new OhosStorageProvider(Bridge());
+        var open = provider.PickFilesAsync(new() { AllowMultiple = true });
+        Assert.True(Reply(s_id, """["/"]"""));
+        var result = await open;
+        Assert.Equal(PickerStatus.Failed, result.Status);
+        Assert.IsType<InvalidDataException>(result.Error);
+    }
+
+    [Fact]
     public async Task Cancellation_errors_and_late_results_are_distinct()
     {
         var provider = new OhosStorageProvider(Bridge());
