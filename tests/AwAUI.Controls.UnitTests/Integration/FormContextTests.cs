@@ -108,6 +108,58 @@ public class FormContextTests
     }
 
     [Fact]
+    public void Reset_starts_no_validation_when_a_setter_reports_the_value_back()
+    {
+        var form = new FormContext();
+        var control = new FormControlBehavior();
+        int runs = 0;
+        control.Attach(form, new FormFieldRegistration
+        {
+            Name = "amount",
+            InitialValue = 5,
+            SetValue = control.NotifyValueChanged,
+            AsyncValidators = [(_, _) => { runs++; return new TaskCompletionSource<string?>().Task; }],
+        });
+        form.SetValue("amount", 10);
+        _ = form.SubmitAsync();
+        Assert.Equal(1, runs);
+
+        form.Reset();
+
+        Assert.Equal(1, runs);
+        Assert.False(form.IsValidating);
+        Assert.False(form.Fields["amount"].IsDirty);
+        Assert.Equal(5, form.GetValue("amount"));
+    }
+
+    [Fact]
+    public async Task Reset_tolerates_a_validation_that_ends_while_it_runs()
+    {
+        var form = new FormContext();
+        var gate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string?>? validation = null;
+        form.Register(new FormFieldRegistration
+        {
+            Name = "user",
+            InitialValue = "a",
+            SetValue = _ =>
+            {
+                // The source of the validation is disposed before Reset() cancels it.
+                gate.TrySetResult("Late error.");
+                validation?.Wait(TimeSpan.FromSeconds(10));
+            },
+            AsyncValidators = [(_, _) => gate.Task],
+        });
+        validation = form.ValidateFieldAsync("user");
+
+        form.Reset();
+
+        Assert.Equal("Late error.", await validation);
+        Assert.Null(form.GetError("user"));
+        Assert.False(form.IsValidating);
+    }
+
+    [Fact]
     public async Task Late_validation_does_not_take_the_focus_back_after_reset()
     {
         var form = new FormContext();

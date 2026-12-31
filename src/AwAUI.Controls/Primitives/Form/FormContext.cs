@@ -313,6 +313,8 @@ public sealed class FormContext
     public void Reset()
     {
         _resetVersion++;
+        // First, and each field before its setter: a setter that reports the value back must not start a validation.
+        IsSubmitted = false;
         List<CancellationTokenSource>? pending = null;
         foreach (var field in _fields.Values)
         {
@@ -321,17 +323,21 @@ public sealed class FormContext
             field.ValidationCts = null;
             field.ValidationTask = null;
             field.IsValidating = false;
-            field.ValueSetter?.Invoke(field.InitialValue);
             field.Value = field.InitialValue;
             field.Error = null;
             field.IsDirty = false;
             field.IsSubmitted = false;
+            field.ValueSetter?.Invoke(field.InitialValue);
         }
-        IsSubmitted = false;
         Bump();
         // Last, because cancelling can run the continuations of the validators at once.
-        if (pending is not null)
-            foreach (var cts in pending) cts.Cancel();
+        if (pending is null) return;
+        foreach (var cts in pending)
+        {
+            // A validation that ended on another thread meanwhile has disposed its source.
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     /// <summary>Focuses the first field with an error in registration order.</summary>
