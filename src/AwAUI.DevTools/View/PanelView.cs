@@ -1991,34 +1991,38 @@ internal sealed class PerformanceView : Component
             content.Add(new RelatedTimeline(_m, selected) { Key = selected.FrameId });
         content.Add(PhaseBreakdownSection());
 
+        var children = new NodeList
+        {
+            SubBar(),
+            SlowMotionBar(),
+            new Div
+            {
+                Class = "dt-scroll",
+                Ref = _refs.SideViewport,
+                OnWheel = e =>
+                {
+                    _m.ScrollSideBy(e.DeltaY);
+                    e.PreventDefault();
+                },
+                Children =
+                [
+                    new Div
+                    {
+                        Class = "dt-scroll-content dt-pane-body",
+                        Style = "top:" + TreeView.Px(-_m.SideScrollTop),
+                        Children = content,
+                    },
+                ],
+            },
+        };
+        if (_m.FilmstripLightboxOpen && _m.SelectedScreenshot is not null)
+            children.Add(FilmstripLightbox());
+
         return new Div
         {
             Class = "dt-full-pane",
             Id = "dt-perf-view",
-            Children =
-            [
-                SubBar(),
-                SlowMotionBar(),
-                new Div
-                {
-                    Class = "dt-scroll",
-                    Ref = _refs.SideViewport,
-                    OnWheel = e =>
-                    {
-                        _m.ScrollSideBy(e.DeltaY);
-                        e.PreventDefault();
-                    },
-                    Children =
-                    [
-                        new Div
-                        {
-                            Class = "dt-scroll-content dt-pane-body",
-                            Style = "top:" + TreeView.Px(-_m.SideScrollTop),
-                            Children = content,
-                        },
-                    ],
-                },
-            ],
+            Children = children,
         };
     }
 
@@ -2198,6 +2202,14 @@ internal sealed class PerformanceView : Component
                     OnClick = _ => _m.CycleFilmstripReplayFps(),
                     Children = [_m.FilmstripReplayFps.ToString(CultureInfo.InvariantCulture) + " FPS"],
                 },
+                new Button
+                {
+                    Id = "dt-filmstrip-zoom",
+                    Class = "dt-btn",
+                    Disabled = selected is null,
+                    OnClick = _ => _m.OpenFilmstripLightbox(),
+                    Children = ["Zoom"],
+                },
             ],
         };
 
@@ -2242,8 +2254,8 @@ internal sealed class PerformanceView : Component
         {
             Class = "dt-filmstrip-strip",
             Id = "dt-filmstrip-strip",
-            // 卡片宽 104px + 间隔 8px。滚动时预取可见区域，不必先逐个点选占位符。
-            OnScroll = e => _m.PrefetchScreenshotsAround((int)(e.Offset.X / 112)),
+            // 卡片宽 128px + 间隔 8px。滚动时预取可见区域，不必先逐个点选占位符。
+            OnScroll = e => _m.PrefetchScreenshotsAround((int)(e.Offset.X / 136)),
             Children = strip,
         });
 
@@ -2252,7 +2264,7 @@ internal sealed class PerformanceView : Component
             long relMs = Math.Max(0, selected.Timestamp - baseTs);
             string meta = string.Format(
                 CultureInfo.InvariantCulture,
-                "#{0}  ·  +{1} ms  ·  {2}×{3}  ·  ({4}/{5})",
+                "#{0}  ·  +{1} ms  ·  {2}×{3}  ·  ({4}/{5})  ·  Click image to zoom",
                 selected.FrameId,
                 relMs,
                 selected.Width,
@@ -2272,6 +2284,7 @@ internal sealed class PerformanceView : Component
                             Class = "dt-filmstrip-img",
                             Source = previewImg,
                             Alt = "Frame #" + selected.FrameId.ToString(CultureInfo.InvariantCulture),
+                            OnClick = _ => _m.OpenFilmstripLightbox(),
                         }
                         : new Div
                         {
@@ -2284,6 +2297,115 @@ internal sealed class PerformanceView : Component
         }
 
         return new Div { Class = "dt-section", Id = "dt-perf-filmstrip", Children = body };
+    }
+
+    Node FilmstripLightbox()
+    {
+        var shots = _m.RecordedScreenshots;
+        var selected = _m.SelectedScreenshot!;
+        int selIdx = _m.SelectedScreenshotIndex;
+        long baseTs = shots.Count > 0 ? shots[0].Timestamp : 0;
+        long relMs = Math.Max(0, selected.Timestamp - baseTs);
+        bool actual = _m.FilmstripActualSize;
+
+        string meta = string.Format(
+            CultureInfo.InvariantCulture,
+            "Frame #{0}  ·  +{1} ms  ·  {2}×{3}  ·  ({4}/{5})",
+            selected.FrameId,
+            relMs,
+            selected.Width,
+            selected.Height,
+            selIdx + 1,
+            shots.Count);
+
+        var bar = new Div
+        {
+            Class = "dt-lightbox-bar",
+            OnClick = e => e.StopPropagation(),
+            Children =
+            [
+                new UIText { Class = "dt-lightbox-meta", Id = "dt-lightbox-caption", Children = [meta] },
+                new Div { Class = "dt-spacer" },
+                new Button
+                {
+                    Id = "dt-lightbox-prev",
+                    Class = "dt-btn",
+                    Disabled = selIdx <= 0,
+                    OnClick = _ => _m.StepScreenshot(-1),
+                    Children = ["Prev"],
+                },
+                new Button
+                {
+                    Id = "dt-lightbox-next",
+                    Class = "dt-btn",
+                    Disabled = selIdx < 0 || selIdx >= shots.Count - 1,
+                    OnClick = _ => _m.StepScreenshot(1),
+                    Children = ["Next"],
+                },
+                new Button
+                {
+                    Id = "dt-lightbox-play",
+                    Class = _m.FilmstripPlaying ? "dt-btn danger" : "dt-btn on",
+                    Disabled = shots.Count < 2,
+                    OnClick = _ => _m.ToggleFilmstripReplay(),
+                    Children = [_m.FilmstripPlaying ? "Stop" : "Replay"],
+                },
+                new Button
+                {
+                    Id = "dt-lightbox-scale",
+                    Class = actual ? "dt-btn on" : "dt-btn",
+                    OnClick = _ => _m.ToggleFilmstripActualSize(),
+                    Children = [actual ? "Fit" : "100%"],
+                },
+                new Button
+                {
+                    Id = "dt-lightbox-close",
+                    Class = "dt-btn danger",
+                    OnClick = _ => _m.CloseFilmstripLightbox(),
+                    Children = ["Close"],
+                },
+            ],
+        };
+
+        Node content = selected.Image is { } img
+            ? new AwAUI.UI.Image
+            {
+                Id = "dt-lightbox-img",
+                Class = actual ? "dt-lightbox-img actual" : "dt-lightbox-img",
+                Style = actual && selected.Width > 0 && selected.Height > 0
+                    ? string.Create(CultureInfo.InvariantCulture, $"width:{selected.Width}px;height:{selected.Height}px")
+                    : null,
+                Source = img,
+                Alt = "Frame #" + selected.FrameId.ToString(CultureInfo.InvariantCulture),
+                OnClick = e =>
+                {
+                    e.StopPropagation();
+                    _m.ToggleFilmstripActualSize();
+                },
+            }
+            : new Div
+            {
+                Class = "dt-filmstrip-placeholder",
+                OnClick = e => e.StopPropagation(),
+                Children = [new UIText { Children = ["Loading frame screenshot…"] }],
+            };
+
+        return new Div
+        {
+            Id = "dt-filmstrip-lightbox",
+            Class = "dt-lightbox",
+            OnClick = _ => _m.CloseFilmstripLightbox(),
+            Children =
+            [
+                bar,
+                new Div
+                {
+                    Id = "dt-lightbox-stage",
+                    Class = actual ? "dt-lightbox-stage actual" : "dt-lightbox-stage",
+                    Children = [content],
+                },
+            ],
+        };
     }
 
     Node KpiGrid()

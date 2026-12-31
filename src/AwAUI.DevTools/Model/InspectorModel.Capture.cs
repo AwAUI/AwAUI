@@ -33,6 +33,8 @@ internal sealed partial class InspectorModel
             : null;
     public bool FilmstripPlaying { get; private set; }
     public int FilmstripReplayFps { get; private set; } = 2;
+    public bool FilmstripLightboxOpen { get; private set; }
+    public bool FilmstripActualSize { get; private set; }
     int _screenshotEpoch;
     int _screenshotInFlight;
     readonly Queue<PerfFrameScreenshotEntry> _screenshotQueue = new();
@@ -94,11 +96,33 @@ internal sealed partial class InspectorModel
     void ClearRecordedScreenshots()
     {
         StopFilmstripReplay();
+        FilmstripLightboxOpen = false;
+        FilmstripActualSize = false;
         _screenshotEpoch++;
         _screenshotQueue.Clear();
         _screenshotInFlight = 0;
         RecordedScreenshots = Array.Empty<PerfFrameScreenshotEntry>();
         SelectedScreenshotIndex = -1;
+    }
+
+    public void OpenFilmstripLightbox()
+    {
+        if (SelectedScreenshot is null) return;
+        FilmstripLightboxOpen = true;
+        BumpPerf();
+    }
+
+    public void CloseFilmstripLightbox()
+    {
+        if (!FilmstripLightboxOpen) return;
+        FilmstripLightboxOpen = false;
+        BumpPerf();
+    }
+
+    public void ToggleFilmstripActualSize()
+    {
+        FilmstripActualSize = !FilmstripActualSize;
+        BumpPerf();
     }
 
     public void SelectScreenshot(int index)

@@ -371,8 +371,17 @@ internal sealed class PanelSession
             case PhysicalKey.KeyH when e.Modifiers == KeyModifiers.None && Model.ActivePanel == PanelTab.Elements:
                 if (!e.IsRepeat) Model.ToggleSelectedVisibility();
                 return true;
+            case PhysicalKey.Escape when Model.FilmstripLightboxOpen:
+                Model.CloseFilmstripLightbox();
+                return true;
             case PhysicalKey.Escape when Model.Picking:
                 Model.TogglePick();
+                return true;
+            case PhysicalKey.ArrowLeft when Model.ActivePanel == PanelTab.Performance && Model.RecordedScreenshots.Count > 0:
+                Model.StepScreenshot(-1);
+                return true;
+            case PhysicalKey.ArrowRight when Model.ActivePanel == PanelTab.Performance && Model.RecordedScreenshots.Count > 0:
+                Model.StepScreenshot(1);
                 return true;
             case PhysicalKey.ArrowUp when Model.ActivePanel == PanelTab.Elements:
                 Model.MoveSelection(-1);

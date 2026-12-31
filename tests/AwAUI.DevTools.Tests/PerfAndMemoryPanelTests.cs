@@ -367,12 +367,43 @@ public partial class PerfAndMemoryPanelTests
         Assert.Equal(2, model.FilmstripReplayFps);
         h.ClickPanel(h.PanelById("dt-filmstrip-rate")!);
         Assert.Equal(5, model.FilmstripReplayFps);
+
+        // 滚动使大尺寸内联预览图完整进入视口后再截图并点击放大
+        model.ScrollSideBy(360);
+        h.Settle();
         if (Environment.GetEnvironmentVariable("AWAUI_DEVTOOLS_PNG") is { Length: > 0 } path)
             AwAUI.Imaging.PngCodec.Save(h.PanelWindow.Framebuffer!, System.IO.Path.ChangeExtension(path, "filmstrip.png"));
 
-        h.ClickPanel(h.PanelById("dt-filmstrip-play")!);
+        // 点击预览图打开灯箱大图查看、支持 100% / Fit 缩放切换与步进，关闭后恢复
+        Assert.False(model.FilmstripLightboxOpen);
+        Assert.Null(h.PanelById("dt-filmstrip-lightbox"));
+        h.ClickPanel(h.PanelById("dt-filmstrip-preview-img")!);
+        Assert.True(model.FilmstripLightboxOpen);
+        Assert.NotNull(h.PanelById("dt-filmstrip-lightbox"));
+        Assert.NotNull(h.PanelById("dt-lightbox-img"));
+        if (Environment.GetEnvironmentVariable("AWAUI_DEVTOOLS_PNG") is { Length: > 0 } lbPath)
+            AwAUI.Imaging.PngCodec.Save(h.PanelWindow.Framebuffer!, System.IO.Path.ChangeExtension(lbPath, "lightbox.png"));
+
+        Assert.False(model.FilmstripActualSize);
+        h.ClickPanel(h.PanelById("dt-lightbox-scale")!);
+        Assert.True(model.FilmstripActualSize);
+        Assert.Contains("Fit", h.PanelById("dt-lightbox-scale")!.TextContent);
+        h.ClickPanel(h.PanelById("dt-lightbox-prev")!);
+        Assert.Equal(model.RecordedScreenshots.Count - 2, model.SelectedScreenshotIndex);
+
+        h.ClickPanel(h.PanelById("dt-lightbox-close")!);
+        Assert.False(model.FilmstripLightboxOpen);
+        Assert.Null(h.PanelById("dt-filmstrip-lightbox"));
+
+        // 滚回顶部通过 Zoom 按钮重新打开，在灯箱内启动回放，切换面板后自动关闭灯箱与回放
+        model.ScrollSideBy(-360);
+        h.Settle();
+        h.ClickPanel(h.PanelById("dt-filmstrip-zoom")!);
+        Assert.True(model.FilmstripLightboxOpen);
+        h.ClickPanel(h.PanelById("dt-lightbox-play")!);
         Assert.True(model.FilmstripPlaying);
         model.SetPanelTab(PanelTab.Elements);
         Assert.False(model.FilmstripPlaying);
+        Assert.False(model.FilmstripLightboxOpen);
     }
 }

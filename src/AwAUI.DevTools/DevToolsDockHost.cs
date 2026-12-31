@@ -672,8 +672,17 @@ public sealed class DevToolsDockHost : Component, IDisposable
             case PhysicalKey.KeyH when e.Modifiers == KeyModifiers.None && model.ActivePanel == PanelTab.Elements:
                 if (!e.IsRepeat) model.ToggleSelectedVisibility();
                 return true;
+            case PhysicalKey.Escape when model.FilmstripLightboxOpen:
+                model.CloseFilmstripLightbox();
+                return true;
             case PhysicalKey.Escape when model.Picking:
                 model.TogglePick();
+                return true;
+            case PhysicalKey.ArrowLeft when model.ActivePanel == PanelTab.Performance && model.RecordedScreenshots.Count > 0:
+                model.StepScreenshot(-1);
+                return true;
+            case PhysicalKey.ArrowRight when model.ActivePanel == PanelTab.Performance && model.RecordedScreenshots.Count > 0:
+                model.StepScreenshot(1);
                 return true;
             case PhysicalKey.ArrowUp when model.ActivePanel == PanelTab.Elements:
                 model.MoveSelection(-1);

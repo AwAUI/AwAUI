@@ -18,7 +18,7 @@ namespace AwAUI.UI;
 internal sealed class ElementPerfInspector : PerfInspector
 {
     const int FpsRingCapacity = 120;
-    const double DefaultThumbnailMaxEdge = 480.0;
+    const double DefaultThumbnailMaxEdge = 1280.0;
 
     readonly UIHost _host;
     readonly ProcessCpuSampler _cpuSampler = new();

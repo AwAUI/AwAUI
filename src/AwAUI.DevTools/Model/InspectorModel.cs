@@ -1628,7 +1628,11 @@ internal sealed partial class InspectorModel : IDisposable
         CancelAttributeEdit();
         AgentCopyLabel = "Copy for Agent";
         if (ActivePanel == PanelTab.Performance && !ReviewingRecording && !LinkEvents) PinnedFrame = null;
-        if (previous == PanelTab.Performance) StopFilmstripReplay();
+        if (previous == PanelTab.Performance)
+        {
+            StopFilmstripReplay();
+            FilmstripLightboxOpen = false;
+        }
         ActivePanel = panel;
         SideScrollTop = 0;
         ChromeRevision.Value++;

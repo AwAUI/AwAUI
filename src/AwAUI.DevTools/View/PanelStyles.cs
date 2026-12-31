@@ -669,17 +669,19 @@ internal static class PanelStyles
 
         .dt-filmstrip-title { padding: 0; border-bottom: none; background-color: transparent; }
         .dt-filmstrip-preview {
-          display: flex; flex-direction: column; align-items: center; gap: 6px;
-          padding: 8px 12px; background-color: var(--dt-surface);
+          display: flex; flex-direction: column; align-items: center; gap: 8px;
+          padding: 12px 14px; background-color: var(--dt-surface);
           border-top: 1px solid var(--dt-border-subtle);
         }
         .dt-filmstrip-img {
-          max-width: 100%; max-height: 160px; border-radius: 4px;
+          max-width: 100%; max-height: 420px; border-radius: 6px;
           border: 1px solid var(--dt-border); object-fit: contain;
+          background-color: var(--dt-surface-2); cursor: pointer;
         }
+        .dt-filmstrip-img:hover { border-color: var(--dt-accent); }
         .dt-filmstrip-placeholder {
-          width: 220px; height: 96px; display: flex; align-items: center; justify-content: center;
-          border-radius: 4px; border: 1px dashed var(--dt-border); color: var(--dt-text-muted); font-size: 11px;
+          width: 360px; height: 200px; display: flex; align-items: center; justify-content: center;
+          border-radius: 6px; border: 1px dashed var(--dt-border); color: var(--dt-text-muted); font-size: 11px;
         }
         .dt-filmstrip-caption { font-family: monospace; font-size: 11px; color: var(--dt-text-secondary); }
         .dt-filmstrip-strip {
@@ -687,14 +689,14 @@ internal static class PanelStyles
           overflow-x: auto; overflow-y: hidden; background-color: var(--dt-bg);
         }
         .dt-filmstrip-card {
-          display: flex; flex-direction: column; align-items: center; gap: 3px;
-          padding: 4px; border-radius: 6px; flex-shrink: 0; width: 104px; cursor: pointer;
+          display: flex; flex-direction: column; align-items: center; gap: 4px;
+          padding: 4px; border-radius: 6px; flex-shrink: 0; width: 128px; cursor: pointer;
           border: 1px solid var(--dt-border); background-color: var(--dt-surface);
         }
         .dt-filmstrip-card:hover { border-color: var(--dt-accent-border); background-color: var(--dt-row-hover); }
         .dt-filmstrip-card.selected { border-color: var(--dt-accent); background-color: var(--dt-accent-soft); }
         .dt-filmstrip-thumb {
-          width: 94px; height: 54px; border-radius: 3px; object-fit: contain;
+          width: 118px; height: 68px; border-radius: 3px; object-fit: contain;
           background-color: var(--dt-surface-2);
         }
         .dt-filmstrip-thumb-empty {
@@ -705,6 +707,32 @@ internal static class PanelStyles
           font-family: monospace; font-size: 10px; color: var(--dt-text-secondary);
           white-space: nowrap; overflow: hidden;
         }
+        .dt-lightbox {
+          position: fixed; inset: 0; z-index: 9999;
+          display: flex; flex-direction: column;
+          background-color: rgba(15, 23, 42, 0.88);
+        }
+        .dt-lightbox-bar {
+          display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+          min-height: 40px; padding: 6px 12px; flex-shrink: 0;
+          background-color: var(--dt-surface); border-bottom: 1px solid var(--dt-border);
+        }
+        .dt-lightbox-meta {
+          font-family: monospace; font-size: 12px; color: var(--dt-text);
+          white-space: nowrap; overflow: hidden;
+        }
+        .dt-lightbox-stage {
+          flex: 1; min-height: 0; overflow: auto;
+          display: flex; align-items: center; justify-content: center;
+          padding: 16px;
+        }
+        .dt-lightbox-stage.actual { align-items: flex-start; justify-content: flex-start; }
+        .dt-lightbox-img {
+          max-width: 100%; max-height: 100%; object-fit: contain;
+          border-radius: 6px; border: 1px solid var(--dt-border);
+          background-color: var(--dt-bg); box-shadow: var(--dt-shadow); cursor: pointer;
+        }
+        .dt-lightbox-img.actual { max-width: none; max-height: none; flex-shrink: 0; }
 
         .dt-chart-wrap {
           position: relative; height: 110px; padding: 8px 12px 4px; background-color: var(--dt-surface);
