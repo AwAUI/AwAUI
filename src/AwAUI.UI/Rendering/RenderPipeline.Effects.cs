@@ -1087,9 +1087,9 @@ public sealed partial class RenderPipeline
         bool hasVisualSlot = ctx.Element.HasVisualSlotOrOverride;
         if (!translation && ctx.TranslationSlot != 0)
         {
-            // 子树快照会重新使用命中空间，但不能释放当前屏幕仍在引用的槽。
+            // 子树快照和缓存复用的命中遍历都会把 _dc 置空。这时屏幕上的 DisplayList 仍引用该槽，不能释放。
             if (!_incremental) ctx.TranslationSerial = 0;
-            else ReleaseTranslationSlot(ctx);
+            else if (_dc is not null) ReleaseTranslationSlot(ctx);
         }
         if (!ctx.HasEffects && !hasVisualSlot && !translation) return true;
         if (ctx.EffectsInvisible) return false;
