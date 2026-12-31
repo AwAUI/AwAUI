@@ -485,10 +485,15 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     }
 
     /// <summary>
-    /// 同步微调一次客户区尺寸并立即还原，使 Windows DWM 重新同步窗口客户区原点（#315）。
+    /// 已成功引起客户区物理尺寸短暂变化的显示亲和性轻推次数（供 Win32 冒烟测试校验最大化窗口轻推未被系统忽略，#346）。
+    /// </summary>
+    internal long DisplayAffinityGeometryNudgeCount { get; private set; }
+
+    /// <summary>
+    /// 同步微调一次客户区尺寸并立即还原，使 Windows DWM 重新同步窗口客户区原点（#315 / #346）。
     /// 期间屏蔽中间态的 <c>WM_SIZE</c> / <c>WM_MOVE</c> / <c>WM_DPICHANGED</c> 并在 <c>WM_GETMINMAXINFO</c> 放行目标尺寸，
     /// 避免向应用层派发伪造尺寸事件或被固定尺寸/最小尺寸约束挡住。
-    /// 返回 <c>true</c> 表示已执行轻推；返回 <c>false</c> 表示当前窗口尚未就绪（隐藏/最小化/空矩形），需延后重试。
+    /// 返回 <c>true</c> 表示客户区尺寸确实在轻推期间发生了变化；返回 <c>false</c> 表示窗口尚未就绪或系统忽略了本次尺寸调整，需延后重试。
     /// </summary>
     bool NudgeClientGeometryForDisplayAffinity()
     {
@@ -518,18 +523,31 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         }
 
         bool isMaximized = User32.IsZoomed(_hwnd) != 0;
+        int workW = 0, workH = 0;
+        if (isMaximized)
+        {
+            var monitor = User32.MonitorFromWindow(_hwnd, MONITOR_DEFAULTTONEAREST);
+            var mi = new MONITORINFO { cbSize = (uint)sizeof(MONITORINFO) };
+            if (monitor != IntPtr.Zero && User32.GetMonitorInfoW(monitor, &mi) != 0)
+            {
+                workW = mi.rcWork.Width;
+                workH = mi.rcWork.Height;
+            }
+        }
+
         var (hasPrimary, primaryW, primaryH, hasFallback, fallbackW, fallbackH) =
             Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
-                origW, origH, origClientW, origClientH, rightInset, bottomInset, isMaximized);
+                origW, origH, origClientW, origClientH, rightInset, bottomInset, isMaximized, workW, workH);
         if (!hasPrimary) return false;
 
         const uint flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        bool changed = false;
         _inDisplayAffinityNudge = true;
         try
         {
-            bool changed = TryApplyDisplayAffinityNudgeSize(primaryW, primaryH, origClientW, origClientH, flags);
+            changed = TryApplyDisplayAffinityNudgeSize(primaryW, primaryH, origClientW, origClientH, flags);
             if (!changed && hasFallback)
-                _ = TryApplyDisplayAffinityNudgeSize(fallbackW, fallbackH, origClientW, origClientH, flags);
+                changed = TryApplyDisplayAffinityNudgeSize(fallbackW, fallbackH, origClientW, origClientH, flags);
         }
         finally
         {
@@ -549,7 +567,8 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             UpdateClientSize();
             CheckResize();
         }
-        return true;
+        if (changed) DisplayAffinityGeometryNudgeCount++;
+        return changed;
     }
 
     bool TryApplyDisplayAffinityNudgeSize(int width, int height, int origClientW, int origClientH, uint flags)

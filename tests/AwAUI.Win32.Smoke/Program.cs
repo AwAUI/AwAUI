@@ -138,12 +138,13 @@ internal static unsafe class Program
         Pump(80);
         var surface = (IWin32WindowSurface)win.Surface;
 
-        // 1. 可见普通窗口：false -> true -> false 须保持客户区/外框尺寸不变、不派发伪造 OnResized、递增呈现重置代次
+        // 1. 可见普通窗口：false -> true -> false 须保持客户区/外框尺寸不变、不派发伪造 OnResized、递增呈现重置代次并实际触发客户区尺寸变化
         RECT rectBefore;
         NativeSmoke.GetWindowRect(win.Handle, &rectBefore);
         var clientBefore = win.ClientPixelSize;
         int resizesBefore = events.Resizes;
         long genBefore = surface.PresentationResetGeneration;
+        long nudgesBefore = win.DisplayAffinityGeometryNudgeCount;
 
         Check(win.SetExcludeFromCapture(true), "11.1 SetExcludeFromCapture(true) succeeds on visible window");
         Check(win.SetExcludeFromCapture(false), "11.2 SetExcludeFromCapture(false) succeeds on visible window");
@@ -163,13 +164,17 @@ internal static unsafe class Program
         Check(surface.PresentationResetGeneration >= genBefore + 2,
             "11.6 PresentationResetGeneration incremented for both transitions",
             $"before={genBefore} after={surface.PresentationResetGeneration}");
+        Check(win.DisplayAffinityGeometryNudgeCount >= nudgesBefore + 2,
+            "11.6b normal display-affinity nudge observed real transient client size change",
+            $"before={nudgesBefore} after={win.DisplayAffinityGeometryNudgeCount}");
 
-        // 2. 最大化窗口：切换后仍保持最大化与原尺寸，不派发伪造 OnResized
+        // 2. 最大化窗口：切换后仍保持最大化与原尺寸，不派发伪造 OnResized，且客户区尺寸在中间确实发生过变化（#346）
         win.SetWindowState(WindowState.Maximized);
         Pump(80);
         NativeSmoke.GetWindowRect(win.Handle, &rectBefore);
         clientBefore = win.ClientPixelSize;
         resizesBefore = events.Resizes;
+        nudgesBefore = win.DisplayAffinityGeometryNudgeCount;
 
         Check(win.SetExcludeFromCapture(true), "11.7 SetExcludeFromCapture(true) succeeds on maximized window");
         Check(win.SetExcludeFromCapture(false), "11.8 SetExcludeFromCapture(false) succeeds on maximized window");
@@ -183,6 +188,9 @@ internal static unsafe class Program
         Check(events.Resizes == resizesBefore,
             "11.11 maximized display-affinity nudge emits no spurious OnResized callbacks",
             $"before={resizesBefore} after={events.Resizes}");
+        Check(win.DisplayAffinityGeometryNudgeCount >= nudgesBefore + 2,
+            "11.11b maximized display-affinity nudge observed real transient client size change (#346)",
+            $"before={nudgesBefore} after={win.DisplayAffinityGeometryNudgeCount}");
 
         // 3. 隐藏期间切换：延迟到再次 Show() 后补做轻推并递增 PresentationResetGeneration
         win.SetWindowState(WindowState.Normal);
@@ -191,11 +199,15 @@ internal static unsafe class Program
         Pump(40);
         Check(win.SetExcludeFromCapture(true), "11.12 SetExcludeFromCapture(true) succeeds while hidden");
         long genWhileHidden = surface.PresentationResetGeneration;
+        long nudgesWhileHidden = win.DisplayAffinityGeometryNudgeCount;
         win.Show();
         Pump(80);
         Check(surface.PresentationResetGeneration > genWhileHidden,
             "11.13 deferred display-affinity nudge runs and resets presentation after Show()",
             $"hidden={genWhileHidden} shown={surface.PresentationResetGeneration}");
+        Check(win.DisplayAffinityGeometryNudgeCount > nudgesWhileHidden,
+            "11.13b deferred display-affinity nudge observed real transient client size change after Show()",
+            $"hidden={nudgesWhileHidden} shown={win.DisplayAffinityGeometryNudgeCount}");
         Check(win.SetExcludeFromCapture(false), "11.14 SetExcludeFromCapture(false) restores default affinity");
         win.Close();
         Pump(50);

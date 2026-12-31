@@ -126,10 +126,11 @@ internal static class Win32WindowChromeLogic
     }
 
     /// <summary>
-    /// 计算 Win32 <c>SetWindowDisplayAffinity</c> 后用于触发 DWM 重算客户区原点的临时窗口尺寸候选（#315）：
+    /// 计算 Win32 <c>SetWindowDisplayAffinity</c> 后用于触发 DWM 重算客户区原点的临时窗口尺寸候选（#315 / #346）：
     /// 常规窗口缩短 1 物理像素高度即可改变客户区尺寸（若客户区仅 1px 高则增高 1px）；
-    /// 最大化窗口的外框位于工作区之外，单缩短 1px 仍可能被裁剪回原工作区而无法改变客户区尺寸，
-    /// 因此主候选须越过底部外框厚度（<paramref name="bottomFrameInset"/> + 1），备用候选改推宽度或反方向。
+    /// 最大化窗口的外框四边溢出到工作区之外，Windows 会忽略任何缩完后仍不小于工作区尺寸的 <c>SetWindowPos</c> 请求，
+    /// 因此主候选须至少缩小 <c>max(windowHeight - workAreaHeight, bottomFrameInset) + 1</c>（双边外框溢出之和 + 1，使窗口高度严格小于工作区），
+    /// 备用候选以同样规则改推宽度；未提供工作区尺寸时按双倍单边外框厚度保守估算。
     /// 返回 <c>HasPrimary == false</c> 表示当前窗口/客户区尺寸无效。
     /// </summary>
     public static (bool HasPrimary, int PrimaryWidth, int PrimaryHeight, bool HasFallback, int FallbackWidth, int FallbackHeight)
@@ -140,7 +141,9 @@ internal static class Win32WindowChromeLogic
             int clientHeight,
             int rightFrameInset,
             int bottomFrameInset,
-            bool isMaximized)
+            bool isMaximized,
+            int workAreaWidth = 0,
+            int workAreaHeight = 0)
     {
         if (windowWidth <= 0 || windowHeight <= 0 || clientWidth <= 0 || clientHeight <= 0)
             return (false, windowWidth, windowHeight, false, windowWidth, windowHeight);
@@ -150,8 +153,10 @@ internal static class Win32WindowChromeLogic
 
         if (isMaximized)
         {
-            int shrinkY = safeBottomInset + 1;
-            int shrinkX = safeRightInset + 1;
+            int overWorkY = workAreaHeight > 0 ? Math.Max(0, windowHeight - workAreaHeight) : safeBottomInset * 2;
+            int overWorkX = workAreaWidth > 0 ? Math.Max(0, windowWidth - workAreaWidth) : safeRightInset * 2;
+            int shrinkY = Math.Max(overWorkY, safeBottomInset) + 1;
+            int shrinkX = Math.Max(overWorkX, safeRightInset) + 1;
 
             bool canShrinkY = shrinkY < clientHeight && windowHeight > shrinkY;
             bool canShrinkX = shrinkX < clientWidth && windowWidth > shrinkX;

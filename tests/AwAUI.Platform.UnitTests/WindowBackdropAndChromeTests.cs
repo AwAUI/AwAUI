@@ -972,17 +972,30 @@ public class WindowBackdropAndChromeTests
         Assert.True(tiny.HasFallback);
         Assert.Equal((617, 40), (tiny.FallbackWidth, tiny.FallbackHeight));
 
-        // 最大化窗口（100% DPI，8px 外框位于工作区外）：单缩 1px 无法改变客户区，须越过底部外框（8 + 1 = 9px）
+        // 最大化窗口（100% DPI，工作区 1920x1040，外框 1936x1056，四边各溢出 8px）：
+        // 仅缩 9px（-> 1047）仍大于工作区高度 1040 会被 Windows 忽略（#346）；
+        // 必须缩减 windowHeight - workAreaHeight + 1 = 17px（-> 1039 < 1040），备用宽度缩减 17px（-> 1919 < 1920）
         var max100 = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
             windowWidth: 1936, windowHeight: 1056, clientWidth: 1920, clientHeight: 1017,
-            rightFrameInset: 8, bottomFrameInset: 8, isMaximized: true);
+            rightFrameInset: 8, bottomFrameInset: 8, isMaximized: true,
+            workAreaWidth: 1920, workAreaHeight: 1040);
         Assert.True(max100.HasPrimary);
-        Assert.Equal((1936, 1047), (max100.PrimaryWidth, max100.PrimaryHeight));
+        Assert.Equal((1936, 1039), (max100.PrimaryWidth, max100.PrimaryHeight));
+        Assert.True(max100.PrimaryHeight < 1040);
         Assert.True(max100.HasFallback);
-        Assert.Equal((1927, 1056), (max100.FallbackWidth, max100.FallbackHeight));
+        Assert.Equal((1919, 1056), (max100.FallbackWidth, max100.FallbackHeight));
+        Assert.True(max100.FallbackWidth < 1920);
+
+        // 未传入工作区尺寸时，最大化窗口按双边外框估算（2 * 8 + 1 = 17px），同样越过工作区边界
+        var maxNoWorkArea = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
+            windowWidth: 1936, windowHeight: 1056, clientWidth: 1920, clientHeight: 1017,
+            rightFrameInset: 8, bottomFrameInset: 8, isMaximized: true);
+        Assert.True(maxNoWorkArea.HasPrimary);
+        Assert.Equal((1936, 1039), (maxNoWorkArea.PrimaryWidth, maxNoWorkArea.PrimaryHeight));
+        Assert.Equal((1919, 1056), (maxNoWorkArea.FallbackWidth, maxNoWorkArea.FallbackHeight));
 
         // 最大化扩展客户区（200% DPI，16px 外框 + 自动隐藏任务栏底部 2px 触发带 -> bottomFrameInset = 18）：
-        // 验证与 ComputeMaximizedExtendedClientRect 联动时，主候选确实改变了客户区高度，而 1px 缩减不会。
+        // 验证与 ComputeMaximizedExtendedClientRect 联动时，主候选高度严格小于工作区（2160）且确实改变了客户区高度，而 1px 缩减不会。
         const int workLeft = 0, workTop = 0, workRight = 3840, workBottom = 2160;
         const int origLeft = -16, origTop = -16, origRight = 3856, origBottom = 2176;
         var origClient = Win32WindowChromeLogic.ComputeMaximizedExtendedClientRect(
@@ -994,33 +1007,38 @@ public class WindowBackdropAndChromeTests
             origLeft, origTop, origRight, origBottom - 1, workLeft, workTop, workRight, workBottom, autoHideTaskbarEdge: 4);
         Assert.Equal(origClient.Bottom - origClient.Top, onePxClient.Bottom - onePxClient.Top);
 
-        // 使用候选高度：底部越过 18px 差值，客户区高度实际缩减 1px
+        // 使用候选高度：外框高度严格小于工作区（2192 - 33 = 2159 < 2160），且客户区高度实际缩减
         int rightInset = origRight - origClient.Right;
         int bottomInset = origBottom - origClient.Bottom;
         var max200 = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
             origRight - origLeft, origBottom - origTop,
             origClient.Right - origClient.Left, origClient.Bottom - origClient.Top,
-            rightInset, bottomInset, isMaximized: true);
+            rightInset, bottomInset, isMaximized: true,
+            workAreaWidth: workRight - workLeft, workAreaHeight: workBottom - workTop);
         Assert.True(max200.HasPrimary);
+        Assert.Equal(2159, max200.PrimaryHeight);
+        Assert.True(max200.PrimaryHeight < workBottom - workTop);
         int nudgedBottom = origTop + max200.PrimaryHeight;
         var nudgedClient = Win32WindowChromeLogic.ComputeMaximizedExtendedClientRect(
             origLeft, origTop, origRight, nudgedBottom, workLeft, workTop, workRight, workBottom, autoHideTaskbarEdge: 4);
-        Assert.Equal(origClient.Bottom - origClient.Top - 1, nudgedClient.Bottom - nudgedClient.Top);
+        Assert.True(nudgedClient.Bottom - nudgedClient.Top < origClient.Bottom - origClient.Top);
 
-        // 无边框最大化（外框厚度 0）：主候选高度 -1px，备用宽度 -1px
+        // 无边框最大化（外框厚度 0，尺寸等于工作区）：主候选高度 -1px，备用宽度 -1px
         var maxBorderless = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
             windowWidth: 1920, windowHeight: 1040, clientWidth: 1920, clientHeight: 1040,
-            rightFrameInset: 0, bottomFrameInset: 0, isMaximized: true);
+            rightFrameInset: 0, bottomFrameInset: 0, isMaximized: true,
+            workAreaWidth: 1920, workAreaHeight: 1040);
         Assert.True(maxBorderless.HasPrimary);
         Assert.Equal((1920, 1039), (maxBorderless.PrimaryWidth, maxBorderless.PrimaryHeight));
         Assert.Equal((1919, 1040), (maxBorderless.FallbackWidth, maxBorderless.FallbackHeight));
 
-        // 极矮最大化窗口（bottomFrameInset + 1 >= clientHeight）：改推宽度，不把客户区压成 <= 0
+        // 极矮最大化窗口（shrinkY >= clientHeight）：改推宽度，不把客户区压成 <= 0
         var narrowMax = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
             windowWidth: 200, windowHeight: 20, clientWidth: 184, clientHeight: 5,
-            rightFrameInset: 8, bottomFrameInset: 8, isMaximized: true);
+            rightFrameInset: 8, bottomFrameInset: 8, isMaximized: true,
+            workAreaWidth: 184, workAreaHeight: 4);
         Assert.True(narrowMax.HasPrimary);
-        Assert.Equal((191, 20), (narrowMax.PrimaryWidth, narrowMax.PrimaryHeight));
+        Assert.Equal((183, 20), (narrowMax.PrimaryWidth, narrowMax.PrimaryHeight));
 
         // 空/非法尺寸返回 HasPrimary = false
         var empty = Win32WindowChromeLogic.ComputeDisplayAffinityNudgeCandidates(
