@@ -80,6 +80,8 @@ public enum GpuPipelineKind : byte
     CapsuleRun,
     /// <summary>仅含纯色矩形、抗锯齿圆角矩形和未拉伸的 A8 掩码，无额外裁剪。实例布局与 QuadFast 相同。</summary>
     QuadSolid,
+    /// <summary>3 顶点三角形网格管线（<see cref="DrawOp.DrawVertices"/>，#324；实例格式见 <see cref="GpuTriangleInstance"/>）。</summary>
+    TriangleMesh,
 }
 
 /// <summary>固定功能混合状态。片元着色器输出预乘颜色。</summary>

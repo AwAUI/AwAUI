@@ -52,6 +52,8 @@ public sealed unsafe class D3D11Device : GpuDevice
     IntPtr _pixelLcdShader;
     IntPtr _perspectiveVertexShader;
     IntPtr _perspectivePixelShader;
+    IntPtr _triangleMeshVertexShader;
+    IntPtr _triangleMeshPixelShader;
     readonly IntPtr _rasterizerState;
     readonly IntPtr[] _blendStates = new IntPtr[4];
     readonly IntPtr[] _samplers = new IntPtr[2];
@@ -151,6 +153,7 @@ public sealed unsafe class D3D11Device : GpuDevice
                 supportsMaxBlend: true)
             {
                 SupportsDualSourceBlend = true,
+                SupportsTriangleMesh = true,
             };
         }
         catch
@@ -435,6 +438,24 @@ public sealed unsafe class D3D11Device : GpuDevice
             if (_perspectivePixelShader == IntPtr.Zero)
                 _perspectivePixelShader = CreateShaderFromBytecode(_device, D3D11Shaders.PerspectiveQuadFragmentBytecode, D3D11Shaders.FragmentProfile, vertex: false);
             return _perspectivePixelShader;
+        }
+    }
+    internal IntPtr TriangleMeshVertexShader
+    {
+        get
+        {
+            if (_triangleMeshVertexShader == IntPtr.Zero)
+                _triangleMeshVertexShader = CompileEntryShader(_device, D3D11Shaders.TriangleMeshSource, D3D11Shaders.TriangleMeshVertexFunction, "triangle mesh vertex", vertex: true);
+            return _triangleMeshVertexShader;
+        }
+    }
+    internal IntPtr TriangleMeshPixelShader
+    {
+        get
+        {
+            if (_triangleMeshPixelShader == IntPtr.Zero)
+                _triangleMeshPixelShader = CompileEntryShader(_device, D3D11Shaders.TriangleMeshSource, D3D11Shaders.TriangleMeshFragmentFunction, "triangle mesh pixel", vertex: false);
+            return _triangleMeshPixelShader;
         }
     }
     internal IntPtr RasterizerState => _rasterizerState;
@@ -1062,11 +1083,11 @@ public sealed unsafe class D3D11Device : GpuDevice
         return state;
     }
 
-    static IntPtr CompileEntryShader(IntPtr device, string extensionSource, string entryFunction, string label)
+    static IntPtr CompileEntryShader(IntPtr device, string extensionSource, string entryFunction, string label, bool vertex = false)
     {
         byte[] source = System.Text.Encoding.UTF8.GetBytes(string.Concat(D3D11Shaders.Source, "\n", extensionSource));
         IntPtr entry = Marshal.StringToHGlobalAnsi(entryFunction);
-        IntPtr target = Marshal.StringToHGlobalAnsi(D3D11Shaders.FragmentProfile);
+        IntPtr target = Marshal.StringToHGlobalAnsi(vertex ? D3D11Shaders.VertexProfile : D3D11Shaders.FragmentProfile);
         IntPtr code = IntPtr.Zero, errors = IntPtr.Zero;
         try
         {
@@ -1084,7 +1105,9 @@ public sealed unsafe class D3D11Device : GpuDevice
             IntPtr shader;
             IntPtr bytes = Com.BlobGetBufferPointer(code);
             UIntPtr size = Com.BlobGetBufferSize(code);
-            hr = Com.CreatePixelShader(device, bytes, size, out shader);
+            hr = vertex
+                ? Com.CreateVertexShader(device, bytes, size, out shader)
+                : Com.CreatePixelShader(device, bytes, size, out shader);
             if (hr < 0) throw new GpuException($"Could not create the {label} shader (HRESULT 0x{hr:X8}).");
             return shader;
         }
@@ -1142,6 +1165,8 @@ public sealed unsafe class D3D11Device : GpuDevice
         Com.Release(_bufferBasesBuffer);
         Com.Release(_perspectivePixelShader);
         Com.Release(_perspectiveVertexShader);
+        Com.Release(_triangleMeshPixelShader);
+        Com.Release(_triangleMeshVertexShader);
         Com.Release(_pixelFilterShader);
         Com.Release(_pixelGlassShader);
         Com.Release(_pixelLcdShader);

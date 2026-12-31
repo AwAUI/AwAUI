@@ -1007,6 +1007,12 @@ internal sealed partial class RasterContext
                     DrawGpuSurface(c, reader.GetGpuSurface(c), aa);
                     break;
                 }
+                case DrawOp.DrawVertices:
+                {
+                    var c = reader.Read<DrawVerticesCmd>();
+                    DrawVertices(c, reader.GetVertexMesh(c), reader.GetVerticesImage(c));
+                    break;
+                }
                 case DrawOp.PushLayer:
                 {
                     var c = reader.Read<PushLayerCmd>();

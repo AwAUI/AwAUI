@@ -182,6 +182,33 @@ public struct DrawGpuSurfaceCmd
 }
 
 /// <summary>
+/// 绘制索引三角形网格（操作码 40，#324）。<see cref="MeshRef"/> 指向资源表中的 <see cref="VertexMesh"/>，
+/// <see cref="ImageRef"/> 指向可选的纹理 <see cref="Bitmap"/>（无纹理时为 -1）。
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DrawVerticesCmd
+{
+    public int MeshRef;
+    public int ImageRef;
+    public Color Tint;
+    public float Opacity;
+    public BlendMode BlendMode;
+    public ImageSampling Sampling;
+    private byte _pad0, _pad1;
+
+    public DrawVerticesCmd(int meshRef, int imageRef, Color tint, float opacity, BlendMode blendMode, ImageSampling sampling)
+    {
+        MeshRef = meshRef;
+        ImageRef = imageRef;
+        Tint = tint;
+        Opacity = opacity;
+        BlendMode = blendMode;
+        Sampling = sampling;
+        _pad0 = _pad1 = 0;
+    }
+}
+
+/// <summary>
 /// 带 4×4 透视投影变换的隔离图层（操作码 52，design/33 D63）：组内容在局部 2D 表面光栅化，
 /// <see cref="DrawOp.PopLayer"/> 时以 <see cref="Transform"/> 投影为齐次透视四边形合成回父表面。
 /// </summary>

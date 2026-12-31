@@ -170,6 +170,7 @@ internal sealed class ElementRenderInspector : RenderInspector, IDisposable
             case DrawOp.DrawBoxShadow: return reader.Read<BoxShadowCmd>().Shape.Rect;
             case DrawOp.DrawBackdrop: return reader.Read<DrawBackdropCmd>().Shape.Rect;
             case DrawOp.DrawImage: return reader.Read<DrawImageCmd>().Dst;
+            case DrawOp.DrawVertices: return reader.GetVertexMesh(reader.Read<DrawVerticesCmd>()).Bounds;
             case DrawOp.DrawLine:
             {
                 var c = reader.Read<DrawLineCmd>();

@@ -45,7 +45,10 @@ public sealed class WebGLDevice : GpuDevice
         _capabilities = new GpuCapabilities(
             maxTextureSize > 0 ? maxTextureSize : 4096,
             supportsGpuTimestamps: false,
-            supportsPerspectiveQuad: true);
+            supportsPerspectiveQuad: true)
+        {
+            SupportsTriangleMesh = true,
+        };
         WebGLCallbacks.Register(canvasHandle, this);
     }
 
@@ -74,11 +77,16 @@ public sealed class WebGLDevice : GpuDevice
                 device.ReleaseWithoutContext();
                 return null;
             }
+            bool hasTriangleMesh = WebGLInterop.InitTriangleMesh(
+                canvasHandle, WebGLShaderSources.TriangleMeshVertexSource, WebGLShaderSources.TriangleMeshFragmentSource) != 0;
             int max = WebGLInterop.MaxTextureSize(canvasHandle);
             device._capabilities = new GpuCapabilities(
                 max > 0 ? max : 4096,
                 supportsGpuTimestamps: false,
-                supportsPerspectiveQuad: true);
+                supportsPerspectiveQuad: true)
+            {
+                SupportsTriangleMesh = hasTriangleMesh,
+            };
             return device;
         }
         catch (Exception e) when (e is not OutOfMemoryException)

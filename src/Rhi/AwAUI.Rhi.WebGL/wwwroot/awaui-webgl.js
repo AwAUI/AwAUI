@@ -29,9 +29,10 @@ const OP_CREATE_TEXTURE = 1, OP_DESTROY_TEXTURE = 2, OP_UPLOAD_TEXTURE = 3, OP_C
 
 const FORMAT_RGBA = 0, FORMAT_BGRA = 1, FORMAT_R8 = 2, FORMAT_RGBA16F = 3;
 const FILTER_NEAREST = 0, FILTER_LINEAR = 1;
-const PIPELINE_QUAD = 0, PIPELINE_PERSPECTIVE_QUAD = 4;
+const PIPELINE_QUAD = 0, PIPELINE_PERSPECTIVE_QUAD = 4, PIPELINE_TRIANGLE_MESH = 10;
 const INSTANCE_STRIDE = 176;              // GpuQuadInstance.SizeInBytes
 const PERSPECTIVE_INSTANCE_STRIDE = 128;  // GpuPerspectiveQuadInstance.SizeInBytes
+const TRIANGLE_INSTANCE_STRIDE = 144;     // GpuTriangleInstance.SizeInBytes
 const CLIP_SHAPE_BYTES = 64;              // GpuClipShape.SizeInBytes
 const CONTEXT_LOST_WEBGL = 0x9242;
 
@@ -103,6 +104,7 @@ export function create(canvasHandle, vertexSource, fragmentSource, alpha, antial
         handle: canvasHandle, canvas, gl, abort, lost: false,
         fullLoc: null, solidLoc: null, variants: [], loc: null, vao: null, vaoConfigured: false,
         perspectiveProgram: null, perspectiveVao: null, perspectiveLoc: null, pVaoConfigured: false,
+        triangleProgram: null, triangleVao: null, triangleLoc: null, tVaoConfigured: false,
         activePipeline: PIPELINE_QUAD,
         blendMode: -1,
         unpackAligned: false,
@@ -145,6 +147,40 @@ export function dispose(canvasHandle) {
     if (s.vao) { s.gl.deleteVertexArray(s.vao); s.vao = null; }
     if (s.perspectiveProgram) { s.gl.deleteProgram(s.perspectiveProgram); s.perspectiveProgram = null; }
     if (s.perspectiveVao) { s.gl.deleteVertexArray(s.perspectiveVao); s.perspectiveVao = null; }
+    if (s.triangleProgram) { s.gl.deleteProgram(s.triangleProgram); s.triangleProgram = null; }
+    if (s.triangleVao) { s.gl.deleteVertexArray(s.triangleVao); s.triangleVao = null; }
+}
+
+export function initTriangleMesh(canvasHandle, vertexSource, fragmentSource) {
+    const s = contexts.get(canvasHandle);
+    if (!s || s.lost || !vertexSource || !fragmentSource) return 0;
+    if (s.sources) {
+        s.sources.tVertex = vertexSource;
+        s.sources.tFragment = fragmentSource;
+    }
+    return initTriangleMeshProgram(s, vertexSource, fragmentSource) ? 1 : 0;
+}
+
+function initTriangleMeshProgram(s, vertexSource, fragmentSource) {
+    const gl = s.gl;
+    const tProg = linkProgram(gl, vertexSource, fragmentSource);
+    if (!tProg) return false;
+    s.triangleProgram = tProg;
+    s.triangleVao = gl.createVertexArray();
+    s.tVaoConfigured = false;
+    gl.useProgram(tProg);
+    s.triangleLoc = {
+        target: gl.getUniformLocation(tProg, 'u_target'),
+        dst: gl.getUniformLocation(tProg, 'u_dst'),
+        targetSize: gl.getUniformLocation(tProg, 'u_targetSize'),
+        flipY: gl.getUniformLocation(tProg, 'u_flipY'),
+    };
+    gl.uniform1i(gl.getUniformLocation(tProg, 'u_lut'), 1);
+    gl.uniform1i(gl.getUniformLocation(tProg, 'u_clip'), 2);
+    gl.uniform1i(gl.getUniformLocation(tProg, 'u_dstTex'), 3);
+    gl.uniform1i(gl.getUniformLocation(tProg, 'u_clips'), 4);
+    if (s.loc) gl.useProgram(s.loc.program);
+    return true;
 }
 
 function installLossListeners(s) {
@@ -175,6 +211,10 @@ function markLost(s) {
     s.perspectiveVao = null;
     s.pVaoConfigured = false;
     s.perspectiveLoc = null;
+    s.triangleProgram = null;
+    s.triangleVao = null;
+    s.tVaoConfigured = false;
+    s.triangleLoc = null;
     s.blendMode = -1;
     s.unpackAligned = false;
     s.boundTex.fill(-1);
@@ -197,6 +237,10 @@ function restore(s) {
     s.perspectiveProgram = null;
     s.perspectiveVao = null;
     s.pVaoConfigured = false;
+    s.triangleProgram = null;
+    s.triangleVao = null;
+    s.tVaoConfigured = false;
+    s.triangleLoc = null;
     s.blendMode = -1;
     s.unpackAligned = false;
     s.boundTex.fill(-1);
@@ -205,6 +249,9 @@ function restore(s) {
     if (s.sources && !initPrograms(s, s.sources.vertex, s.sources.fragment, s.sources.pVertex, s.sources.pFragment)) {
         s.lost = true;
         return;
+    }
+    if (s.sources?.tVertex && s.sources?.tFragment) {
+        initTriangleMeshProgram(s, s.sources.tVertex, s.sources.tFragment);
     }
     try { cb?.OnContextRestored(s.handle); } catch { /* ignore */ }
 }
@@ -572,6 +619,17 @@ function bindInstanceAttributes(s, buffer, baseOffset) {
         for (let location = 0; location < 8; location++) {
             gl.vertexAttribPointer(location, 4, gl.FLOAT, false, PERSPECTIVE_INSTANCE_STRIDE, baseOffset + location * 16);
         }
+    } else if (s.activePipeline === PIPELINE_TRIANGLE_MESH) {
+        if (!s.tVaoConfigured) {
+            for (let location = 0; location < 9; location++) {
+                gl.enableVertexAttribArray(location);
+                gl.vertexAttribDivisor(location, 1);
+            }
+            s.tVaoConfigured = true;
+        }
+        for (let location = 0; location < 9; location++) {
+            gl.vertexAttribPointer(location, 4, gl.FLOAT, false, TRIANGLE_INSTANCE_STRIDE, baseOffset + location * 16);
+        }
     } else {
         if (!s.vaoConfigured) {
             for (let location = 0; location < 11; location++) {
@@ -698,6 +756,18 @@ function interpret(s, view, mem, dataBase) {
                     if (s.canvas.height !== height) s.canvas.height = height;
                     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
                     s.passHeight = s.canvas.height;
+                } else if (kind === PIPELINE_TRIANGLE_MESH) {
+                    if (!s.triangleProgram) throw new Error('TriangleMesh pipeline is not initialized.');
+                    if (s.activePipeline !== PIPELINE_TRIANGLE_MESH) {
+                        s.activePipeline = PIPELINE_TRIANGLE_MESH;
+                        s.boundBuffer = null;
+                        gl.useProgram(s.triangleProgram);
+                        gl.bindVertexArray(s.triangleVao);
+                        if (s.triangleLoc.targetSize) gl.uniform2f(s.triangleLoc.targetSize, s.targetWidth, s.targetHeight);
+                        if (s.triangleLoc.flipY) gl.uniform1f(s.triangleLoc.flipY, s.passTarget === 0 ? 1 : 0);
+                        if (s.hasUniformTarget && s.triangleLoc.target) gl.uniform4f(s.triangleLoc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
+                        if (s.hasUniformDst && s.triangleLoc.dst) gl.uniform4f(s.triangleLoc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
+                    }
                 } else {
                     const t = s.textures.get(targetId);
                     if (!t || !t.fbo) throw new Error('Render target texture ' + targetId + ' is missing.');
@@ -746,6 +816,18 @@ function interpret(s, view, mem, dataBase) {
                         if (s.hasUniformTarget && s.perspectiveLoc.target) gl.uniform4f(s.perspectiveLoc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
                         if (s.hasUniformDst && s.perspectiveLoc.dst) gl.uniform4f(s.perspectiveLoc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
                     }
+                } else if (kind === PIPELINE_TRIANGLE_MESH) {
+                    if (!s.triangleProgram) throw new Error('TriangleMesh pipeline is not initialized.');
+                    if (s.activePipeline !== PIPELINE_TRIANGLE_MESH) {
+                        s.activePipeline = PIPELINE_TRIANGLE_MESH;
+                        s.boundBuffer = null;
+                        gl.useProgram(s.triangleProgram);
+                        gl.bindVertexArray(s.triangleVao);
+                        if (s.triangleLoc.targetSize) gl.uniform2f(s.triangleLoc.targetSize, s.targetWidth, s.targetHeight);
+                        if (s.triangleLoc.flipY) gl.uniform1f(s.triangleLoc.flipY, s.passTarget === 0 ? 1 : 0);
+                        if (s.hasUniformTarget && s.triangleLoc.target) gl.uniform4f(s.triangleLoc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
+                        if (s.hasUniformDst && s.triangleLoc.dst) gl.uniform4f(s.triangleLoc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
+                    }
                 } else {
                     throw new Error('Unknown pipeline kind ' + kind + '.');
                 }
@@ -754,7 +836,19 @@ function interpret(s, view, mem, dataBase) {
                     s.blendMode = blendMode;
                     if (blendMode === 0) {
                         gl.disable(gl.BLEND);
-                    } else {
+                    } else if (kind === PIPELINE_TRIANGLE_MESH) {
+                    if (!s.triangleProgram) throw new Error('TriangleMesh pipeline is not initialized.');
+                    if (s.activePipeline !== PIPELINE_TRIANGLE_MESH) {
+                        s.activePipeline = PIPELINE_TRIANGLE_MESH;
+                        s.boundBuffer = null;
+                        gl.useProgram(s.triangleProgram);
+                        gl.bindVertexArray(s.triangleVao);
+                        if (s.triangleLoc.targetSize) gl.uniform2f(s.triangleLoc.targetSize, s.targetWidth, s.targetHeight);
+                        if (s.triangleLoc.flipY) gl.uniform1f(s.triangleLoc.flipY, s.passTarget === 0 ? 1 : 0);
+                        if (s.hasUniformTarget && s.triangleLoc.target) gl.uniform4f(s.triangleLoc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
+                        if (s.hasUniformDst && s.triangleLoc.dst) gl.uniform4f(s.triangleLoc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
+                    }
+                } else {
                         gl.enable(gl.BLEND);
                         gl.blendEquation(gl.FUNC_ADD);
                         gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -815,7 +909,8 @@ function interpret(s, view, mem, dataBase) {
             }
             case OP_SET_UNIFORMS: {
                 const slot = readByte(), offset = readInt(), length = readInt();
-                const loc = s.activePipeline === PIPELINE_PERSPECTIVE_QUAD ? s.perspectiveLoc : s.loc;
+                const loc = s.activePipeline === PIPELINE_PERSPECTIVE_QUAD ? s.perspectiveLoc
+                    : s.activePipeline === PIPELINE_TRIANGLE_MESH ? s.triangleLoc : s.loc;
                 if (slot !== 1 || !loc) break;
                 const base = mem.byteOffset + dataBase + offset;
                 const dv = new DataView(mem.buffer, base, length);
@@ -836,7 +931,8 @@ function interpret(s, view, mem, dataBase) {
             case OP_DRAW: {
                 const vertexCount = readInt(), instanceCount = readInt(), firstInstance = readInt();
                 if (!s.instance || vertexCount <= 0 || instanceCount <= 0) break;
-                const stride = s.activePipeline === PIPELINE_PERSPECTIVE_QUAD ? PERSPECTIVE_INSTANCE_STRIDE : INSTANCE_STRIDE;
+                const stride = s.activePipeline === PIPELINE_PERSPECTIVE_QUAD ? PERSPECTIVE_INSTANCE_STRIDE
+                    : s.activePipeline === PIPELINE_TRIANGLE_MESH ? TRIANGLE_INSTANCE_STRIDE : INSTANCE_STRIDE;
                 const offset = s.instance.rangeOffset + firstInstance * stride;
                 if (s.solidLoc && s.activePipeline === PIPELINE_QUAD) {
                     const loc = selectQuadProgram(s, s.instance.data, offset, instanceCount);

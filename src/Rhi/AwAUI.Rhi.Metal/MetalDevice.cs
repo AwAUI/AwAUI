@@ -90,6 +90,8 @@ public sealed class MetalDevice : GpuDevice
     IntPtr _fragmentLcdFunction;
     readonly IntPtr _perspectiveVertexFunction;
     readonly IntPtr _perspectiveFragmentFunction;
+    readonly IntPtr _triangleMeshVertexFunction;
+    readonly IntPtr _triangleMeshFragmentFunction;
     readonly bool _hasUnifiedMemory;
     readonly bool _useSharedTextureUploads;
     readonly IntPtr _binaryArchive;
@@ -100,7 +102,7 @@ public sealed class MetalDevice : GpuDevice
     bool _binaryArchiveFlushQueued;
     readonly IntPtr[] _samplers = new IntPtr[2];
     readonly Dictionary<(GpuPipelineKind, GpuBlendState, GpuTextureFormat), IntPtr> _pipelines = new();
-    const int CachedPipelineCount = (int)GpuPipelineKind.QuadSolid + 1;
+    const int CachedPipelineCount = (int)GpuPipelineKind.TriangleMesh + 1;
     readonly IntPtr[] _pipelineCache = new IntPtr[CachedPipelineCount * 16];
     readonly Queue<MetalSubmission> _inFlight = new();
     ulong _nextSubmissionSerial = 1;
@@ -168,6 +170,8 @@ public sealed class MetalDevice : GpuDevice
             _circleFragment = TryNewFunction(MetalShaders.CircleFragment);
             _capsuleVertex = TryNewFunction(MetalShaders.CapsuleVertex);
             _capsuleFragment = TryNewFunction(MetalShaders.CapsuleFragment);
+            _triangleMeshVertexFunction = TryNewFunction(MetalShaders.TriangleMeshVertexFunction);
+            _triangleMeshFragmentFunction = TryNewFunction(MetalShaders.TriangleMeshFragmentFunction);
             _fragmentFastFunction = TryNewFunction(MetalShaders.FragmentFastFunction);
             _fragmentSolidFunction = TryNewFunction(MetalShaders.FragmentSolidFunction);
             if (OperatingSystem.IsMacOS() && _hasUnifiedMemory && hwFbFetch
@@ -197,6 +201,7 @@ public sealed class MetalDevice : GpuDevice
             SupportsCircleRuns = _circleVertex != IntPtr.Zero && _circleFragment != IntPtr.Zero,
             SupportsSegmentCapQuad = _capsuleVertex != IntPtr.Zero && _capsuleFragment != IntPtr.Zero,
             SupportsCapsuleRuns = _capsuleVertex != IntPtr.Zero && _capsuleFragment != IntPtr.Zero,
+            SupportsTriangleMesh = _triangleMeshVertexFunction != IntPtr.Zero && _triangleMeshFragmentFunction != IntPtr.Zero,
             SupportsDualSourceBlend =
 #if NET8_0_OR_GREATER
                 !OperatingSystem.IsIOS() &&
@@ -982,11 +987,13 @@ public sealed class MetalDevice : GpuDevice
             {
                 bool isPerspective = kind == GpuPipelineKind.PerspectiveQuad;
                 SendVoid(desc, Sel("setVertexFunction:"), isPerspective ? _perspectiveVertexFunction
+                    : kind == GpuPipelineKind.TriangleMesh ? _triangleMeshVertexFunction
                     : kind == GpuPipelineKind.CircleRun ? _circleVertex
                     : kind == GpuPipelineKind.CapsuleRun ? _capsuleVertex : _vertexFunction);
                 var frag = kind switch
                 {
                     GpuPipelineKind.PerspectiveQuad => _perspectiveFragmentFunction,
+                    GpuPipelineKind.TriangleMesh => _triangleMeshFragmentFunction,
                     GpuPipelineKind.CircleRun => _circleFragment,
                     GpuPipelineKind.CapsuleRun => _capsuleFragment,
                     GpuPipelineKind.QuadFast when _fragmentFastFunction != IntPtr.Zero => _fragmentFastFunction,
@@ -1226,6 +1233,8 @@ public sealed class MetalDevice : GpuDevice
         Release(_fragmentFunction);
         if (_perspectiveVertexFunction != IntPtr.Zero) Release(_perspectiveVertexFunction);
         if (_perspectiveFragmentFunction != IntPtr.Zero) Release(_perspectiveFragmentFunction);
+        if (_triangleMeshVertexFunction != IntPtr.Zero) Release(_triangleMeshVertexFunction);
+        if (_triangleMeshFragmentFunction != IntPtr.Zero) Release(_triangleMeshFragmentFunction);
         if (_fragmentFastFunction != IntPtr.Zero) Release(_fragmentFastFunction);
         if (_fragmentSolidFunction != IntPtr.Zero) Release(_fragmentSolidFunction);
         if (_computeSolidPipeline != IntPtr.Zero) Release(_computeSolidPipeline);

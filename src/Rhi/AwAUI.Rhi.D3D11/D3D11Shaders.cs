@@ -20,6 +20,8 @@ internal static partial class D3D11Shaders
     public const string FilterFragmentFunction = "quad_filter_fragment";
     public const string PerspectiveVertexFunction = "perspective_quad_vertex";
     public const string PerspectiveFragmentFunction = "perspective_quad_fragment";
+    public const string TriangleMeshVertexFunction = "triangle_mesh_vertex";
+    public const string TriangleMeshFragmentFunction = "triangle_mesh_fragment";
     public const string VertexProfile = "vs_5_0";
     public const string FragmentProfile = "ps_5_0";
 
@@ -28,6 +30,9 @@ internal static partial class D3D11Shaders
 
     /// <summary>一个 <see cref="GpuPerspectiveQuadInstance"/> 占 8 个 float4（128 字节）。</summary>
     public const int PerspectiveInstanceWords = 8;
+
+    /// <summary>一个 <see cref="GpuTriangleInstance"/> 占 9 个 float4（144 字节）。</summary>
+    public const int TriangleMeshInstanceWords = 9;
 
     /// <summary>一个 <see cref="GpuClipShape"/> 占 4 个 float4（64 字节）。</summary>
     public const int ClipShapeWords = 4;
@@ -1264,6 +1269,108 @@ LcdOut quad_lcd_fragment(VOut input) {
     o.color0 = float4(rgb * cov, a);
     o.color1 = float4(cov, a);
     return o;
+}
+""";
+
+    // 三角形网格入口按需经 D3DCompile 延迟编译，不影响既有预编译 DXBC 字节码（#324）。
+    internal const string TriangleMeshSource = """
+// ---------------------------------------------------------------- 三角形网格（GpuPipelineKind.TriangleMesh，#324）
+
+struct TriangleMeshInstance {
+    float4 v0;
+    float4 v1;
+    float4 v2;
+    float4 c0;
+    float4 c1;
+    float4 c2;
+    float4 texClamp;
+    float4 clip;
+    float4 params;
+};
+
+static const uint kTriangleMeshInstanceWords = 9u;
+
+TriangleMeshInstance loadTriangleInstance(uint index) {
+    uint b = instanceBase + index * kTriangleMeshInstanceWords;
+    TriangleMeshInstance t;
+    t.v0 = instanceWords[b + 0u];
+    t.v1 = instanceWords[b + 1u];
+    t.v2 = instanceWords[b + 2u];
+    t.c0 = instanceWords[b + 3u];
+    t.c1 = instanceWords[b + 4u];
+    t.c2 = instanceWords[b + 5u];
+    t.texClamp = instanceWords[b + 6u];
+    t.clip = instanceWords[b + 7u];
+    t.params = instanceWords[b + 8u];
+    return t;
+}
+
+struct TMVOut {
+    float4 position : SV_Position;
+    float4 color : TEXCOORD0;
+    float2 uv : TEXCOORD1;
+    nointerpolation uint instance : TEXCOORD2;
+};
+
+TMVOut triangle_mesh_vertex(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    TriangleMeshInstance t = loadTriangleInstance(iid);
+    float4 v;
+    float4 c;
+    if (vid == 0u) { v = t.v0; c = t.c0; }
+    else if (vid == 1u) { v = t.v1; c = t.c1; }
+    else { v = t.v2; c = t.c2; }
+    TMVOut o;
+    o.position = float4((v.x - uTarget.x) * uTarget.z - 1.0,
+                        1.0 - (v.y - uTarget.y) * uTarget.w,
+                        0.0, 1.0);
+    o.color = c;
+    o.uv = v.zw;
+    o.instance = iid;
+    return o;
+}
+
+float4 triangle_mesh_fragment(TMVOut input) : SV_Target {
+    TriangleMeshInstance t = loadTriangleInstance(input.instance);
+    float2 p = input.position.xy + uTarget.xy;
+    int2 ip = (int2)floor(p);
+    uint flags = (uint)(t.params.z + 0.5);
+    float4 src = input.color;
+    if ((flags & 1u) != 0u) {
+        float2 lo = t.texClamp.xy, hi = t.texClamp.zw;
+        float4 texel;
+        if ((flags & 2u) == 0u) {
+            texel = lutTex.Load(int3((int2)clamp(floor(input.uv), lo, hi), 0));
+        } else {
+            float2 f = input.uv - 0.5;
+            float2 i0 = floor(f);
+            float2 frac = clamp(f - i0, 0.0, 1.0);
+            int2 a = (int2)clamp(i0, lo, hi);
+            int2 b = (int2)clamp(i0 + 1.0, lo, hi);
+            float4 c00 = lutTex.Load(int3(a.x, a.y, 0));
+            float4 c10 = lutTex.Load(int3(b.x, a.y, 0));
+            float4 c01 = lutTex.Load(int3(a.x, b.y, 0));
+            float4 c11 = lutTex.Load(int3(b.x, b.y, 0));
+            float4 top = c00 + (c10 - c00) * frac.x;
+            float4 bottom = c01 + (c11 - c01) * frac.x;
+            texel = top + (bottom - top) * frac.y;
+        }
+        src *= texel;
+    }
+    src = saturate(src);
+
+    float cov = t.params.x;
+    if (t.clip.z != 0.0) cov *= clipTex.Load(int3(ip + (int2)t.clip.xy, 0)).r;
+    if (t.clip.w != 0.0) {
+        ClipShape c = loadClip((uint)t.clip.w - 1u);
+        float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
+        cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+
+    uint blend = (uint)(t.params.y + 0.5);
+    if (blend == 0u) return src * cov;
+    float4 d = dstTex.Load(int3(ip - (int2)uDst.xy, 0));
+    float4 r = blendModes(src, d, blend - 1u);
+    return d + (r - d) * cov;
 }
 """;
 }

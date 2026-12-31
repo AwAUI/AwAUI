@@ -70,8 +70,8 @@ internal sealed partial class FrameRecorder
 
     bool DescribeDraw(DrawFrameOp draw, PixelRect? region)
     {
-        // 圆批次、胶囊批次与透视四边形使用单独的实例布局
-        if (draw.Pipeline is GpuPipelineKind.PerspectiveQuad or GpuPipelineKind.CircleRun or GpuPipelineKind.CapsuleRun) return false;
+        // 圆批次、胶囊批次、透视四边形与三角形网格使用单独的实例布局
+        if (draw.Pipeline is GpuPipelineKind.PerspectiveQuad or GpuPipelineKind.CircleRun or GpuPipelineKind.CapsuleRun or GpuPipelineKind.TriangleMesh) return false;
         var s = _signature;
         bool header = false;
         int index = draw.First;

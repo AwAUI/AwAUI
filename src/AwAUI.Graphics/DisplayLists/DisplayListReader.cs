@@ -136,6 +136,12 @@ public ref struct DisplayListReader
     /// <summary>读取 <see cref="DrawOp.DrawGpuSurface"/> 命令引用的外部 GPU 表面。</summary>
     public Interop.GpuSurface GetGpuSurface(in DrawGpuSurfaceCmd command) => (Interop.GpuSurface)_resources[command.SurfaceRef];
 
+    /// <summary>读取 <see cref="DrawOp.DrawVertices"/> 命令引用的三角形网格。</summary>
+    public VertexMesh GetVertexMesh(in DrawVerticesCmd command) => (VertexMesh)_resources[command.MeshRef];
+
+    /// <summary>读取 <see cref="DrawOp.DrawVertices"/> 命令引用的可选纹理位图（无纹理时返回 null）。</summary>
+    public Bitmap? GetVerticesImage(in DrawVerticesCmd command) => command.ImageRef >= 0 ? (Bitmap)_resources[command.ImageRef] : null;
+
     public object? GetBrush(in PaintData paint) => paint.BrushRef >= 0 ? _resources[paint.BrushRef] : null;
 
     /// <summary>

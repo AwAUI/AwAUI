@@ -110,6 +110,34 @@ internal sealed partial class RasterContext
         frame.NotifyConsumed();
     }
 
+    void DrawVertices(in DrawVerticesCmd c, VertexMesh mesh, Bitmap? image)
+    {
+        var clip = _state.Clip;
+        if (clip.IsEmpty || mesh.IsEmpty) return;
+        if (image is not null && image.IsDisposed)
+        {
+            _degraded?.Invoke("DrawVertices with a disposed bitmap ignored.");
+            return;
+        }
+        long remaining = Math.Max(0, _workBudget - FrameWork);
+        if (remaining == 0)
+        {
+            _degraded?.Invoke($"Frame exceeded the work limit of {_workBudget} pixel operations; DrawVertices skipped.");
+            return;
+        }
+        var ctm = _state.Ctm;
+        VerticesRasterizer.Rasterize(
+            mesh, image, in c, in ctm, _state.Opacity,
+            _surface.Bitmap, _surface.OffsetX, _surface.OffsetY,
+            clip, remaining,
+            out var writtenBounds, out long workPixels, out bool exceededBudget);
+        _rasterizer.Work += workPixels;
+        if (exceededBudget)
+            _degraded?.Invoke($"Frame exceeded the work limit of {_workBudget} pixel operations while rasterizing DrawVertices.");
+        if (!writtenBounds.IsEmpty)
+            _surface.MarkContent(writtenBounds.X - _surface.OffsetX, writtenBounds.Y - _surface.OffsetY, writtenBounds.Width, writtenBounds.Height);
+    }
+
     /// <summary>
     /// 取（或构造）第 L 级；构造代价计入每帧工作量，超出时跳过并上报。本帧新构造的字节数超出 <see cref="MaxLevelBytesPerFrame"/> 时
     /// 把 <paramref name="plan"/> 改成第 0 级（<paramref name="level"/> 为 null）并返回 true。

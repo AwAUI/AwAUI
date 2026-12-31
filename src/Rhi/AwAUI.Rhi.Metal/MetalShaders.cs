@@ -23,6 +23,8 @@ internal static partial class MetalShaders
     public const string FragmentFbFetchFunction = "quad_fragment_fbfetch";
     public const string PerspectiveVertexFunction = "perspective_quad_vertex";
     public const string PerspectiveFragmentFunction = "perspective_quad_fragment";
+    public const string TriangleMeshVertexFunction = "triangle_mesh_vertex";
+    public const string TriangleMeshFragmentFunction = "triangle_mesh_fragment";
 
     public static string GetSource(bool supportsFramebufferFetch) =>
         supportsFramebufferFetch ? Source + FbFetchExtension : Source;
@@ -1315,6 +1317,88 @@ fragment float4 perspective_quad_fragment(PerspectiveVOut in [[stage_in]],
     }
 
     uint blend = uint(q.params.y);
+    if (blend == 0u) return src * cov;
+    float4 d = dstTex.read(uint2(ip - int2(u.dst.xy)));
+    float4 r = blendModes(src, d, blend - 1u);
+    return d + (r - d) * cov;
+}
+
+// ---------------------------------------------------------------- 三角形网格（GpuPipelineKind.TriangleMesh，#324）
+
+struct TriangleMeshInstance {
+    float4 v0;
+    float4 v1;
+    float4 v2;
+    float4 c0;
+    float4 c1;
+    float4 c2;
+    float4 texClamp;
+    float4 clip;
+    float4 params;
+};
+
+struct TriangleMeshVOut {
+    float4 position [[position]];
+    float4 color;
+    float2 uv;
+    uint instance [[flat]];
+};
+
+vertex TriangleMeshVOut triangle_mesh_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                             const device TriangleMeshInstance* instances [[buffer(0)]],
+                                             constant QuadUniforms& u [[buffer(1)]])
+{
+    TriangleMeshInstance t = instances[iid];
+    float4 v;
+    float4 c;
+    if (vid == 0u) { v = t.v0; c = t.c0; }
+    else if (vid == 1u) { v = t.v1; c = t.c1; }
+    else { v = t.v2; c = t.c2; }
+    TriangleMeshVOut o;
+    o.position = float4((v.x - u.target.x) * u.target.z - 1.0,
+                        1.0 - (v.y - u.target.y) * u.target.w,
+                        0.0, 1.0);
+    o.color = c;
+    o.uv = v.zw;
+    o.instance = iid;
+    return o;
+}
+
+fragment float4 triangle_mesh_fragment(TriangleMeshVOut in [[stage_in]],
+                                       const device TriangleMeshInstance* instances [[buffer(0)]],
+                                       constant QuadUniforms& u [[buffer(1)]],
+                                       const device ClipShape* clips [[buffer(2)]],
+                                       texture2d<float> lutTex [[texture(1)]],
+                                       texture2d<float> clipTex [[texture(2)]],
+                                       texture2d<float> dstTex [[texture(3)]])
+{
+    TriangleMeshInstance t = instances[in.instance];
+    float2 p = in.position.xy + u.target.xy;
+    int2 ip = int2(floor(p));
+    uint flags = uint(t.params.z + 0.5);
+    float4 src = in.color;
+    if ((flags & 1u) != 0u) {
+        float2 lo = t.texClamp.xy, hi = t.texClamp.zw;
+        float4 texel;
+        if ((flags & 2u) == 0u) {
+            texel = lutTex.read(uint2(clamp(floor(in.uv), lo, hi)));
+        } else {
+            constexpr sampler linearPixelSampler(coord::pixel, filter::linear, address::clamp_to_edge);
+            texel = lutTex.sample(linearPixelSampler, clamp(in.uv, lo + 0.5, hi + 0.5));
+        }
+        src *= texel;
+    }
+    src = clamp(src, 0.0, 1.0);
+
+    float cov = t.params.x;
+    if (t.clip.z != 0.0) cov *= clipTex.read(uint2(ip + int2(t.clip.xy))).r;
+    if (t.clip.w != 0.0) {
+        ClipShape c = clips[uint(t.clip.w) - 1u];
+        float cc = roundRectCoverage(c.rect, c.radiiX, c.radiiY, p);
+        cov *= c.flags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+
+    uint blend = uint(t.params.y + 0.5);
     if (blend == 0u) return src * cov;
     float4 d = dstTex.read(uint2(ip - int2(u.dst.xy)));
     float4 r = blendModes(src, d, blend - 1u);

@@ -75,6 +75,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
     readonly ulong _fragFilterShader;
     readonly ulong _perspectiveVertShader;
     readonly ulong _perspectiveFragShader;
+    readonly ulong _triangleMeshVertShader;
+    readonly ulong _triangleMeshFragShader;
 
     // Dummy fallback resources for unbound descriptor slots
     readonly VulkanTexture _dummyTexture;
@@ -173,6 +175,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
             _fragFilterShader = CreateShaderModule(VulkanShaders.QuadFilterFragmentSpv);
             _perspectiveVertShader = CreateShaderModule(VulkanShaders.PerspectiveQuadVertexSpv);
             _perspectiveFragShader = CreateShaderModule(VulkanShaders.PerspectiveQuadFragmentSpv);
+            _triangleMeshVertShader = CreateShaderModule(VulkanShaders.TriangleMeshVertexSpv);
+            _triangleMeshFragShader = CreateShaderModule(VulkanShaders.TriangleMeshFragmentSpv);
 
             Slots = new FrameSlot[MaxFramesInFlight];
             for (int i = 0; i < MaxFramesInFlight; i++)
@@ -439,7 +443,10 @@ public sealed unsafe class VulkanDevice : GpuDevice
                 supportsSpecializedPipelines: true,
                 supportsPerspectiveQuad: true,
                 supportsCapsuleQuad: true,
-                supportsMaxBlend: true);
+                supportsMaxBlend: true)
+            {
+                SupportsTriangleMesh = true,
+            };
 
             timestampPeriod = props.limits.timestampPeriod;
             minSsboAlign = NextPowerOfTwo((int)Math.Min(props.limits.minStorageBufferOffsetAlignment, 4096UL));
@@ -1515,13 +1522,19 @@ public sealed unsafe class VulkanDevice : GpuDevice
         var key = (kind, blend, format);
         if (_pipelines.TryGetValue(key, out ulong existing)) return existing;
 
-        ulong vertModule = kind == GpuPipelineKind.PerspectiveQuad ? _perspectiveVertShader : _vertShader;
+        ulong vertModule = kind switch
+        {
+            GpuPipelineKind.PerspectiveQuad => _perspectiveVertShader,
+            GpuPipelineKind.TriangleMesh => _triangleMeshVertShader,
+            _ => _vertShader,
+        };
         ulong fragModule = kind switch
         {
             GpuPipelineKind.Quad => _fragShader,
             GpuPipelineKind.QuadFast => _fragFastShader,
             GpuPipelineKind.QuadFilter => _fragFilterShader,
             GpuPipelineKind.PerspectiveQuad => _perspectiveFragShader,
+            GpuPipelineKind.TriangleMesh => _triangleMeshFragShader,
             _ => _fragShader,
         };
 
@@ -1639,6 +1652,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
             VulkanShaders.QuadFilterFragmentSpv,
             VulkanShaders.PerspectiveQuadVertexSpv,
             VulkanShaders.PerspectiveQuadFragmentSpv,
+            VulkanShaders.TriangleMeshVertexSpv,
+            VulkanShaders.TriangleMeshFragmentSpv,
         };
         for (int m = 0; m < modules.Length; m++)
         {
@@ -2143,6 +2158,8 @@ public sealed unsafe class VulkanDevice : GpuDevice
         if (_fragFilterShader != 0) _api.DestroyShaderModule(_device, _fragFilterShader, null);
         if (_perspectiveVertShader != 0) _api.DestroyShaderModule(_device, _perspectiveVertShader, null);
         if (_perspectiveFragShader != 0) _api.DestroyShaderModule(_device, _perspectiveFragShader, null);
+        if (_triangleMeshVertShader != 0) _api.DestroyShaderModule(_device, _triangleMeshVertShader, null);
+        if (_triangleMeshFragShader != 0) _api.DestroyShaderModule(_device, _triangleMeshFragShader, null);
         if (_linearSampler != 0) _api.DestroySampler(_device, _linearSampler, null);
         if (_pipelineLayout != 0) _api.DestroyPipelineLayout(_device, _pipelineLayout, null);
         if (_descriptorSetLayout != 0) _api.DestroyDescriptorSetLayout(_device, _descriptorSetLayout, null);

@@ -84,6 +84,7 @@ public sealed class GlesDevice : GpuDevice
     int _quadGlassProgram;
     int _framebufferFetchProgram;
     int _perspectiveProgram;
+    int _triangleMeshProgram;
     int _uniformBuffer;
     int _uniformBufferAlignment = 256;
     int _uniformBufferCapacity = UniformBufferSize;
@@ -135,7 +136,10 @@ public sealed class GlesDevice : GpuDevice
             supportsFramebufferFetch: _framebufferFetchProgram != 0,
             supportsFusedFilterLayer: true,
             supportsSpecializedPipelines: true,
-            supportsPerspectiveQuad: true);
+            supportsPerspectiveQuad: true)
+        {
+            SupportsTriangleMesh = true,
+        };
     }
 
     static bool HasExtensionToken(string extensions, string token)
@@ -464,6 +468,11 @@ public sealed class GlesDevice : GpuDevice
                 _perspectiveProgram = CreateProgramForKind(GpuPipelineKind.PerspectiveQuad);
                 changedCurrentProgram = true;
                 return _perspectiveProgram;
+            case GpuPipelineKind.TriangleMesh:
+                if (_triangleMeshProgram != 0) return _triangleMeshProgram;
+                _triangleMeshProgram = CreateProgramForKind(GpuPipelineKind.TriangleMesh);
+                changedCurrentProgram = true;
+                return _triangleMeshProgram;
             default:
                 throw new NotSupportedException($"The GLES backend does not implement the {kind} pipeline.");
         }
@@ -1209,6 +1218,7 @@ public sealed class GlesDevice : GpuDevice
         if (_quadGlassProgram != 0) { _gl.DeleteProgram(_quadGlassProgram); _quadGlassProgram = 0; }
         if (_framebufferFetchProgram != 0) { _gl.DeleteProgram(_framebufferFetchProgram); _framebufferFetchProgram = 0; }
         if (_perspectiveProgram != 0) { _gl.DeleteProgram(_perspectiveProgram); _perspectiveProgram = 0; }
+        if (_triangleMeshProgram != 0) { _gl.DeleteProgram(_triangleMeshProgram); _triangleMeshProgram = 0; }
         if (_uniformBuffer != 0) { int b = _uniformBuffer; _gl.DeleteBuffers(1, ref b); _uniformBuffer = 0; }
         if (_samplerNearest != 0) { int s = _samplerNearest; _gl.DeleteSamplers(1, ref s); _samplerNearest = 0; }
         if (_samplerLinear != 0) { int s = _samplerLinear; _gl.DeleteSamplers(1, ref s); _samplerLinear = 0; }

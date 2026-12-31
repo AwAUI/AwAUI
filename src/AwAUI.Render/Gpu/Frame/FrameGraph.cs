@@ -26,6 +26,7 @@ internal sealed class FrameGraph
     // 已由录制器证明或逐项检查过的连续纯色前缀。-1 表示已发现不兼容实例。
     int _solidPrefix;
     GpuPerspectiveQuadInstance[] _perspectiveInstances = [];
+    GpuTriangleInstance[] _triangleInstances = [];
     GpuClipShape[] _clips = new GpuClipShape[16];
 
     // 帧内目标与操作对象池（按帧游标复用，Reset 时清空全部引用避免滞留纹理 / 图集页）
@@ -59,7 +60,7 @@ internal sealed class FrameGraph
     Vector4[] _circleData = [];
     int _circleWords;
     public int CircleCount { get; private set; }
-    public int TotalInstanceCount => InstanceCount + PerspectiveInstanceCount + CircleCount;
+    public int TotalInstanceCount => InstanceCount + PerspectiveInstanceCount + TriangleInstanceCount + CircleCount;
     public ReadOnlySpan<Vector4> CircleData => _circleData.AsSpan(0, _circleWords);
 
     public Span<Vector4> BeginCircles(int capacity, Vector4 clip, Vector4 color, Vector4 radius)
@@ -97,6 +98,10 @@ internal sealed class FrameGraph
     public int PerspectiveInstanceCount { get; private set; }
 
     public ReadOnlySpan<GpuPerspectiveQuadInstance> PerspectiveInstances => new(_perspectiveInstances, 0, PerspectiveInstanceCount);
+
+    public int TriangleInstanceCount { get; private set; }
+
+    public ReadOnlySpan<GpuTriangleInstance> TriangleInstances => new(_triangleInstances, 0, TriangleInstanceCount);
 
     public int ClipShapeCount { get; private set; }
 
@@ -137,6 +142,15 @@ internal sealed class FrameGraph
             Array.Resize(ref _perspectiveInstances, Math.Max(64, _perspectiveInstances.Length * 2));
         int index = PerspectiveInstanceCount++;
         _perspectiveInstances[index] = instance;
+        return index;
+    }
+
+    public int AddTriangle(in GpuTriangleInstance instance)
+    {
+        if (TriangleInstanceCount == _triangleInstances.Length)
+            Array.Resize(ref _triangleInstances, Math.Max(64, _triangleInstances.Length * 2));
+        int index = TriangleInstanceCount++;
+        _triangleInstances[index] = instance;
         return index;
     }
 
@@ -185,6 +199,7 @@ internal sealed class FrameGraph
         InstanceCount = 0;
         _solidPrefix = 0;
         PerspectiveInstanceCount = 0;
+        TriangleInstanceCount = 0;
         _circleWords = CircleCount = 0;
         ClipShapeCount = 0;
         _needsReorder = false;
@@ -407,7 +422,7 @@ internal sealed class FrameGraph
         var ops = target.Ops;
         for (int i = 0; i < ops.Count; i++)
         {
-            if (ops[i] is not DrawFrameOp draw || draw.Pipeline is GpuPipelineKind.PerspectiveQuad or GpuPipelineKind.CircleRun or GpuPipelineKind.CapsuleRun) continue;
+            if (ops[i] is not DrawFrameOp draw || draw.Pipeline is GpuPipelineKind.PerspectiveQuad or GpuPipelineKind.CircleRun or GpuPipelineKind.CapsuleRun or GpuPipelineKind.TriangleMesh) continue;
             int start = cursor;
             int idx = draw.First;
             int remaining = draw.Count;

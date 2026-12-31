@@ -39,6 +39,12 @@ internal sealed class BitmapDependencies
                     var image = reader.GetImage(reader.Read<DrawImageCmd>());
                     (result ??= new BitmapDependencies())._images.Add((image, image.Version, image.IsDisposed));
                 }
+                else if (reader.Op == DrawOp.DrawVertices)
+                {
+                    var image = reader.GetVerticesImage(reader.Read<DrawVerticesCmd>());
+                    if (image is not null)
+                        (result ??= new BitmapDependencies())._images.Add((image, image.Version, image.IsDisposed));
+                }
                 else if (reader.Op == DrawOp.DrawDisplayList)
                 {
                     var child = reader.GetResource<DisplayList>(reader.Read<DrawDisplayListCmd>().DisplayListRef);

@@ -287,6 +287,7 @@ internal sealed partial class FrameRecorder
     readonly bool _supportsSpecializedPipelines;
     readonly bool _supportsSolidQuads;
     readonly bool _supportsPerspectiveQuad;
+    readonly bool _supportsTriangleMesh;
     readonly bool _supportsCapsuleQuad;
     readonly bool _supportsSegmentCapQuad;
     readonly bool _supportsCircleRuns;
@@ -327,6 +328,7 @@ internal sealed partial class FrameRecorder
         _supportsSpecializedPipelines = capabilities?.SupportsSpecializedPipelines ?? false;
         _supportsSolidQuads = capabilities?.SupportsSolidQuads ?? false;
         _supportsPerspectiveQuad = capabilities?.SupportsPerspectiveQuad ?? false;
+        _supportsTriangleMesh = capabilities?.SupportsTriangleMesh ?? false;
         _supportsCapsuleQuad = capabilities?.SupportsCapsuleQuad ?? false;
         _supportsSegmentCapQuad = capabilities?.SupportsSegmentCapQuad ?? false;
         _supportsCircleRuns = capabilities?.SupportsCircleRuns ?? false;
@@ -1060,6 +1062,12 @@ internal sealed partial class FrameRecorder
                 {
                     var c = reader.Read<DrawGpuSurfaceCmd>();
                     DrawGpuSurface(c, reader.GetGpuSurface(c), aa);
+                    break;
+                }
+                case DrawOp.DrawVertices:
+                {
+                    var c = reader.Read<DrawVerticesCmd>();
+                    DrawVertices(c, reader.GetVertexMesh(c), reader.GetVerticesImage(c));
                     break;
                 }
                 case DrawOp.PushLayer:

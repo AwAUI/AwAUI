@@ -29,6 +29,9 @@ internal static partial class WebGLInterop
         bool alpha, bool antialias, bool preserveDrawingBuffer,
         string perspectiveVertexSource, string perspectiveFragmentSource);
 
+    [JSImport("initTriangleMesh", ModuleName)]
+    public static partial int InitTriangleMesh(int canvasHandle, string vertexSource, string fragmentSource);
+
     /// <summary>GL_MAX_TEXTURE_SIZE；上下文不存在或已丢失时返回 0。</summary>
     [JSImport("maxTextureSize", ModuleName)]
     public static partial int MaxTextureSize(int canvasHandle);

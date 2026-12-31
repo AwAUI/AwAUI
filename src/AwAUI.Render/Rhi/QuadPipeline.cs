@@ -284,3 +284,46 @@ public struct GpuPerspectiveQuadInstance
 
     public const int SizeInBytes = 128;
 }
+
+/// <summary>
+/// <see cref="GpuPipelineKind.TriangleMesh"/> 管线的实例数据（144 字节 = 9 个 16 字节四元组，#324）。
+/// 与 <see cref="GpuQuadUniforms"/> 共用常量槽、裁剪形状槽与纹理槽（可选位图纹理绑定在 <see cref="GpuQuadUniforms.GradientTextureSlot"/> 槽 1）。
+/// 每次以 <see cref="VertexCount"/> = 3 发起 <c>DrawInstanced(3, triangleCount, first)</c>，3 顶点的 <c>TRIANGLE_STRIP</c> 即单个独立三角形，
+/// 无需改动现有 RHI 命令接口或 WebGL 协议。
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct GpuTriangleInstance
+{
+    /// <summary>顶点 0：(px, py, uTexel, vTexel)。</summary>
+    public Vector4 V0;
+
+    /// <summary>顶点 1：(px, py, uTexel, vTexel)。</summary>
+    public Vector4 V1;
+
+    /// <summary>顶点 2：(px, py, uTexel, vTexel)。</summary>
+    public Vector4 V2;
+
+    /// <summary>顶点 0 预乘颜色（已乘全局 Tint）：(r, g, b, a)。</summary>
+    public Vector4 C0;
+
+    /// <summary>顶点 1 预乘颜色（已乘全局 Tint）：(r, g, b, a)。</summary>
+    public Vector4 C1;
+
+    /// <summary>顶点 2 预乘颜色（已乘全局 Tint）：(r, g, b, a)。</summary>
+    public Vector4 C2;
+
+    /// <summary>纹理有效纹素下标钳制范围：(x0, y0, x1, y1)。无纹理时为 0。</summary>
+    public Vector4 TexClamp;
+
+    /// <summary>裁剪参数（与 <see cref="GpuQuadInstance.Clip"/> 语义一致）：xy = 蒙版偏移，z ≠ 0 启用蒙版，w ≠ 0 为解析裁剪形状索引。</summary>
+    public Vector4 Clip;
+
+    /// <summary>
+    /// 绘制参数：x = 不透明度（0..1）；y = 0 表示固定功能 SrcOver，否则为 (int)BlendMode + 1（读目标混合）；
+    /// z = 标志位（bit0: 1=启用纹理采样；bit1: 1=双线性/0=最近邻）；w = 保留（0）。
+    /// </summary>
+    public Vector4 Params;
+
+    public const int SizeInBytes = 144;
+    public const int VertexCount = 3;
+}

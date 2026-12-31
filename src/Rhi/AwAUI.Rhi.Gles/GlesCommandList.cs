@@ -34,6 +34,7 @@ internal sealed class GlesCommandList : GpuCommandList
     int _glCapacity;
     int _vertexArray;
     int _perspectiveVertexArray;
+    int _triangleMeshVertexArray;
     int _clipTexture;
     int _clipTextureHeight;
     int _uniformBufferOffset;
@@ -48,6 +49,8 @@ internal sealed class GlesCommandList : GpuCommandList
     int _lastAttribOffset = -1;
     int _lastPerspectiveAttribBuffer;
     int _lastPerspectiveAttribOffset = -1;
+    int _lastTriangleAttribBuffer;
+    int _lastTriangleAttribOffset = -1;
     int _boundVao;
     int _boundProgram;
     GpuPipelineKind _boundPipelineKind;
@@ -115,6 +118,8 @@ internal sealed class GlesCommandList : GpuCommandList
         _lastAttribOffset = -1;
         _lastPerspectiveAttribBuffer = 0;
         _lastPerspectiveAttribOffset = -1;
+        _lastTriangleAttribBuffer = 0;
+        _lastTriangleAttribOffset = -1;
         _boundVao = 0;
         _boundProgram = 0;
         _boundPipelineKind = GpuPipelineKind.Quad;
@@ -748,6 +753,29 @@ internal sealed class GlesCommandList : GpuCommandList
             }
             return;
         }
+        if (_boundPipelineKind == GpuPipelineKind.TriangleMesh)
+        {
+            EnsureTriangleMeshVertexArray();
+            if (_boundVao != _triangleMeshVertexArray)
+            {
+                _gl.BindVertexArray(_triangleMeshVertexArray);
+                _boundVao = _triangleMeshVertexArray;
+            }
+            int tOffset = GlesCoordinates.FirstInstanceByteOffset(_instanceRange.Offset, firstInstance, GlesShaders.TriangleMeshInstanceStride);
+            if (_lastTriangleAttribBuffer != _glBuffer || _lastTriangleAttribOffset != tOffset)
+            {
+                _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
+                int stride = GlesShaders.TriangleMeshInstanceStride;
+                unsafe
+                {
+                    for (uint location = 0; location < GlesShaders.TriangleMeshInstanceAttributeCount; location++)
+                        _gl.VertexAttribPointer(location, 4, GL_FLOAT, 0, stride, (IntPtr)(tOffset + (int)location * 16));
+                }
+                _lastTriangleAttribBuffer = _glBuffer;
+                _lastTriangleAttribOffset = tOffset;
+            }
+            return;
+        }
         EnsureVertexArray();
         if (_boundVao != _vertexArray)
         {
@@ -799,6 +827,23 @@ internal sealed class GlesCommandList : GpuCommandList
         }
         _lastPerspectiveAttribBuffer = 0;
         _lastPerspectiveAttribOffset = -1;
+        _lastTriangleAttribBuffer = 0;
+        _lastTriangleAttribOffset = -1;
+    }
+
+    void EnsureTriangleMeshVertexArray()
+    {
+        if (_triangleMeshVertexArray != 0) return;
+        _gl.GenVertexArrays(1, out _triangleMeshVertexArray);
+        _gl.BindVertexArray(_triangleMeshVertexArray);
+        _boundVao = _triangleMeshVertexArray;
+        for (uint location = 0; location < GlesShaders.TriangleMeshInstanceAttributeCount; location++)
+        {
+            _gl.EnableVertexAttribArray(location);
+            _gl.VertexAttribDivisor(location, 1);
+        }
+        _lastTriangleAttribBuffer = 0;
+        _lastTriangleAttribOffset = -1;
     }
 
     internal void SetActiveTexture(uint unit)
@@ -989,6 +1034,12 @@ internal sealed class GlesCommandList : GpuCommandList
             _gl.DeleteVertexArrays(1, ref vao);
             _perspectiveVertexArray = 0;
         }
+        if (_triangleMeshVertexArray != 0)
+        {
+            int vao = _triangleMeshVertexArray;
+            _gl.DeleteVertexArrays(1, ref vao);
+            _triangleMeshVertexArray = 0;
+        }
         if (_glBuffer != 0)
         {
             int buffer = _glBuffer;
@@ -1055,7 +1106,8 @@ internal sealed class GlesRenderPass : GpuRenderPass
     {
         ThrowIfEnded();
         if (kind is not (GpuPipelineKind.Quad or GpuPipelineKind.QuadFast or GpuPipelineKind.QuadFilter
-            or GpuPipelineKind.QuadGlass or GpuPipelineKind.QuadFramebufferFetch or GpuPipelineKind.PerspectiveQuad))
+            or GpuPipelineKind.QuadGlass or GpuPipelineKind.QuadFramebufferFetch or GpuPipelineKind.PerspectiveQuad
+            or GpuPipelineKind.TriangleMesh))
             throw new NotSupportedException($"The GLES backend does not implement the {kind} pipeline.");
         _owner.UsePipeline(kind, blend);
     }

@@ -1060,4 +1060,130 @@ void main()
     fragColor = d + (r - d) * cov;
 }
 """;
+
+    public const string TriangleMeshVertexSource = """
+#version 300 es
+precision highp float;
+precision highp int;
+
+// GpuTriangleInstance（144 字节）的字段，按 16 字节步长作为实例属性（每实例 9 个 vec4，#324）
+layout(location = 0) in vec4 a_v0;
+layout(location = 1) in vec4 a_v1;
+layout(location = 2) in vec4 a_v2;
+layout(location = 3) in vec4 a_c0;
+layout(location = 4) in vec4 a_c1;
+layout(location = 5) in vec4 a_c2;
+layout(location = 6) in vec4 a_texClamp;
+layout(location = 7) in vec4 a_clip;
+layout(location = 8) in vec4 a_params;
+
+uniform vec4 u_target;
+uniform float u_flipY;
+
+out vec4 v_color;
+out vec2 v_uv;
+flat out vec4 v_texClamp;
+flat out vec4 v_clip;
+flat out vec4 v_params;
+
+void main()
+{
+    int vid = gl_VertexID;
+    vec4 v;
+    vec4 c;
+    if (vid == 0) { v = a_v0; c = a_c0; }
+    else if (vid == 1) { v = a_v1; c = a_c1; }
+    else { v = a_v2; c = a_c2; }
+    float clipX = (v.x - u_target.x) * u_target.z - 1.0;
+    float clipY = (v.y - u_target.y) * u_target.w - 1.0;
+    if (u_flipY != 0.0) clipY = -clipY;
+    gl_Position = vec4(clipX, clipY, 0.0, 1.0);
+    v_color = c;
+    v_uv = v.zw;
+    v_texClamp = a_texClamp;
+    v_clip = a_clip;
+    v_params = a_params;
+}
+""";
+
+    public static string TriangleMeshFragmentSource { get; } = BuildTriangleMeshFragmentSource();
+
+    static string BuildTriangleMeshFragmentSource()
+    {
+        const string oldHeader = """
+uniform highp sampler2D u_coverage;  // 槽位 0
+uniform highp sampler2D u_clip;      // 槽位 2
+uniform highp sampler2D u_dstTex;    // 槽位 3
+uniform highp sampler2D u_clips;     // 槽位 4：GpuClipShape 数组（4 × N 的 RGBA32F）
+
+in vec2 v_uv;
+in vec2 v_edge;
+""";
+        const string newHeader = """
+uniform highp sampler2D u_lut;       // 槽位 1
+uniform highp sampler2D u_clip;      // 槽位 2
+uniform highp sampler2D u_dstTex;    // 槽位 3
+uniform highp sampler2D u_clips;     // 槽位 4：GpuClipShape 数组（4 × N 的 RGBA32F）
+
+in vec4 v_color;
+in vec2 v_uv;
+""";
+        int mainIdx = PerspectiveFragmentSource.IndexOf("void main()", System.StringComparison.Ordinal);
+        string prefix = PerspectiveFragmentSource[..mainIdx].Replace(oldHeader, newHeader, System.StringComparison.Ordinal);
+        const string newMain = """
+void main()
+{
+    float fy = u_flipY != 0.0 ? u_targetSize.y - gl_FragCoord.y : gl_FragCoord.y;
+    vec2 p = u_target.xy + vec2(gl_FragCoord.x, fy);
+    ivec2 ip = ivec2(floor(p));
+
+    uint flags = uint(v_params.z + 0.5);
+    vec4 src = v_color;
+    if ((flags & 1u) != 0u) {
+        vec2 lo = v_texClamp.xy, hi = v_texClamp.zw;
+        vec4 texel;
+        if ((flags & 2u) == 0u) {
+            texel = texelFetch(u_lut, ivec2(clamp(floor(v_uv), lo, hi)), 0);
+        } else {
+            vec2 f = v_uv - 0.5;
+            vec2 i0 = floor(f);
+            vec2 t = clamp(f - i0, 0.0, 1.0);
+            ivec2 a = ivec2(clamp(i0, lo, hi));
+            ivec2 b = ivec2(clamp(i0 + 1.0, lo, hi));
+            vec4 c00 = texelFetch(u_lut, ivec2(a.x, a.y), 0);
+            vec4 c10 = texelFetch(u_lut, ivec2(b.x, a.y), 0);
+            vec4 c01 = texelFetch(u_lut, ivec2(a.x, b.y), 0);
+            vec4 c11 = texelFetch(u_lut, ivec2(b.x, b.y), 0);
+            vec4 top = c00 + (c10 - c00) * t.x;
+            vec4 bottom = c01 + (c11 - c01) * t.x;
+            texel = top + (bottom - top) * t.y;
+        }
+        src *= texel;
+    }
+    src = clamp(src, vec4(0.0), vec4(1.0));
+
+    float cov = v_params.x;
+    if (v_clip.z != 0.0) cov *= texelFetch(u_clip, ip + ivec2(v_clip.xy), 0).r;
+    if (v_clip.w != 0.0) {
+        int idx = int(v_clip.w) - 1;
+        vec4 cRect = texelFetch(u_clips, ivec2(0, idx), 0);
+        vec4 cRadiiX = texelFetch(u_clips, ivec2(1, idx), 0);
+        vec4 cRadiiY = texelFetch(u_clips, ivec2(2, idx), 0);
+        vec4 cFlags = texelFetch(u_clips, ivec2(3, idx), 0);
+        float cc = roundRectCoverage(cRect, cRadiiX, cRadiiY, p);
+        cov *= cFlags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+
+    uint blend = uint(v_params.y + 0.5);
+    if (blend == 0u) {
+        fragColor = src * cov;
+        return;
+    }
+    vec4 d = texelFetch(u_dstTex, ip - ivec2(u_dst.xy), 0);
+    vec4 r = blendModes(src, d, blend - 1u);
+    fragColor = d + (r - d) * cov;
+}
+""";
+        return prefix + newMain;
+    }
 }

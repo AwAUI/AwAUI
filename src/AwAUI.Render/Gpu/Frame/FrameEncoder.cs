@@ -26,6 +26,7 @@ internal sealed class FrameEncoder : IDisposable
     GpuCommandList _commands = null!;
     GpuBufferRange _instances;
     GpuBufferRange _perspectiveInstances;
+    GpuBufferRange _triangleInstances;
     GpuBufferRange _circleInstances;
     GpuBufferRange _clipShapes;
     GpuPipelineKind _fastPipeline;
@@ -96,13 +97,17 @@ internal sealed class FrameEncoder : IDisposable
         var perspectiveInstances = MemoryMarshal.AsBytes(graph.PerspectiveInstances);
         _perspectiveInstances = perspectiveInstances.Length > 0 ? commands.Upload(perspectiveInstances) : default;
         uploaded += perspectiveInstances.Length;
+        var triangleInstances = MemoryMarshal.AsBytes(graph.TriangleInstances);
+        _triangleInstances = triangleInstances.Length > 0 ? commands.Upload(triangleInstances) : default;
+        uploaded += triangleInstances.Length;
         // 着色器只在实例引用时读裁剪形状数组，但槽位必须绑定：没有形状时绑定实例缓冲
         var clips = MemoryMarshal.AsBytes(graph.ClipShapes);
         var circles = MemoryMarshal.AsBytes(graph.CircleData);
         _circleInstances = circles.IsEmpty ? default : commands.Upload(circles);
         uploaded += circles.Length;
         var fallbackBuffer = _instances.Buffer is not null ? _instances
-            : _perspectiveInstances.Buffer is not null ? _perspectiveInstances : _circleInstances;
+            : _perspectiveInstances.Buffer is not null ? _perspectiveInstances
+            : _triangleInstances.Buffer is not null ? _triangleInstances : _circleInstances;
         _clipShapes = clips.Length > 0 ? commands.Upload(clips) : fallbackBuffer;
         uploaded += clips.Length;
         UploadBytes = uploaded;
@@ -407,11 +412,18 @@ internal sealed class FrameEncoder : IDisposable
                     {
                         GpuPipelineKind.PerspectiveQuad => 2,
                         GpuPipelineKind.CircleRun or GpuPipelineKind.CapsuleRun => 3,
+                        GpuPipelineKind.TriangleMesh => 4,
                         _ => 1,
                     };
                     if (st.BoundInstanceKind != wantBuffer)
                     {
-                        var range = wantBuffer switch { 2 => _perspectiveInstances, 3 => _circleInstances, _ => _instances };
+                        var range = wantBuffer switch
+                        {
+                            2 => _perspectiveInstances,
+                            3 => _circleInstances,
+                            4 => _triangleInstances,
+                            _ => _instances,
+                        };
                         if (range.Buffer is not null) pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
                         st.BoundInstanceKind = wantBuffer;
                     }
@@ -435,7 +447,10 @@ internal sealed class FrameEncoder : IDisposable
                         st.DstOrigin = dstOrigin;
                         st.HasUniforms = true;
                     }
-                    pass.DrawInstanced(GpuQuadUniforms.VertexCount, draw.Count, draw.First);
+                    int vertexCount = draw.Pipeline == GpuPipelineKind.TriangleMesh
+                        ? GpuTriangleInstance.VertexCount
+                        : GpuQuadUniforms.VertexCount;
+                    pass.DrawInstanced(vertexCount, draw.Count, draw.First);
                     DrawCalls++;
 
                     // 图层的合成（或滤镜的最后一次读取）已经编码：纹理可以给后面的图层复用

@@ -38,6 +38,11 @@ internal static class GlesShaders
 
     public const int PerspectiveInstanceAttributeCount = 8;
 
+    /// <summary><see cref="GpuPipelineKind.TriangleMesh"/> 实例数据的字节大小与顶点属性数量（9 × vec4 = 144 字节，#324）。</summary>
+    public const int TriangleMeshInstanceStride = GpuTriangleInstance.SizeInBytes;
+
+    public const int TriangleMeshInstanceAttributeCount = 9;
+
     /// <summary>每个 <see cref="GpuClipShape"/> 在裁剪形状纹理里占用的纹素列数（64 字节 = 4 个 RGBA32F 纹素）。</summary>
     public const int ClipShapeTexels = 4;
 
@@ -1938,11 +1943,146 @@ void main()
                 vertex = PerspectiveVertexSource;
                 fragment = PerspectiveFragmentSource;
                 return true;
+            case GpuPipelineKind.TriangleMesh:
+                vertex = TriangleMeshVertexSource;
+                fragment = TriangleMeshFragmentSource;
+                return true;
             default:
                 vertex = string.Empty;
                 fragment = string.Empty;
                 return false;
         }
+    }
+
+    public const string TriangleMeshVertexSource = """
+#version 300 es
+precision highp float;
+precision highp int;
+
+layout(std140) uniform QuadUniforms {
+    vec4 target;
+    vec4 dst;
+} u;
+
+layout(location = 0) in vec4 aV0;
+layout(location = 1) in vec4 aV1;
+layout(location = 2) in vec4 aV2;
+layout(location = 3) in vec4 aC0;
+layout(location = 4) in vec4 aC1;
+layout(location = 5) in vec4 aC2;
+layout(location = 6) in vec4 aTexClamp;
+layout(location = 7) in vec4 aClip;
+layout(location = 8) in vec4 aParams;
+
+out vec4 vColor;
+out vec2 vUv;
+out float vLogicalY;
+flat out vec4 vTexClamp;
+flat out vec4 vClip;
+flat out vec4 vParams;
+
+void main()
+{
+    int vid = gl_VertexID;
+    vec4 v;
+    vec4 c;
+    if (vid == 0) { v = aV0; c = aC0; }
+    else if (vid == 1) { v = aV1; c = aC1; }
+    else { v = aV2; c = aC2; }
+    float clipY = u.target.w < 0.0
+        ? (1.0 + (v.y - u.target.y) * u.target.w)
+        : ((v.y - u.target.y) * u.target.w - 1.0);
+    gl_Position = vec4((v.x - u.target.x) * u.target.z - 1.0, clipY, 0.0, 1.0);
+    vColor = c;
+    vUv = v.zw;
+    vLogicalY = v.y;
+    vTexClamp = aTexClamp;
+    vClip = aClip;
+    vParams = aParams;
+}
+""";
+
+    public static string TriangleMeshFragmentSource { get; } = BuildTriangleMeshFragmentSource();
+
+    static string BuildTriangleMeshFragmentSource()
+    {
+        const string oldHeader = """
+uniform sampler2D coverageTex;
+uniform sampler2D clipTex;
+uniform sampler2D dstTex;
+uniform sampler2D clipShapesTex;
+
+in vec2 vUv;
+in vec2 vEdge;
+in float vLogicalYw;
+""";
+        const string newHeader = """
+uniform sampler2D lutTex;
+uniform sampler2D clipTex;
+uniform sampler2D dstTex;
+uniform sampler2D clipShapesTex;
+
+in vec4 vColor;
+in vec2 vUv;
+in float vLogicalY;
+""";
+        int mainIdx = PerspectiveFragmentSource.IndexOf("void main()", StringComparison.Ordinal);
+        string prefix = PerspectiveFragmentSource[..mainIdx].Replace(oldHeader, newHeader, StringComparison.Ordinal);
+        const string newMain = """
+void main()
+{
+    vec2 p = vec2(gl_FragCoord.x + u.target.x, floor(vLogicalY) + 0.5);
+    ivec2 ip = ivec2(floor(p));
+
+    uint flags = uint(vParams.z + 0.5);
+    vec4 src = vColor;
+    if ((flags & 1u) != 0u) {
+        vec2 lo = vTexClamp.xy;
+        vec2 hi = vTexClamp.zw;
+        vec4 texel;
+        if ((flags & 2u) == 0u) {
+            texel = readTex(lutTex, ivec2(clamp(floor(vUv), lo, hi)));
+        } else {
+            vec2 f = vUv - vec2(0.5);
+            vec2 i0 = floor(f);
+            vec2 t = clamp(f - i0, 0.0, 1.0);
+            ivec2 a = ivec2(clamp(i0, lo, hi));
+            ivec2 b = ivec2(clamp(i0 + vec2(1.0), lo, hi));
+            vec4 c00 = readTex(lutTex, ivec2(a.x, a.y));
+            vec4 c10 = readTex(lutTex, ivec2(b.x, a.y));
+            vec4 c01 = readTex(lutTex, ivec2(a.x, b.y));
+            vec4 c11 = readTex(lutTex, ivec2(b.x, b.y));
+            vec4 topRow = c00 + (c10 - c00) * t.x;
+            vec4 bottomRow = c01 + (c11 - c01) * t.x;
+            texel = topRow + (bottomRow - topRow) * t.y;
+        }
+        src *= texel;
+    }
+    src = clamp(src, vec4(0.0), vec4(1.0));
+
+    float cov = vParams.x;
+    if (vClip.z != 0.0) cov *= readTex(clipTex, ip + ivec2(vClip.xy)).r;
+    if (vClip.w != 0.0) {
+        int clipIndex = int(vClip.w) - 1;
+        vec4 cRect = readClipShape(clipIndex, 0);
+        vec4 cRadiiX = readClipShape(clipIndex, 1);
+        vec4 cRadiiY = readClipShape(clipIndex, 2);
+        vec4 cFlags = readClipShape(clipIndex, 3);
+        float cc = roundRectCoverage(cRect, cRadiiX, cRadiiY, p);
+        cov *= cFlags.x != 0.0 ? (cc >= 0.5 ? 1.0 : 0.0) : cc;
+    }
+
+    uint blend = uint(vParams.y + 0.5);
+    if (blend == 0u) {
+        fragColor = src * cov;
+        return;
+    }
+    vec4 d = readTex(dstTex, ip - ivec2(u.dst.xy));
+    vec4 r = blendModes(src, d, blend - 1u);
+    fragColor = d + (r - d) * cov;
+}
+""";
+        return prefix + newMain;
     }
 
     /// <summary>当前支持的全部管线种类（测试据此检查完整性）。</summary>
@@ -1954,6 +2094,7 @@ void main()
         GpuPipelineKind.QuadGlass,
         GpuPipelineKind.QuadFramebufferFetch,
         GpuPipelineKind.PerspectiveQuad,
+        GpuPipelineKind.TriangleMesh,
     };
 
     /// <summary>顶点属性个数（<see cref="InstanceAttributeCount"/> 是实例结构体的字段数，二者相同）。</summary>

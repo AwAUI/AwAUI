@@ -492,6 +492,12 @@ internal sealed class D3D11RenderPass : GpuRenderPass
                 Com.PSSetShader(context, _device.PerspectivePixelShader);
                 _instanceWords = D3D11Shaders.PerspectiveInstanceWords;
             }
+            else if (kind == GpuPipelineKind.TriangleMesh)
+            {
+                Com.VSSetShader(context, _device.TriangleMeshVertexShader);
+                Com.PSSetShader(context, _device.TriangleMeshPixelShader);
+                _instanceWords = D3D11Shaders.TriangleMeshInstanceWords;
+            }
             else
             {
                 throw new ArgumentOutOfRangeException(nameof(kind));

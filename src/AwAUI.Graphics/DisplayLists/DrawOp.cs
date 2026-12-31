@@ -44,6 +44,7 @@ public enum DrawOp : byte
     DrawTextDecoration = 37,    // 保留
     DrawBackdrop = 38,          // DrawBackdropCmd，Filter 在资源表中（FormatVersion 2）
     DrawGpuSurface = 39,        // DrawGpuSurfaceCmd，GpuSurface 在资源表中（design/33 D64）
+    DrawVertices = 40,          // DrawVerticesCmd，VertexMesh 与可选 Bitmap 在资源表中（#324）
 
     // 分组
     PushLayer = 48,
