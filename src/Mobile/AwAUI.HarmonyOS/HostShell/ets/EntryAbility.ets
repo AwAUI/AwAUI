@@ -601,6 +601,37 @@ export default class EntryAbility extends UIAbility {
     awaui.notifyConfigChanged(prefersDark, fontScale, false, false);
   }
 
+  private async clipboardRequest(operation: string, value: string): Promise<string | null> {
+    const board = pasteboard.getSystemPasteboard();
+    if (operation === 'readText' || operation === 'readHtml') {
+      const data = await board.getData();
+      const html = operation === 'readHtml';
+      if (!data.hasType(html ? pasteboard.MIMETYPE_TEXT_HTML : pasteboard.MIMETYPE_TEXT_PLAIN)) {
+        return null;
+      }
+      const text = html ? data.getPrimaryHtml() : data.getPrimaryText();
+      // 截断时不能切开 UTF-16 代理对。
+      const limit = 1 << 24;
+      if (text.length <= limit) { return text; }
+      const last = text.charCodeAt(limit - 1);
+      return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+    }
+    if (operation === 'clear') {
+      await board.clearData();
+    } else if (operation === 'writeText') {
+      await board.setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value));
+    } else if (operation === 'writeHtml') {
+      const record = pasteboard.createRecord(pasteboard.MIMETYPE_TEXT_HTML, value);
+      const plain = (await StyledString.fromHtml(value)).getString();
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, plain);
+      data.addRecord(record);
+      await board.setData(data);
+    } else {
+      return null;
+    }
+    return '';
+  }
+
   private pickerRequest: number = 0;
 
   private async pickDocuments(kind: string, filters: string, multiple: boolean, suggestedName: string = ''): Promise<void> {
@@ -823,6 +854,13 @@ export default class EntryAbility extends UIAbility {
           );
         } catch {
         }
+      },
+      hostRequest: (id: number, operation: string, value: string) => {
+        this.clipboardRequest(operation, value).then((result: string | null) => {
+          awaui.onHostRequestResult(id, result);
+        }, () => {
+          awaui.onHostRequestResult(id, null);
+        });
       },
       setClipboard: (text: string) => {
         try {

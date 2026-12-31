@@ -60,6 +60,8 @@ export interface HostHandlers {
   activateWindow: () => void;
   applySystemBars: (statusStyle: number, navStyle: number, statusVisible: boolean, navVisible: boolean) => void;
   performHaptics: (kind: number) => void;
+  /** 使用请求号匹配异步操作，结果经 onHostRequestResult 回传。 */
+  hostRequest?: (requestId: number, operation: string, value: string) => void;
   setClipboard: (text: string) => void;
   /** 读取系统剪贴板后必须调用 onClipboardText 回传（读取失败或没有文本时传 null）。 */
   getClipboard: () => void;
@@ -136,6 +138,7 @@ export const onNotificationPermissionResult: (requestId: number, status: number)
 export const onNotificationActivated: (nativeId: number, id: string, action: string, payload: string) => boolean;
 export const onNotificationDismissed: (nativeId: number, reason: number) => boolean;
 export const onMessageBoxResult: (requestId: number, buttonIndex: number) => boolean;
+export const onHostRequestResult: (requestId: number, result: string | null) => boolean;
 export const onClipboardText: (text: string | null) => boolean;
 
 /** 同步领取当前选择请求的编号，无请求时为 0。 */

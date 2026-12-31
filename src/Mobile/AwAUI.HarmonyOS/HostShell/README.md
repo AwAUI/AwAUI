@@ -103,12 +103,18 @@ ArkTS → C#：`onMessageBoxResult(requestId, buttonIndex)` → `awaui_ohos_mess
 - `showDialog` 没有关闭接口：C# `CancellationToken` 取消时等待立即以取消结束，对话框留到用户关闭，之后的回传被忽略。
 - 消息框显示在主窗口（`mainWin`）上；主窗口尚未创建时 `showMessageBox` 返回 false，C# 侧结果为 `Unsupported`。
 
-## 剪贴板读取
+## 剪贴板
 
-`RequestClipboardText()` 让 ArkTS `getClipboard` 读取 `pasteboard`，结果经 NAPI `onClipboardText(text | null)` →
-`awaui_ohos_clipboard_text_result(utf8, len, hasText)` 回传（`hasText` 为 0 表示没有文本或读取失败）。并发读取合并为一次；
-宿主 5 秒内没有回传时 C# 侧按 `null` 结束（兼容没有实现回传的旧宿主）。鸿蒙 API 12 起读取系统剪贴板需要受限权限
-`ohos.permission.READ_PASTEBOARD`（模板没有声明），没有权限时 `getData` 被拒绝，读取结果为 `null`；写入不需要权限。
+默认宿主通过 `hostRequest(id, operation, value)` 访问系统剪贴板。调用 `awaui.onHostRequestResult(id, result)`
+时传入原请求号，读取成功返回文本，写入或清空成功返回空字符串，失败或没有对应格式时返回 `null`。
+同一格式的并发读取合并为一次，文本与 HTML 分别处理。超时（默认 5 秒）的请求会被移除，迟到的结果不影响后续读取。
+HTML 写入同时保存原始片段和用 `StyledString.fromHtml` 提取的纯文本。写入及清空都等待系统操作完成。
+
+模板未声明受限的 `ohos.permission.READ_PASTEBOARD` 权限，系统拒绝读取时返回 `null`。
+只实现 `RequestClipboardText` 的自定义宿主仍经 `awaui_ohos_clipboard_text_result` 返回文本。
+这个接口没有请求号，超时后需要等原回调返回才能再发起读取。新宿主请使用带请求号的接口。
+
+## 文件和目录选择器
 
 文件和目录选择器复用回调表中的 `OpenFiles`、`SaveFile`、`OpenFolder`。自定义宿主在回调内同步调用
 `awaui.beginFilePicker()` 领取请求号，再调用系统选择器。选中后用 `fileUri.FileUri` 取得本地路径，
