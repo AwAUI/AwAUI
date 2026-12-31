@@ -2,6 +2,20 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.4.1] - 2026-12-31
+
+### 修复
+
+- **窗口启动闪白**：`AwApp.CreateHost` 和 `AwAppBuilder.CreateHost` 在显示窗口前完成根组件挂载，避免同步绘制时只显示白色背景。macOS Metal 在首次显示前收到尺寸或缩放变化时仍更新视口，但保留首帧请求，等窗口显示时再绘制内容。
+- **Windows 无边框窗口缩放（#341）**：恢复通过非客户区鼠标按下和系统缩放命令调整窗口大小的能力。
+- **DataGrid / TreeDataGrid（#342、#343）**：按比例分配列宽时为经典垂直滚动条留出空间，避免出现多余的水平滚动条。
+
+### 新特性
+
+- **浏览器与模板（#316）**：浏览器包支持 `net10.0-netwasm`，新增 NetWasm 项目模板和 CLI 交互式创建选项。
+- **图形绘制（#324）**：软件渲染和五个 GPU 后端支持 `DrawingContext.DrawVertices`。
+- **视频合成（#339）**：新增可选的 `MediaPresentationMode.Composited`，支持将视频帧与应用界面一起绘制；默认仍使用原生覆盖模式。
+
 ## [0.4.0] - 2026-12-31
 
 AwAUI 0.4.0 正式版发布。本版本清理并统一了一批早期兼容属性与已弃用入口（详见下方破坏性变更与 [0.3 → 0.4 迁移指南](docs/migration-0.4.md)），带来文件选择/富文本粘贴与拖拽排序、`.awaui` 标记语言增强（`@ref` 组件引用、容器辅助标签、链接文件与祖先 `_Imports.awaui` 自动发现）、IDE F7 视图切换与 Rider 原生格式化、Win32 DirectComposition 透明 WebView2 托管，以及覆盖 macOS/Metal 启动内存与绘制批处理、CSS/Flex 布局、文本、响应式绑定、DataGrid 与 Browser/WebGL 滚动的全栈性能优化。

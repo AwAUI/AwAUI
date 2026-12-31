@@ -7,7 +7,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
-    <Version>0.4.0</Version>
+    <Version>0.4.1</Version>
     <!-- 模板中默认引用的推荐组件库 AwA.Arc（NuGet 包 AwAUI.Arc）版本，独立于 AwAUI 版本线 -->
     <AwAUIArcVersion>0.3.11</AwAUIArcVersion>
     <!-- NetWasm 浏览器 AOT 工具链 SDK 版本，供浏览器多目标包与项目模板共用 -->
