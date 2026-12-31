@@ -71,6 +71,96 @@ public class FormContextTests
         Assert.False(form.IsValidating);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reset_abandons_a_submission_still_validating(bool honoursCancellation)
+    {
+        var form = new FormContext();
+        var gate = new TaskCompletionSource<string?>();
+        int laterRuns = 0, callbacks = 0;
+        form.Submitted = _ => callbacks++;
+        form.SubmitFailed = _ => callbacks++;
+        form.SubmitSucceeded = _ => callbacks++;
+        FormFieldRegistration Field(string name, Func<object?, CancellationToken, Task<string?>> validator) => new()
+        {
+            Name = name,
+            InitialValue = 5,
+            AsyncValidators = [new AsyncFormValidator(validator)],
+        };
+        form.Register(Field("amount", (_, ct) => honoursCancellation ? gate.Task.WaitAsync(ct) : gate.Task));
+        form.Register(Field("later", (_, _) => { laterRuns++; return Task.FromResult<string?>("Late error."); }));
+        form.SetValue("amount", 10);
+
+        var submit = form.SubmitAsync();
+        Assert.True(form.IsValidating);
+        form.Reset();
+        Assert.False(form.IsValidating);
+        gate.TrySetResult("Late error.");
+
+        Assert.False(await submit);
+        Assert.False(form.HasErrors);
+        Assert.False(form.IsSubmitted);
+        Assert.False(form.IsValidating);
+        Assert.Equal(5, form.GetValue("amount"));
+        Assert.Equal(0, laterRuns);
+        Assert.Equal(0, callbacks);
+    }
+
+    [Fact]
+    public async Task Late_validation_does_not_take_the_focus_back_after_reset()
+    {
+        var form = new FormContext();
+        var gate = new TaskCompletionSource<string?>();
+        var h = new UIHarness(() => new Div
+        {
+            Children =
+            [
+                new Form
+                {
+                    Context = form,
+                    Children =
+                    [
+                        new TextBox { Id = "email", Name = "email", AsyncValidators = [(_, _) => gate.Task] },
+                    ],
+                },
+                new Button { Id = "other", Children = ["Other"] },
+            ],
+        });
+        var submit = form.SubmitAsync();
+        form.Reset();
+        h.ById("other").Focus();
+        gate.SetResult("The address is taken.");
+        Assert.False(await submit);
+        h.Frame();
+        Assert.True(h.ById("other").IsFocused);
+        Assert.Null(form.GetError("email"));
+    }
+
+    [Fact]
+    public async Task Validation_started_after_reset_still_counts()
+    {
+        var form = new FormContext();
+        var gates = new Queue<TaskCompletionSource<string?>>([new(), new()]);
+        var (first, second) = (gates.First(), gates.Last());
+        form.Register(new FormFieldRegistration
+        {
+            Name = "user",
+            InitialValue = "a",
+            AsyncValidators = [(_, _) => gates.Dequeue().Task],
+        });
+        var old = form.SubmitAsync();
+        form.Reset();
+        var current = form.SubmitAsync();
+        first.SetResult("Old error.");
+        Assert.False(await old);
+        Assert.True(form.IsValidating);
+        Assert.Null(form.GetError("user"));
+        second.SetResult("New error.");
+        Assert.False(await current);
+        Assert.Equal("New error.", form.GetError("user"));
+    }
+
     [Fact]
     public void Synchronous_submit_rejects_async_validators()
     {

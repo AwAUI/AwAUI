@@ -21,6 +21,7 @@ public sealed class FormContext
     readonly Dictionary<string, FormFieldState> _fields = new(StringComparer.Ordinal);
     readonly List<string> _order = new();
     readonly State<long> _revision = new(0L);
+    int _resetVersion;
 
     /// <summary>Invoked after every completed submission, on success and on failure.</summary>
     public Action<FormContext>? Submitted { get; set; }
@@ -228,15 +229,28 @@ public sealed class FormContext
         return task.GetAwaiter().GetResult();
     }
 
-    /// <summary>Validates every registered field in registration order. Returns <c>true</c> when there are no errors.</summary>
+    /// <summary>
+    /// Validates every registered field in registration order. Returns <c>true</c> when there are no errors, and
+    /// <c>false</c> when <see cref="Reset"/> abandoned the validation.
+    /// </summary>
     public async Task<bool> ValidateAsync(CancellationToken cancellationToken = default)
     {
         bool valid = true;
+        int resetVersion = _resetVersion;
         var names = _order.ToArray();
         for (int i = 0; i < names.Length; i++)
         {
             if (!_fields.ContainsKey(names[i])) continue;
-            string? error = await ValidateFieldAsync(names[i], cancellationToken).ConfigureAwait(false);
+            string? error;
+            try
+            {
+                error = await ValidateFieldAsync(names[i], cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (resetVersion != _resetVersion && !cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            if (resetVersion != _resetVersion) return false;
             if (error is not null) valid = false;
         }
         return valid && ErrorCount == 0;
@@ -257,13 +271,16 @@ public sealed class FormContext
 
     /// <summary>
     /// Marks every field submitted, validates, focuses the first invalid field, and invokes the submission callbacks.
-    /// Returns <c>true</c> when the form is valid.
+    /// Returns <c>true</c> when the form is valid. When <see cref="Reset"/> runs before the validation ends, the
+    /// submission is abandoned: it returns <c>false</c> without moving the focus or invoking the callbacks.
     /// </summary>
     public async Task<bool> SubmitAsync(CancellationToken cancellationToken = default)
     {
+        int resetVersion = _resetVersion;
         IsSubmitted = true;
         foreach (var field in _fields.Values) field.IsSubmitted = true;
         bool valid = await ValidateAsync(cancellationToken).ConfigureAwait(false);
+        if (resetVersion != _resetVersion) return false;
         if (!valid) FocusFirstError();
         Bump();
         Submitted?.Invoke(this);
@@ -289,11 +306,21 @@ public sealed class FormContext
         Bump();
     }
 
-    /// <summary>Restores the initial values, writes them back to owners, and clears errors and the submitted flag.</summary>
+    /// <summary>
+    /// Restores the initial values, writes them back to owners, and clears errors and the submitted flag. Validations
+    /// and submissions still in progress are cancelled, and their late results are ignored.
+    /// </summary>
     public void Reset()
     {
+        _resetVersion++;
+        List<CancellationTokenSource>? pending = null;
         foreach (var field in _fields.Values)
         {
+            field.ValidationVersion++;
+            if (field.ValidationCts is { } cts) (pending ??= new List<CancellationTokenSource>()).Add(cts);
+            field.ValidationCts = null;
+            field.ValidationTask = null;
+            field.IsValidating = false;
             field.ValueSetter?.Invoke(field.InitialValue);
             field.Value = field.InitialValue;
             field.Error = null;
@@ -302,6 +329,9 @@ public sealed class FormContext
         }
         IsSubmitted = false;
         Bump();
+        // Last, because cancelling can run the continuations of the validators at once.
+        if (pending is not null)
+            foreach (var cts in pending) cts.Cancel();
     }
 
     /// <summary>Focuses the first field with an error in registration order.</summary>
