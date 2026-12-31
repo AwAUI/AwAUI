@@ -54,8 +54,10 @@ public sealed class BrowserPlatform : PlatformBackend
         s_current = platform;
         try
         {
-#if !AWAUI_NETWASM
+#if !NETWASM && !AWAUI_NETWASM
             await JSHost.ImportAsync(BrowserInterop.ModuleName, glueModuleUrl ?? BrowserInterop.DefaultModuleUrl).ConfigureAwait(true);
+#else
+            NetWasmHeap.EnsureSynced();
 #endif
             await BrowserInterop.Init().ConfigureAwait(true);
         }

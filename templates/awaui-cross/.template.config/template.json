@@ -25,6 +25,12 @@
       "defaultValue": "true",
       "description": "Include WebAssembly Browser head (<Framework>-browser)."
     },
+    "NetWasm": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Include NetWasm standalone AOT Browser head (net10.0-netwasm, no Mono runtime)."
+    },
     "Ios": {
       "type": "parameter",
       "datatype": "bool",
@@ -113,6 +119,10 @@
       "type": "computed",
       "value": "(UiStack == 'shadcn' || UiStack == 'arc')"
     },
+    "NeedsNet10SharedCore": {
+      "type": "computed",
+      "value": "(NetWasm && Framework == 'net11.0')"
+    },
     "HasCustomIosTargetVersion": {
       "type": "computed",
       "value": "(IosTargetVersion != 'auto' && IosTargetVersion != '')"
@@ -171,6 +181,7 @@
       "modifiers": [
         { "condition": "(!Desktop)", "exclude": [ "src/AwAUICrossApp.Desktop/**" ] },
         { "condition": "(!Browser)", "exclude": [ "src/AwAUICrossApp.Browser/**" ] },
+        { "condition": "(!NetWasm)", "exclude": [ "src/AwAUICrossApp.NetWasm/**" ] },
         { "condition": "(!Ios)", "exclude": [ "src/AwAUICrossApp.iOS/**" ] },
         { "condition": "(!Android)", "exclude": [ "src/AwAUICrossApp.Android/**" ] },
         { "condition": "(!Harmony)", "exclude": [ "src/AwAUICrossApp.HarmonyOS/**" ] },

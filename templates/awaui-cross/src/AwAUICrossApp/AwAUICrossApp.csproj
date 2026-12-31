@@ -3,7 +3,11 @@
     共享跨端 UI 核心库：所有已选平台头项目（Desktop / Browser / iOS / Android / HarmonyOS）共同引用此项目。
   -->
   <PropertyGroup>
+    <!--#if (NeedsNet10SharedCore)-->
+    <TargetFrameworks>net10.0;__AWAUI_TFM__</TargetFrameworks>
+    <!--#else-->
     <TargetFramework>__AWAUI_TFM__</TargetFramework>
+    <!--#endif-->
     <RootNamespace>AwAUICrossApp</RootNamespace>
     <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>

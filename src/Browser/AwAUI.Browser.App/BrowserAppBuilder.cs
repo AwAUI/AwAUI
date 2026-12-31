@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
+#if !NETWASM && !AWAUI_NETWASM
 using System.Runtime.InteropServices.JavaScript;
+#endif
 using System.Threading.Tasks;
+using AwAUI.Browser.Interop;
 using AwAUI.Graphics;
 using AwAUI.Platform;
 using AwAUI.Render;
@@ -164,13 +167,38 @@ public sealed class BrowserAppBuilder : AppBuilder<BrowserAppBuilder>
             || search.IndexOf("renderer=canvas", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
+    /// <summary>
+    /// 停止并释放通过 <see cref="BrowserAppBuilder"/> 启动的全部运行会话（供页面卸载或 NetWasm <c>pagehide</c> 清理资源）。
+    /// </summary>
+    public static void StopAll()
+    {
+        IDisposable[] sessions;
+        lock (s_sessions)
+        {
+            if (s_sessions.Count == 0) return;
+            sessions = s_sessions.ToArray();
+            s_sessions.Clear();
+        }
+        foreach (var session in sessions)
+        {
+            try { session.Dispose(); } catch (Exception) { }
+        }
+    }
+
+    /// <summary>当前浏览器页面的查询字符串（<c>location.search</c>，如 <c>?dark=1</c>）；非浏览器或不可用时返回空串。</summary>
+    public static string LocationSearch => GetLocationSearch();
+
     static string GetLocationSearch()
     {
         if (!OperatingSystem.IsBrowser()) return "";
         try
         {
+#if NETWASM || AWAUI_NETWASM
+            return BrowserInterop.GetLocationSearch() ?? "";
+#else
             using var location = JSHost.GlobalThis.GetPropertyAsJSObject("location");
             return location?.GetPropertyAsString("search") ?? "";
+#endif
         }
         catch (Exception)
         {
@@ -255,8 +283,13 @@ public sealed class BrowserAppBuilder : AppBuilder<BrowserAppBuilder>
             // 只把 http(s) 当作绝对地址：Unix 上 "/fonts/a.ttf" 也能解析成 file:// 绝对 URI
             if (Uri.TryCreate(url, UriKind.Absolute, out var absolute) && (absolute.Scheme == Uri.UriSchemeHttp || absolute.Scheme == Uri.UriSchemeHttps))
                 return absolute;
+#if NETWASM || AWAUI_NETWASM
+            string href = BrowserInterop.GetLocationHref();
+            if (string.IsNullOrEmpty(href)) throw new InvalidOperationException("The page location is not available.");
+#else
             using var location = JSHost.GlobalThis.GetPropertyAsJSObject("location");
             string href = location?.GetPropertyAsString("href") ?? throw new InvalidOperationException("The page location is not available.");
+#endif
             return new Uri(new Uri(href), url);
         }
     }

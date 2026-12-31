@@ -1,13 +1,20 @@
-<Project Sdk="Microsoft.NET.Sdk.Razor">
+<Project>
+  <Import Project="Sdk.props" Sdk="NetWasm.Sdk" Version="0.18.1" />
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk.StaticWebAssets" />
   <Import Project="$(RepoRoot)build/Polyfills.props" />
   <PropertyGroup>
-    <TargetFramework>net10.0-browser</TargetFramework>
+    <TargetFrameworks>net10.0-browser;net10.0-netwasm</TargetFrameworks>
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
-    <Description>AwAUI Media backend for browser WebAssembly applications.</Description>
+    <Description>AwAUI Media backend for browser WebAssembly applications (Mono and NetWasm).</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../AwAUI.Media/AwAUI.Media.csproj" />
     <ProjectReference Include="../../Browser/AwAUI.Browser/AwAUI.Browser.csproj" />
   </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-netwasm'">
+    <NetWasmJavaScriptModule Include="wwwroot/awaui-media-browser.js" Module="AwAUI.Media.Browser" />
+  </ItemGroup>
+  <Import Project="Sdk.targets" Sdk="NetWasm.Sdk" Version="0.18.1" />
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk.StaticWebAssets" Condition="'$(TargetFramework)' != 'net10.0-netwasm'" />
 </Project>

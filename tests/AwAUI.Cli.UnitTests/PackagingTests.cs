@@ -75,6 +75,10 @@ public class PackagingTests
         Assert.Contains("content/awaui-browser-app/.template.config/template.json", entries);
         Assert.Contains("content/awaui-browser-app/AwAUIBrowserApp.csproj", entries);
         Assert.Contains("content/awaui-browser-app/wwwroot/index.html", entries);
+        Assert.Contains("content/awaui-netwasm-app/.template.config/template.json", entries);
+        Assert.Contains("content/awaui-netwasm-app/AwAUINetWasmApp.csproj", entries);
+        Assert.Contains("content/awaui-netwasm-app/wwwroot/index.html", entries);
+        Assert.Contains("content/awaui-netwasm-app/wwwroot/main.mjs", entries);
         Assert.Contains("content/awaui-ios-app/.template.config/template.json", entries);
         Assert.Contains("content/awaui-ios-app/AwAUIIosApp.csproj", entries);
         Assert.Contains("content/awaui-ios-app/Info.plist", entries);
@@ -98,6 +102,7 @@ public class PackagingTests
         Assert.Contains("content/awaui-cross/src/AwAUICrossApp/App.cs", entries);
         Assert.Contains("content/awaui-cross/src/AwAUICrossApp.Desktop/AwAUICrossApp.Desktop.csproj", entries);
         Assert.Contains("content/awaui-cross/src/AwAUICrossApp.Browser/AwAUICrossApp.Browser.csproj", entries);
+        Assert.Contains("content/awaui-cross/src/AwAUICrossApp.NetWasm/AwAUICrossApp.NetWasm.csproj", entries);
         Assert.Contains("content/awaui-cross/src/AwAUICrossApp.iOS/AwAUICrossApp.iOS.csproj", entries);
         Assert.Contains("content/awaui-cross/src/AwAUICrossApp.Android/AwAUICrossApp.Android.csproj", entries);
         Assert.Contains("content/awaui-cross/src/AwAUICrossApp.HarmonyOS/Native/AwAUICrossApp.HarmonyOS.csproj", entries);
@@ -128,7 +133,21 @@ public class PackagingTests
             string csprojText = reader.ReadToEnd();
             Assert.DoesNotContain("__AWAUI_VERSION__", csprojText, StringComparison.Ordinal);
             Assert.DoesNotContain("__AWAUI_ARC_VERSION__", csprojText, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_NETWASM_SDK_VERSION__", csprojText, StringComparison.Ordinal);
             Assert.Contains("Include=\"AwAUI.Arc\" Version=\"" + CliApplication.ArcPackageVersion + "\"", csprojText, StringComparison.Ordinal);
+        }
+
+        foreach (string netwasmEntry in new[]
+        {
+            "content/awaui-netwasm-app/AwAUINetWasmApp.csproj",
+            "content/awaui-cross/src/AwAUICrossApp.NetWasm/AwAUICrossApp.NetWasm.csproj",
+        })
+        {
+            using var reader = new StreamReader(archive.GetEntry(netwasmEntry)!.Open());
+            string text = reader.ReadToEnd();
+            Assert.DoesNotContain("__AWAUI_VERSION__", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_NETWASM_SDK_VERSION__", text, StringComparison.Ordinal);
+            Assert.Contains($"Sdk=\"NetWasm.Sdk/{CliApplication.NetWasmSdkVersion}\"", text, StringComparison.Ordinal);
         }
     }
 

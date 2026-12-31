@@ -31,8 +31,10 @@ public sealed class BrowserMediaBackend(string? moduleUrl = null) : MediaBackend
         ArgumentNullException.ThrowIfNull(events);
         try
         {
-#if !AWAUI_NETWASM
+#if !NETWASM && !AWAUI_NETWASM
             await JSHost.ImportAsync(BrowserPlayer.Module, moduleUrl ?? "../_content/AwAUI.Media.Browser/awaui-media-browser.js", ct);
+#else
+            _ = moduleUrl;
 #endif
             await BrowserPlayer.Init();
         }

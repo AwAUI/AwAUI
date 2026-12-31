@@ -34,6 +34,7 @@
   <PropertyGroup>
     <AwAUITemplateVersionToken>__AWAUI_VERSION__</AwAUITemplateVersionToken>
     <AwAUITemplateArcVersionToken>__AWAUI_ARC_VERSION__</AwAUITemplateArcVersionToken>
+    <AwAUITemplateNetWasmSdkVersionToken>__AWAUI_NETWASM_SDK_VERSION__</AwAUITemplateNetWasmSdkVersionToken>
     <BeforePack>$(BeforePack);StageAwAUITemplates</BeforePack>
   </PropertyGroup>
 
@@ -46,6 +47,8 @@
       <Value ParameterType="System.String" Required="true" />
       <ArcToken ParameterType="System.String" Required="true" />
       <ArcValue ParameterType="System.String" Required="true" />
+      <NetWasmToken ParameterType="System.String" Required="true" />
+      <NetWasmValue ParameterType="System.String" Required="true" />
       <Staged ParameterType="Microsoft.Build.Framework.ITaskItem[]" Output="true" />
     </ParameterGroup>
     <Task>
@@ -75,11 +78,13 @@
             string text = Encoding.UTF8.GetString(bytes, offset, bytes.Length - offset);
             bool hasToken = text.IndexOf(Token, StringComparison.Ordinal) >= 0;
             bool hasArcToken = text.IndexOf(ArcToken, StringComparison.Ordinal) >= 0;
-            if (hasToken || hasArcToken)
+            bool hasNetWasmToken = text.IndexOf(NetWasmToken, StringComparison.Ordinal) >= 0;
+            if (hasToken || hasArcToken || hasNetWasmToken)
             {
                 // 只改写含占位符的文本文件，并保留原有的 BOM；其余文件（含图片等二进制）原样复制。
                 if (hasToken) text = text.Replace(Token, Value);
                 if (hasArcToken) text = text.Replace(ArcToken, ArcValue);
+                if (hasNetWasmToken) text = text.Replace(NetWasmToken, NetWasmValue);
                 File.WriteAllText(destination, text, new UTF8Encoding(bom));
                 replacedFiles++;
             }
@@ -92,7 +97,7 @@
             item.SetMetadata("PackagePath", "content/" + relative.Replace('\\', '/'));
             staged.Add(item);
         }
-        Log.LogMessage(MessageImportance.High, "AwAUI.Templates: 暂存 " + staged.Count + " 个模板文件，其中 " + replacedFiles + " 个替换 " + Token + " -> " + Value + ", " + ArcToken + " -> " + ArcValue);
+        Log.LogMessage(MessageImportance.High, "AwAUI.Templates: 暂存 " + staged.Count + " 个模板文件，其中 " + replacedFiles + " 个替换 " + Token + " -> " + Value + ", " + ArcToken + " -> " + ArcValue + ", " + NetWasmToken + " -> " + NetWasmValue);
         Staged = staged.ToArray();
       ]]></Code>
     </Task>
@@ -104,11 +109,13 @@
     </PropertyGroup>
     <Error Condition="'$(Version)' == ''" Text="AwAUI.Templates: 未设置 Version，无法替换模板中的 $(AwAUITemplateVersionToken)。" />
     <Error Condition="'$(AwAUIArcVersion)' == ''" Text="AwAUI.Templates: 未设置 AwAUIArcVersion，无法替换模板中的 $(AwAUITemplateArcVersionToken)。" />
+    <Error Condition="'$(NetWasmSdkVersion)' == ''" Text="AwAUI.Templates: 未设置 NetWasmSdkVersion，无法替换模板中的 $(AwAUITemplateNetWasmSdkVersionToken)。" />
     <!-- 先清空暂存目录，避免已删除的模板文件残留进包里。 -->
     <RemoveDir Directories="$(_AwAUITemplateStageDir)" />
     <StageAwAUITemplateContent Files="@(AwAUITemplateSource)" SourceRoot="$(MSBuildProjectDirectory)" DestinationRoot="$(_AwAUITemplateStageDir)"
                                Token="$(AwAUITemplateVersionToken)" Value="$(Version)"
-                               ArcToken="$(AwAUITemplateArcVersionToken)" ArcValue="$(AwAUIArcVersion)">
+                               ArcToken="$(AwAUITemplateArcVersionToken)" ArcValue="$(AwAUIArcVersion)"
+                               NetWasmToken="$(AwAUITemplateNetWasmSdkVersionToken)" NetWasmValue="$(NetWasmSdkVersion)">
       <Output TaskParameter="Staged" ItemName="_AwAUIStagedTemplateContent" />
     </StageAwAUITemplateContent>
     <ItemGroup>

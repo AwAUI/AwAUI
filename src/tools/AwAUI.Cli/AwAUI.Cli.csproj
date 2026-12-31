@@ -19,6 +19,7 @@
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="AwAUIArcVersion" Value="$(AwAUIArcVersion)" />
+    <AssemblyMetadata Include="NetWasmSdkVersion" Value="$(NetWasmSdkVersion)" />
     <InternalsVisibleTo Include="AwAUI.Cli.UnitTests" />
     <InternalsVisibleTo Include="AwAUI.DevTools.Tests" />
     <Compile Include="../../AwAUI.UI/DevTools/AgentProtocol.cs" Link="AgentProtocol.cs" />

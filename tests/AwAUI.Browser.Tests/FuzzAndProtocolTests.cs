@@ -216,10 +216,18 @@ public class ProtocolConsistencyTests
     [Fact]
     public void NetWasmBridgeCoversSharedBrowserImports()
     {
-        // 两个 NetWasm 宿主链接同一份桥接代码；允许它额外导入宿主专用函数。
-        var shared = BrowserImports("src/Browser/AwAUI.Browser/Interop/BrowserInterop.cs");
-        var bridge = BrowserImports("samples/ShadcnGallery/ShadcnGallery.NetWasm/Bridge/BrowserInterop.cs");
-        Assert.Empty(shared.Except(bridge));
+        // AwAUI.Browser / AwAUI.Rhi.WebGL / AwAUI.Browser.App 原生多目标 net10.0-browser;net10.0-netwasm，
+        // 共享同一份 BrowserInterop.cs 与 JS 模块，避免再维护独立桥接副本。
+        string browserCsproj = RepoFile("src/Browser/AwAUI.Browser/AwAUI.Browser.csproj");
+        string webglCsproj = RepoFile("src/Rhi/AwAUI.Rhi.WebGL/AwAUI.Rhi.WebGL.csproj");
+        string appCsproj = RepoFile("src/Browser/AwAUI.Browser.App/AwAUI.Browser.App.csproj");
+
+        Assert.Contains("net10.0-browser;net10.0-netwasm", browserCsproj);
+        Assert.Contains("net10.0-browser;net10.0-netwasm", webglCsproj);
+        Assert.Contains("net10.0-browser;net10.0-netwasm", appCsproj);
+        Assert.Contains("wwwroot/awaui-browser.js", browserCsproj);
+        Assert.Contains("wwwroot/awaui-netwasm-heap.mjs", browserCsproj);
+        Assert.Contains("wwwroot/awaui-webgl.js", webglCsproj);
     }
 
     [Fact]

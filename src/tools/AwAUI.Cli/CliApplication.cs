@@ -65,8 +65,29 @@ public static class CliApplication
         }
     }
 
+    /// <summary>
+    /// 模板中 <c>NetWasm.Sdk</c> 的版本，来自根目录 <c>Directory.Build.props</c> 的 <c>NetWasmSdkVersion</c>。
+    /// <c>awaui new</c> 用它替换模板中的 <c>__AWAUI_NETWASM_SDK_VERSION__</c>。
+    /// </summary>
+    public static string NetWasmSdkVersion
+    {
+        get
+        {
+            foreach (AssemblyMetadataAttribute attr in typeof(CliApplication).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>())
+            {
+                if (string.Equals(attr.Key, "NetWasmSdkVersion", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(attr.Value))
+                    return attr.Value;
+            }
+            return "0.18.1";
+        }
+    }
+
     /// <summary>运行一条命令并返回进程退出码。</summary>
-    public static int Run(string[] args, TextWriter output, TextWriter error)
+    public static int Run(string[] args, TextWriter output, TextWriter error) =>
+        Run(args, input: null, output, error);
+
+    /// <summary>运行一条命令（可传入交互式输入流供 <c>awaui new --interactive</c> 向导使用）。</summary>
+    public static int Run(string[] args, TextReader? input, TextWriter output, TextWriter error)
     {
         if (args is null) throw new ArgumentNullException(nameof(args));
         if (output is null) throw new ArgumentNullException(nameof(output));
@@ -101,7 +122,7 @@ public static class CliApplication
             case "check":
                 return RunCheck(commandArgs, output, error);
             case "new":
-                return RunNew(commandArgs, output, error);
+                return RunNew(commandArgs, input, output, error);
             case "init":
                 return RunInit(commandArgs, output, error);
             case "add":
@@ -280,7 +301,7 @@ public static class CliApplication
         return new CheckCommand().Execute(new CheckOptions(paths), output, error);
     }
 
-    static int RunNew(List<string> args, TextWriter output, TextWriter error)
+    static int RunNew(List<string> args, TextReader? input, TextWriter output, TextWriter error)
     {
         string? name = null;
         string? outputDirectory = null;
@@ -288,6 +309,7 @@ public static class CliApplication
         string? templateRoot = null;
         bool force = false;
         bool list = false;
+        bool interactive = false;
         bool endOfOptions = false;
         var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -310,6 +332,10 @@ public static class CliApplication
                     case "-l":
                     case "--list":
                         list = true;
+                        break;
+                    case "-i":
+                    case "--interactive":
+                        interactive = true;
                         break;
                     case "-o":
                     case "--output":
@@ -361,6 +387,12 @@ public static class CliApplication
                         break;
                     case "--no-browser":
                         parameters["Browser"] = "false";
+                        break;
+                    case "--netwasm":
+                        parameters["NetWasm"] = "true";
+                        break;
+                    case "--no-netwasm":
+                        parameters["NetWasm"] = "false";
                         break;
                     case "--ios":
                         parameters["Ios"] = "true";
@@ -461,9 +493,19 @@ public static class CliApplication
         if (list)
             return new NewProjectCommand().ListTemplates(templateRoot, output, error);
 
+        if (interactive || (string.IsNullOrWhiteSpace(name) && input is not null))
+        {
+            if (input is null)
+            {
+                error.WriteLine("awaui: --interactive 需要交互式标准输入流。");
+                return ExitFailure;
+            }
+            return NewProjectWizard.Run(name, template, outputDirectory, templateRoot, force, parameters, input, output, error);
+        }
+
         if (string.IsNullOrWhiteSpace(name))
         {
-            error.WriteLine("awaui: new 需要项目名。");
+            error.WriteLine("awaui: new 需要项目名（或使用 awaui new -i 启动交互式创建向导）。");
             error.Write(NewHelp);
             return ExitFailure;
         }
@@ -479,10 +521,11 @@ public static class CliApplication
             output, error);
     }
 
-    static bool ApplyPlatformsParameter(string raw, Dictionary<string, string> parameters, TextWriter error)
+    internal static bool ApplyPlatformsParameter(string raw, Dictionary<string, string> parameters, TextWriter error)
     {
         parameters["Desktop"] = "false";
         parameters["Browser"] = "false";
+        parameters["NetWasm"] = "false";
         parameters["Ios"] = "false";
         parameters["Android"] = "false";
         parameters["Harmony"] = "false";
@@ -495,10 +538,11 @@ public static class CliApplication
                 case "all":
                     parameters["Desktop"] = "true";
                     parameters["Browser"] = "true";
+                    parameters["NetWasm"] = "true";
                     parameters["Ios"] = "true";
                     parameters["Android"] = "true";
                     parameters["Harmony"] = "true";
-                    selected = 5;
+                    selected = 6;
                     break;
                 case "desktop":
                     parameters["Desktop"] = "true";
@@ -508,6 +552,10 @@ public static class CliApplication
                 case "web":
                 case "wasm":
                     parameters["Browser"] = "true";
+                    selected++;
+                    break;
+                case "netwasm":
+                    parameters["NetWasm"] = "true";
                     selected++;
                     break;
                 case "ios":
@@ -525,14 +573,14 @@ public static class CliApplication
                     selected++;
                     break;
                 default:
-                    error.WriteLine("awaui: 未知平台 '" + part + "'。支持: desktop, browser, ios, android, harmony, all。");
+                    error.WriteLine("awaui: 未知平台 '" + part + "'。支持: desktop, browser, netwasm, ios, android, harmony, all。");
                     return false;
             }
         }
 
         if (selected == 0)
         {
-            error.WriteLine("awaui: --platforms 至少需要选择一个平台（desktop, browser, ios, android, harmony 或 all）。");
+            error.WriteLine("awaui: --platforms 至少需要选择一个平台（desktop, browser, netwasm, ios, android, harmony 或 all）。");
             return false;
         }
         return true;
@@ -1228,13 +1276,15 @@ public static class CliApplication
         "从模板创建项目。默认模板为 awaui-app（桌面，默认使用推荐组件库 AwA.Arc）；跨端多端模板为 awaui-cross。\n" +
         "\n" +
         "选项:\n" +
+        "  -i, --interactive          启动交互式项目创建向导\n" +
         "  -l, --list                 列出所有可用模板\n" +
         "  -o, --output <目录>        输出目录（默认当前目录）\n" +
-        "  -t, --template <名称>      模板的 shortName（默认 awaui-app；也可用 awaui-arc / awaui-cross 等）\n" +
+        "  -t, --template <名称>      模板的 shortName（默认 awaui-app；也可用 awaui-arc / awaui-cross / awaui-netwasm-app 等）\n" +
         "      --templates <目录>     模板根目录（默认从仓库结构自动查找）\n" +
-        "      --platforms <列表>     多端模板目标平台，逗号分隔：desktop,browser,ios,android,harmony 或 all\n" +
+        "      --platforms <列表>     多端模板目标平台，逗号分隔：desktop,browser,netwasm,ios,android,harmony 或 all\n" +
         "      --desktop/--no-desktop 开关桌面端头项目\n" +
-        "      --browser/--no-browser 开关 WebAssembly 浏览器端头项目\n" +
+        "      --browser/--no-browser 开关 WebAssembly 浏览器端头项目（Mono WASM）\n" +
+        "      --netwasm/--no-netwasm 开关 NetWasm 独立 AOT 浏览器端头项目（net10.0-netwasm）\n" +
         "      --ios/--no-ios         开关 iOS 端头项目\n" +
         "      --android/--no-android 开关 Android 端头项目\n" +
         "      --harmony/--no-harmony 开关 HarmonyOS NEXT 端头项目\n" +

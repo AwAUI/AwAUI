@@ -156,7 +156,7 @@ internal static class BrowserWebViewModule
 
     static async Task LoadAsync(string? moduleUrl)
     {
-#if !AWAUI_NETWASM
+#if !NETWASM && !AWAUI_NETWASM
         await JSHost.ImportAsync(BrowserWebViewInterop.ModuleName, moduleUrl ?? BrowserWebViewInterop.DefaultModuleUrl).ConfigureAwait(true);
 #endif
         await BrowserWebViewInterop.Init().ConfigureAwait(true);

@@ -7,6 +7,9 @@
     <!--#if (Browser)-->
     <Project Path="src/AwAUICrossApp.Browser/AwAUICrossApp.Browser.csproj" />
     <!--#endif-->
+    <!--#if (NetWasm)-->
+    <Project Path="src/AwAUICrossApp.NetWasm/AwAUICrossApp.NetWasm.csproj" />
+    <!--#endif-->
     <!--#if (Ios)-->
     <Project Path="src/AwAUICrossApp.iOS/AwAUICrossApp.iOS.csproj" />
     <!--#endif-->

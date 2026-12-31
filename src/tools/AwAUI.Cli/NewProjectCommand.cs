@@ -52,7 +52,7 @@ public sealed class NewProjectCommand
     static readonly HashSet<string> s_textExtensions =
     [
         with(StringComparer.OrdinalIgnoreCase),
-        ".cs", ".csproj", ".slnx", ".sln", ".awaui", ".css", ".html", ".js", ".json", ".md",
+        ".cs", ".csproj", ".slnx", ".sln", ".awaui", ".css", ".html", ".js", ".mjs", ".json", ".md",
         ".props", ".targets", ".txt", ".xml", ".plist", ".razor", ".editorconfig",
         ".ets", ".ts", ".json5", ".cpp", ".c", ".h", ".hpp", ".sh", ".cmake", ".gitignore",
     ];

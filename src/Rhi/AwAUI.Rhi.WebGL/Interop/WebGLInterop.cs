@@ -36,8 +36,24 @@ internal static partial class WebGLInterop
     /// <summary>
     /// 执行一帧。返回 0 = 成功，1 = 上下文丢失（本帧被丢弃），2 = 解释器错误。同步执行（WebGL 调用本身是同步的）。
     /// </summary>
+#if NETWASM || AWAUI_NETWASM
+    static readonly byte[] s_heapProbe = [0];
+
+    [JSImport("syncHeap", ModuleName)]
+    private static partial void SyncHeapCore(ReadOnlySpan<byte> probe);
+
+    [JSImport("submit", ModuleName)]
+    private static partial int SubmitRaw(int canvasHandle, int commands, int commandLength, int data, int dataLength);
+
+    public static int Submit(int canvasHandle, IntPtr commands, int commandLength, IntPtr data, int dataLength)
+    {
+        SyncHeapCore(s_heapProbe);
+        return SubmitRaw(canvasHandle, checked((int)commands), commandLength, checked((int)data), dataLength);
+    }
+#else
     [JSImport("submit", ModuleName)]
     public static partial int Submit(int canvasHandle, IntPtr commands, int commandLength, IntPtr data, int dataLength);
+#endif
 
     /// <summary>释放 JS 侧的上下文状态（纹理、程序、监听器）；浏览器里的 WebGL 上下文本身由页面回收。</summary>
     [JSImport("dispose", ModuleName)]

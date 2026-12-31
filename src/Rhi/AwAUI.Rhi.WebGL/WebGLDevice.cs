@@ -62,7 +62,7 @@ public sealed class WebGLDevice : GpuDevice
         var device = new WebGLDevice(canvasHandle, 0);
         try
         {
-#if !AWAUI_NETWASM
+#if !NETWASM && !AWAUI_NETWASM
             await JSHost.ImportAsync(WebGLInterop.ModuleName, moduleUrl ?? WebGLInterop.DefaultModuleUrl).ConfigureAwait(true);
 #endif
             await WebGLInterop.Init().ConfigureAwait(true);

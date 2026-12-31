@@ -2139,3 +2139,15 @@ export function windowControlsOverlay() {
     if (!rect) return null;
     return [window.innerWidth || 0, rect.x || 0, rect.y || 0, rect.width || 0, rect.height || 0];
 }
+
+export function getLocationSearch() {
+    return typeof location !== 'undefined' && typeof location.search === 'string'
+        ? location.search
+        : '';
+}
+
+export function getLocationHref() {
+    return typeof location !== 'undefined' && typeof location.href === 'string'
+        ? location.href
+        : '';
+}

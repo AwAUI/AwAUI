@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "author": "AwAUI",
+  "classifications": [ "AwAUI", "Browser", "NetWasm", "WebAssembly", "GUI" ],
+  "identity": "AwAUI.Templates.NetWasmApp",
+  "name": "AwAUI NetWasm Browser App",
+  "description": "A standalone AOT AwAUI browser application compiled with NetWasm.Sdk (net10.0-netwasm, no Mono runtime or wasm-tools workload).",
+  "shortName": [ "awaui-netwasm-app", "awaui-netwasm" ],
+  "sourceName": "AwAUINetWasmApp",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "symbols": {
+    "IncludeDevTools": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Dock the built-in DevTools panel into the page in Debug builds (AwAUI.DevTools; launcher button, Alt+Shift+D, ?devtools)."
+    }
+  }
+}

@@ -1,0 +1,28 @@
+<Project Sdk="NetWasm.Sdk/__AWAUI_NETWASM_SDK_VERSION__">
+  <!-- NetWasm 浏览器端头项目（net10.0-netwasm）：独立 AOT 单文件 WASM，不含 Mono 运行时，无需 wasm-tools 工作负载。 -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-netwasm</TargetFramework>
+    <OutputType>JsModule</OutputType>
+    <RootNamespace>AwAUICrossApp.NetWasm</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <NetWasmJavaScriptHosts>page</NetWasmJavaScriptHosts>
+    <NetWasmTypeNames>ExceptionTypeNamesOnly</NetWasmTypeNames>
+    <NetWasmOptimization Condition="'$(Configuration)' == 'Release' and '$(_IsPublishing)' == 'true' and '$(NetWasmOptimization)' == ''">O2</NetWasmOptimization>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <InvariantTimezone>true</InvariantTimezone>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AwAUICrossApp/AwAUICrossApp.csproj" />
+    <PackageReference Include="AwAUI.Browser.App" Version="__AWAUI_VERSION__" />
+    <!--#if (IncludeDevTools)-->
+    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" Condition="'$(Configuration)' == 'Debug'" />
+    <!--#endif-->
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="wwwroot/index.html" Link="index.html" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="wwwroot/main.mjs" Link="main.mjs" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

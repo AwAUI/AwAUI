@@ -1,7 +1,8 @@
+#if NETWASM || AWAUI_NETWASM
 using System;
 using System.Runtime.InteropServices.JavaScript;
 
-namespace ShadcnGallery.NetWasm.Bridge;
+namespace AwAUI.Browser.Interop;
 
 /// <summary>
 /// NetWasm 线性内存视图同步桥：通过零拷贝 <see cref="ReadOnlySpan{T}"/> 把当前活动的
@@ -20,3 +21,4 @@ internal static partial class NetWasmHeap
     [JSExport("SyncHeap")]
     public static void SyncHeap() => SyncHeapCore(s_probe);
 }
+#endif

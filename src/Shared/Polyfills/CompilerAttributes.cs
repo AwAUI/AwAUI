@@ -57,7 +57,8 @@ namespace System.Diagnostics.CodeAnalysis
 #endif
 
 // C# 15 封闭继承层次与联合类型在 .NET 11 之前目标框架上的编译器约定 Polyfill。
-#if !NET11_0_OR_GREATER
+// NetWasm.CoreLib 0.18+ 已内置 UnionAttribute 等类型，避免 CS0436 冲突。
+#if !NET11_0_OR_GREATER && !NETWASM
 namespace System.Runtime.CompilerServices
 {
     [AttributeUsage(AttributeTargets.Class, AllowMultiple = false, Inherited = false)]

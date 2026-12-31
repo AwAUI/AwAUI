@@ -904,3 +904,12 @@ function readPixels(s, mem, id, x, y, w, h, destination) {
         }
     }
 }
+
+// NetWasm 线性内存视图同步（独立归属 AwAUI.Rhi.WebGL 模块，避免与 AwAUI.NetWasm 产生重复导入标识）
+export function syncHeap(view) {
+    const state = (globalThis.__awauiNetWasmHeap ??= { buf: null, u8: null });
+    if (view.buffer !== state.buf) {
+        state.buf = view.buffer;
+        state.u8 = new Uint8Array(view.buffer);
+    }
+}

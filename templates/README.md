@@ -4,7 +4,8 @@
 
 模板不写死包版本：
 - AwAUI 框架包使用占位符 `__AWAUI_VERSION__`（`dotnet pack` 模板包时替换为 `$(Version)`，`awaui new` 替换为 CLI 自身版本）；
-- 推荐组件库 AwA.Arc（`AwAUI.Arc`）使用占位符 `__AWAUI_ARC_VERSION__`（统一取仓库根目录 `Directory.Build.props` 中的 `$(AwAUIArcVersion)`）。
+- 推荐组件库 AwA.Arc（`AwAUI.Arc`）使用占位符 `__AWAUI_ARC_VERSION__`（统一取仓库根目录 `Directory.Build.props` 中的 `$(AwAUIArcVersion)`）；
+- NetWasm 工具链 SDK 使用占位符 `__AWAUI_NETWASM_SDK_VERSION__`（统一取根目录 `Directory.Build.props` 中的 `$(NetWasmSdkVersion)`）。
 
 ## 模板一览
 
@@ -29,7 +30,8 @@
 
 | shortName | 别名 | 适用场景 |
 |---|---|---|
-| `awaui-browser-app` | — | WebAssembly 浏览器应用（`net10.0-browser` / `net11.0-browser` + `AwAUI.Browser.App`：`BrowserAppBuilder`、WebGL2 / 软件回退、内置字体） |
+| `awaui-browser-app` | — | WebAssembly 浏览器应用（Mono WASM：`net10.0-browser` / `net11.0-browser` + `AwAUI.Browser.App`） |
+| `awaui-netwasm-app` | `awaui-netwasm` | NetWasm 独立 AOT 浏览器应用（`net10.0-netwasm` + `AwAUI.Browser.App`，不含 Mono 运行时与 `dotnet.js`，无需 `wasm-tools` 工作负载） |
 | `awaui-ios-app` | `awaui-ios` | iOS / iPadOS 原生应用（`net10.0-ios26.0` / `net11.0-ios27.2`，可自定义 `IosTargetVersion` + `AwAUI.iOS.App`：`IosAppBuilder`、Metal GPU） |
 | `awaui-android-app` | `awaui-android` | Android 原生应用（`net10.0-android` / `net11.0-android` + `AwAUI.Android.App`：`AwAUIActivity`、OpenGL ES） |
 | `awaui-harmony-app` | `awaui-harmony` | HarmonyOS NEXT 原生应用（NativeAOT `.so` + `AwAUI.HarmonyOS.App`：`OhosAppBuilder` + ArkTS `XComponent` 宿主壳，经 `OhosHostCallbacks` 提供消息框、剪贴板、分享等宿主服务） |
@@ -76,7 +78,10 @@ awaui format --check
 只生成你真正要发布的端，不强制全端打包（默认使用推荐组件库 **AwA.Arc**）：
 
 ```bash
-# 使用 awaui CLI（--platforms 自由组合：desktop, browser, ios, android, harmony 或 all）
+# 使用 awaui CLI（--platforms 自由组合：desktop, browser, netwasm, ios, android, harmony 或 all）
+awaui new -i                                                             # 启动交互式项目创建向导
+awaui new MyWebApp -t awaui-netwasm-app                                  # 独立 NetWasm 浏览器应用（net10.0-netwasm）
+awaui new MyProduct -t awaui-cross --platforms desktop,netwasm           # 桌面 + NetWasm 跨端方案
 awaui new MyProduct -t awaui-cross --platforms desktop,browser
 awaui new MyMobileSuite -t awaui-cross --platforms desktop,ios,android --mvvm --bundle-id com.acme.suite
 awaui new MyShadcnSuite -t awaui-cross --platforms desktop,browser --ui shadcn

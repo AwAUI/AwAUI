@@ -18,12 +18,22 @@ internal static partial class BrowserInterop
     [JSImport("init", ModuleName)]
     public static partial Task Init();
 
+    /// <summary>读取当前页面 <c>location.search</c>（不依赖 <c>JSHost.GlobalThis</c>，兼容 Mono 与 NetWasm）。</summary>
+    [JSImport("getLocationSearch", ModuleName)]
+    public static partial string GetLocationSearch();
+
+    /// <summary>读取当前页面 <c>location.href</c>（不依赖 <c>JSHost.GlobalThis</c>，兼容 Mono 与 NetWasm）。</summary>
+    [JSImport("getLocationHref", ModuleName)]
+    public static partial string GetLocationHref();
+
     /// <summary>
     /// 把句柄绑定到 id 为 <paramref name="canvasId"/> 的 &lt;canvas&gt;，挂上事件监听、ResizeObserver、代理文本框。
     /// 返回 [CSS 宽, CSS 高, devicePixelRatio, 设备像素宽, 设备像素高]；找不到 canvas 时返回 null。
     /// </summary>
     [JSImport("attachCanvas", ModuleName)]
+#if !NETWASM && !AWAUI_NETWASM
     [return: JSMarshalAs<JSType.Array<JSType.Number>>]
+#endif
     public static partial double[]? AttachCanvas(int handle, string canvasId, bool transparent, int flags);
 
     /// <summary>在 body 末尾创建一个给定 CSS 尺寸的 canvas，返回它的 id。</summary>
@@ -43,8 +53,19 @@ internal static partial class BrowserInterop
     /// 把 WASM 线性内存中 <paramref name="address"/> 处的 RGBA 帧缓冲呈现到 canvas（putImageData，必要时先调整 canvas 尺寸）。
     /// JS 端直接在 HEAPU8 上建视图，跨边界不复制；返回呈现耗时（毫秒）。
     /// </summary>
+#if NETWASM || AWAUI_NETWASM
+    [JSImport("present", ModuleName)]
+    private static partial double PresentRaw(int handle, int address, int width, int height);
+
+    public static double Present(int handle, int address, int width, int height)
+    {
+        NetWasmHeap.EnsureSynced();
+        return PresentRaw(handle, address, width, height);
+    }
+#else
     [JSImport("present", ModuleName)]
     public static partial double Present(int handle, int address, int width, int height);
+#endif
 
     /// <summary>
     /// WebGL opt-in 窗口的软件回退：为 canvas 获取 2D 上下文（attachCanvas 在 WebGL 模式下跳过了它）。
@@ -94,16 +115,38 @@ internal static partial class BrowserInterop
     public static partial Task<string?> ClipboardReadImageInfo();
 
     /// <summary>把 JS 暂存的图片像素复制到 WASM 堆中 <paramref name="address"/> 处的 RGBA 缓冲。</summary>
+#if NETWASM || AWAUI_NETWASM
+    [JSImport("clipboardTakeImage", ModuleName)]
+    private static partial bool ClipboardTakeImageRaw(int id, int address, int length);
+
+    public static bool ClipboardTakeImage(int id, int address, int length)
+    {
+        NetWasmHeap.EnsureSynced();
+        return ClipboardTakeImageRaw(id, address, length);
+    }
+#else
     [JSImport("clipboardTakeImage", ModuleName)]
     public static partial bool ClipboardTakeImage(int id, int address, int length);
+#endif
 
     /// <summary>丢弃未被取走的暂存图片（尺寸被 C# 拒绝时）。</summary>
     [JSImport("clipboardDiscardImage", ModuleName)]
     public static partial void ClipboardDiscardImage(int id);
 
     /// <summary>把 WASM 堆中的 RGBA 像素同步复制到 JS 暂存区；返回暂存 id（0 表示失败）。</summary>
+#if NETWASM || AWAUI_NETWASM
+    [JSImport("clipboardStageImage", ModuleName)]
+    private static partial int ClipboardStageImageRaw(int width, int height, int address, int length);
+
+    public static int ClipboardStageImage(int width, int height, int address, int length)
+    {
+        NetWasmHeap.EnsureSynced();
+        return ClipboardStageImageRaw(width, height, address, length);
+    }
+#else
     [JSImport("clipboardStageImage", ModuleName)]
     public static partial int ClipboardStageImage(int width, int height, int address, int length);
+#endif
 
     /// <summary>把暂存的图片编码为 PNG 并写入剪贴板。</summary>
     [JSImport("clipboardWriteStagedImage", ModuleName)]
@@ -134,7 +177,9 @@ internal static partial class BrowserInterop
 
     /// <summary>安全区（CSS env(safe-area-inset-*)），顺序为 left, top, right, bottom。</summary>
     [JSImport("safeArea", ModuleName)]
+#if !NETWASM && !AWAUI_NETWASM
     [return: JSMarshalAs<JSType.Array<JSType.Number>>]
+#endif
     public static partial double[]? SafeArea(int handle);
 
     /// <summary>主显示器信息："orientation|width|height|availWidth|availHeight|availLeft|availTop|devicePixelRatio"。</summary>
@@ -168,12 +213,34 @@ internal static partial class BrowserInterop
     public static partial Task<string> StorageFolderChildren(int handle);
 
     /// <summary>把文件内容读入 WASM 堆中 <paramref name="address"/> 处的缓冲；文件更大或读取失败时返回 false。</summary>
+#if NETWASM || AWAUI_NETWASM
+    [JSImport("storageReadFileInto", ModuleName)]
+    private static partial Task<bool> StorageReadFileIntoRaw(int handle, int address, int length);
+
+    public static Task<bool> StorageReadFileInto(int handle, int address, int length)
+    {
+        NetWasmHeap.EnsureSynced();
+        return StorageReadFileIntoRaw(handle, address, length);
+    }
+#else
     [JSImport("storageReadFileInto", ModuleName)]
     public static partial Task<bool> StorageReadFileInto(int handle, int address, int length);
+#endif
 
     /// <summary>把 WASM 堆中 <paramref name="address"/> 处的缓冲写入文件（File System Access）或触发下载。</summary>
+#if NETWASM || AWAUI_NETWASM
+    [JSImport("storageFinishWrite", ModuleName)]
+    private static partial Task<bool> StorageFinishWriteRaw(int handle, int address, int length);
+
+    public static Task<bool> StorageFinishWrite(int handle, int address, int length)
+    {
+        NetWasmHeap.EnsureSynced();
+        return StorageFinishWriteRaw(handle, address, length);
+    }
+#else
     [JSImport("storageFinishWrite", ModuleName)]
     public static partial Task<bool> StorageFinishWrite(int handle, int address, int length);
+#endif
 
     // ---------------------------------------------------------------- 影子 ARIA DOM
 
@@ -199,7 +266,9 @@ internal static partial class BrowserInterop
     /// （变化经 <see cref="BrowserCallbacks.OnPreference"/> 回到 C#）。返回 [深色 0/1, 减少动态效果 0/1]。
     /// </summary>
     [JSImport("preferencesInit", ModuleName)]
+#if !NETWASM && !AWAUI_NETWASM
     [return: JSMarshalAs<JSType.Array<JSType.Number>>]
+#endif
     public static partial double[]? PreferencesInit();
 
     /// <summary>
@@ -230,9 +299,22 @@ internal static partial class BrowserInterop
     [JSImport("notificationRequestPermission", ModuleName)]
     public static partial Task<string> NotificationRequestPermission();
 
+#if NETWASM || AWAUI_NETWASM
+    [JSImport("notificationShow", ModuleName)]
+    private static partial bool NotificationShowRaw(string id, string title, string body, bool silent,
+        int iconWidth, int iconHeight, int iconAddress, int iconLength);
+
+    public static bool NotificationShow(string id, string title, string body, bool silent,
+        int iconWidth, int iconHeight, int iconAddress, int iconLength)
+    {
+        NetWasmHeap.EnsureSynced();
+        return NotificationShowRaw(id, title, body, silent, iconWidth, iconHeight, iconAddress, iconLength);
+    }
+#else
     [JSImport("notificationShow", ModuleName)]
     public static partial bool NotificationShow(string id, string title, string body, bool silent,
         int iconWidth, int iconHeight, int iconAddress, int iconLength);
+#endif
 
     [JSImport("notificationClose", ModuleName)]
     public static partial void NotificationClose(string id);
@@ -286,6 +368,8 @@ internal static partial class BrowserInterop
     /// 不可见或浏览器不支持时返回 null，否则返回 [viewportWidth, x, y, width, height]。
     /// </summary>
     [JSImport("windowControlsOverlay", ModuleName)]
+#if !NETWASM && !AWAUI_NETWASM
     [return: JSMarshalAs<JSType.Array<JSType.Number>>]
+#endif
     public static partial double[]? WindowControlsOverlay();
 }

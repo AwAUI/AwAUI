@@ -16,6 +16,7 @@ public sealed class CrossPlatformTemplatesTests
     [InlineData("awaui-app/MainPage.awaui", "Count Dark")]
     [InlineData("awaui-arc/MainPage.awaui", "Dark Draft Items")]
     [InlineData("awaui-browser-app/MainPage.awaui", "Count")]
+    [InlineData("awaui-netwasm-app/MainPage.awaui", "Count")]
     [InlineData("awaui-shadcn/MainPage.awaui", "Dark Draft Items")]
     [InlineData("awaui-cross/src/AwAUICrossApp/Pages/MainPage.awaui", "Count Dark Draft Items")]
     public void ReactiveSamplesUseGeneratedProperties(string path, string properties)
@@ -44,6 +45,7 @@ public sealed class CrossPlatformTemplatesTests
             Assert.DoesNotContain("__AWAUI_ANDROID_MIN_SDK__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("__AWAUI_VERSION__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("__AWAUI_ARC_VERSION__", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("__AWAUI_NETWASM_SDK_VERSION__", text, StringComparison.Ordinal);
             Assert.DoesNotContain("//#if", text, StringComparison.Ordinal);
             Assert.DoesNotContain("//#endif", text, StringComparison.Ordinal);
             Assert.DoesNotContain("<!--#if", text, StringComparison.Ordinal);
@@ -54,18 +56,101 @@ public sealed class CrossPlatformTemplatesTests
     }
 
     [Fact]
-    public void New_list_displays_all_11_templates()
+    public void New_list_displays_all_12_templates()
     {
         CliRun run = CliHarness.Run("new", "--list", "--templates", TemplatesRoot);
         Assert.Equal(0, run.ExitCode);
         foreach (string name in new[]
         {
             "awaui-cross", "awaui-app", "awaui-arc", "awaui-shadcn", "awaui-mvvm", "awaui-csharp",
-            "awaui-lib", "awaui-browser-app", "awaui-ios-app", "awaui-android-app", "awaui-harmony-app",
+            "awaui-lib", "awaui-browser-app", "awaui-netwasm-app", "awaui-ios-app", "awaui-android-app", "awaui-harmony-app",
         })
         {
             Assert.Contains(name, run.Output, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void NetWasm_template_scaffolds_project_with_sdk_version_and_mjs_rewriting()
+    {
+        using var temp = new TempDirectory();
+        CliRun run = CliHarness.Run("new", "TinyWeb", "-t", "awaui-netwasm-app", "--devtools", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, run.ExitCode);
+
+        string root = Path.Combine(temp.Path, "TinyWeb");
+        string csproj = File.ReadAllText(Path.Combine(root, "TinyWeb.csproj"));
+        Assert.Contains($"Sdk=\"NetWasm.Sdk/{CliApplication.NetWasmSdkVersion}\"", csproj);
+        Assert.Contains("<TargetFramework>net10.0-netwasm</TargetFramework>", csproj);
+        Assert.Contains($"Include=\"AwAUI.Browser.App\" Version=\"{CliApplication.PackageVersion}\"", csproj);
+        Assert.Contains("Include=\"AwAUI.DevTools\"", csproj);
+
+        string mainMjs = File.ReadAllText(Path.Combine(root, "wwwroot", "main.mjs"));
+        Assert.Contains("./browser/TinyWeb.mjs", mainMjs);
+        Assert.Contains("app.SyncHeap()", mainMjs);
+
+        string program = File.ReadAllText(Path.Combine(root, "Program.cs"));
+        Assert.Contains("[JSExport(\"start\")]", program);
+        Assert.Contains("BrowserAppBuilder.StopAll()", program);
+        Assert.Contains(".UseDevToolsPanel()", program);
+
+        AssertNoTemplateArtifacts(root, "AwAUINetWasmApp");
+    }
+
+    [Fact]
+    public void Cross_template_supports_netwasm_head_and_net11_shared_core_compat()
+    {
+        using var temp = new TempDirectory();
+        CliRun run = CliHarness.Run(
+            "new", "UnifiedWeb",
+            "-t", "awaui-cross",
+            "--platforms", "desktop,netwasm",
+            "--framework", "net11.0",
+            "-o", temp.Path,
+            "--templates", TemplatesRoot);
+        Assert.Equal(0, run.ExitCode);
+
+        string root = Path.Combine(temp.Path, "UnifiedWeb");
+        Assert.True(File.Exists(Path.Combine(root, "src", "UnifiedWeb.Desktop", "UnifiedWeb.Desktop.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "UnifiedWeb.NetWasm", "UnifiedWeb.NetWasm.csproj")));
+        Assert.False(Directory.Exists(Path.Combine(root, "src", "UnifiedWeb.Browser")));
+
+        string coreCsproj = File.ReadAllText(Path.Combine(root, "src", "UnifiedWeb", "UnifiedWeb.csproj"));
+        Assert.Contains("<TargetFrameworks>net10.0;net11.0</TargetFrameworks>", coreCsproj);
+
+        string netwasmCsproj = File.ReadAllText(Path.Combine(root, "src", "UnifiedWeb.NetWasm", "UnifiedWeb.NetWasm.csproj"));
+        Assert.Contains($"Sdk=\"NetWasm.Sdk/{CliApplication.NetWasmSdkVersion}\"", netwasmCsproj);
+        Assert.Contains("<TargetFramework>net10.0-netwasm</TargetFramework>", netwasmCsproj);
+
+        string mainMjs = File.ReadAllText(Path.Combine(root, "src", "UnifiedWeb.NetWasm", "wwwroot", "main.mjs"));
+        Assert.Contains("./browser/UnifiedWeb.NetWasm.mjs", mainMjs);
+
+        string slnx = File.ReadAllText(Path.Combine(root, "UnifiedWeb.slnx"));
+        Assert.Contains("UnifiedWeb.NetWasm.csproj", slnx);
+        Assert.DoesNotContain("UnifiedWeb.Browser.csproj", slnx);
+
+        AssertNoTemplateArtifacts(root, "AwAUICrossApp");
+    }
+
+    [Fact]
+    public void Interactive_wizard_creates_netwasm_project_from_prompts()
+    {
+        using var temp = new TempDirectory();
+        using var input = new StringReader("WizardWasm\n3\ny\n");
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        int exit = CliApplication.Run(
+            ["new", "--interactive", "-o", temp.Path, "--templates", TemplatesRoot],
+            input, stdout, stderr);
+
+        Assert.Equal(0, exit);
+        Assert.Equal("", stderr.ToString());
+        Assert.Contains("AwAUI 项目创建向导", stdout.ToString());
+        string root = Path.Combine(temp.Path, "WizardWasm");
+        Assert.True(File.Exists(Path.Combine(root, "WizardWasm.csproj")));
+        Assert.Contains("<TargetFramework>net10.0-netwasm</TargetFramework>", File.ReadAllText(Path.Combine(root, "WizardWasm.csproj")));
+        Assert.Contains("AwAUI.DevTools", File.ReadAllText(Path.Combine(root, "WizardWasm.csproj")));
+        AssertNoTemplateArtifacts(root, "AwAUINetWasmApp");
     }
 
     [Fact]
@@ -184,6 +269,7 @@ public sealed class CrossPlatformTemplatesTests
         string root = Path.Combine(temp.Path, "OmniApp");
         Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.Desktop", "OmniApp.Desktop.csproj")));
         Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.Browser", "OmniApp.Browser.csproj")));
+        Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.NetWasm", "OmniApp.NetWasm.csproj")));
         Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.iOS", "OmniApp.iOS.csproj")));
         Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.Android", "OmniApp.Android.csproj")));
         Assert.True(File.Exists(Path.Combine(root, "src", "OmniApp.HarmonyOS", "Native", "OmniApp.HarmonyOS.csproj")));
@@ -205,9 +291,11 @@ public sealed class CrossPlatformTemplatesTests
         Assert.Equal(0, run.ExitCode);
 
         string root = Path.Combine(temp.Path, "UnifiedApp");
-        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp", "UnifiedApp.csproj")));
+        // all 包含 NetWasm（net10.0-netwasm），因此共享核心库多目标 net10.0;net11.0 以同时兼容全部头项目
+        Assert.Contains("<TargetFrameworks>net10.0;net11.0</TargetFrameworks>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp", "UnifiedApp.csproj")));
         Assert.Contains("<TargetFramework>net11.0</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.Desktop", "UnifiedApp.Desktop.csproj")));
         Assert.Contains("<TargetFramework>net11.0-browser</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.Browser", "UnifiedApp.Browser.csproj")));
+        Assert.Contains("<TargetFramework>net10.0-netwasm</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.NetWasm", "UnifiedApp.NetWasm.csproj")));
         Assert.Contains("<TargetFramework>net11.0-ios27.0</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.iOS", "UnifiedApp.iOS.csproj")));
         Assert.Contains("<TargetFramework>net11.0-android</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.Android", "UnifiedApp.Android.csproj")));
         Assert.Contains("<TargetFramework>net11.0</TargetFramework>", File.ReadAllText(Path.Combine(root, "src", "UnifiedApp.HarmonyOS", "Native", "UnifiedApp.HarmonyOS.csproj")));

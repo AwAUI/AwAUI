@@ -13,6 +13,7 @@ public class TemplateConfigTests
         new object[] { "awaui-app", "AwAUIApp", "awaui-app" },
         new object[] { "awaui-arc", "AwAUIArcApp", "awaui-arc" },
         new object[] { "awaui-browser-app", "AwAUIBrowserApp", "awaui-browser-app" },
+        new object[] { "awaui-netwasm-app", "AwAUINetWasmApp", "awaui-netwasm-app" },
         new object[] { "awaui-ios-app", "AwAUIIosApp", "awaui-ios-app" },
         new object[] { "awaui-android-app", "AwAUIAndroidApp", "awaui-android-app" },
         new object[] { "awaui-harmony-app", "AwAUIHarmonyApp", "awaui-harmony-app" },
@@ -77,6 +78,8 @@ public class TemplateConfigTests
         Assert.Contains("awaui-arc", shortNames);
         Assert.Contains("awaui-arc-app", shortNames);
         Assert.Contains("awaui-browser-app", shortNames);
+        Assert.Contains("awaui-netwasm-app", shortNames);
+        Assert.Contains("awaui-netwasm", shortNames);
         Assert.Contains("awaui-ios-app", shortNames);
         Assert.Contains("awaui-ios", shortNames);
         Assert.Contains("awaui-android-app", shortNames);

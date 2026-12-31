@@ -80,6 +80,12 @@ internal static class TemplateProcessor
     /// </summary>
     internal const string ArcVersionToken = "__AWAUI_ARC_VERSION__";
 
+    /// <summary>
+    /// 模板中 <c>NetWasm.Sdk</c> 版本的占位符。<c>awaui new</c> 替换为 <see cref="CliApplication.NetWasmSdkVersion"/>；
+    /// <c>dotnet new</c> 模板包在打包时由 <c>AwAUI.Templates.csproj</c> 替换为根目录 <c>$(NetWasmSdkVersion)</c>。
+    /// </summary>
+    internal const string NetWasmSdkVersionToken = "__AWAUI_NETWASM_SDK_VERSION__";
+
     internal static (List<TemplateSymbol> Symbols, List<TemplateSourceModifier> Modifiers, string? Description, string TemplateType) ReadMetadata(string configPath)
     {
         var symbols = new List<TemplateSymbol>();
@@ -268,6 +274,7 @@ internal static class TemplateProcessor
         list.Add((template.SourceName, projectName));
         list.Add((VersionToken, CliApplication.PackageVersion));
         list.Add((ArcVersionToken, CliApplication.ArcPackageVersion));
+        list.Add((NetWasmSdkVersionToken, CliApplication.NetWasmSdkVersion));
         list.Sort((a, b) => b.Token.Length.CompareTo(a.Token.Length));
         return list;
     }

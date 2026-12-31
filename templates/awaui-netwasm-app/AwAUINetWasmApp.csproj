@@ -1,0 +1,36 @@
+<Project Sdk="NetWasm.Sdk/__AWAUI_NETWASM_SDK_VERSION__">
+  <!--
+    AwAUI NetWasm 浏览器应用（net10.0-netwasm）：
+    - 静态闭世界 AOT 编译为独立 .wasm，不含 Mono 运行时与 dotnet.js，无需 wasm-tools 工作负载。
+    - AwAUI.Browser.App 同时支持 net10.0-netwasm，自动携带浏览器平台、WebGL2 渲染器、JS 互操作模块与内置默认字体。
+    - 本地开发运行：dotnet run（内置静态服务器，默认 http://localhost:5080/）
+    - 生产发布：dotnet publish -c Release（产物位于 bin/Release/net10.0-netwasm/publish/）
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-netwasm</TargetFramework>
+    <OutputType>JsModule</OutputType>
+    <RootNamespace>AwAUINetWasmApp</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <NetWasmJavaScriptHosts>page</NetWasmJavaScriptHosts>
+    <NetWasmTypeNames>ExceptionTypeNamesOnly</NetWasmTypeNames>
+    <!-- O2 优化仅在 Release 发布时开启，日常开发构建保持快速增量迭代 -->
+    <NetWasmOptimization Condition="'$(Configuration)' == 'Release' and '$(_IsPublishing)' == 'true' and '$(NetWasmOptimization)' == ''">O2</NetWasmOptimization>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <InvariantTimezone>true</InvariantTimezone>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AwAUI.Browser.App" Version="__AWAUI_VERSION__" />
+    <PackageReference Include="AwAUI.Markup" Version="__AWAUI_VERSION__" />
+    <!--#if (IncludeDevTools)-->
+    <!-- 只在 Debug 引用：Release 构建与 dotnet publish 的输出里没有 DevTools 程序集；入口代码用 #if DEBUG 对应 -->
+    <PackageReference Include="AwAUI.DevTools" Version="__AWAUI_VERSION__" Condition="'$(Configuration)' == 'Debug'" />
+    <!--#endif-->
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="wwwroot/index.html" Link="index.html" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="wwwroot/main.mjs" Link="main.mjs" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
