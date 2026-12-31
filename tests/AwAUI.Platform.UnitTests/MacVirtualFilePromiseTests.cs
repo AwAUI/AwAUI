@@ -159,16 +159,14 @@ public class MacVirtualFilePromiseTests
 
         string? capturedStagingDir = null;
         string? deliveredFilePath = null;
-        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? delivery = null;
 
         batch.Start(
             (receiver, stagingDir) =>
             {
                 capturedStagingDir = stagingDir;
-                _ = Task.Run(async () =>
+                delivery = Task.Run(async () =>
                 {
-                    started.TrySetResult(true);
-                    await Task.Delay(25);
                     deliveredFilePath = Path.Combine(stagingDir, "photo.txt");
                     await File.WriteAllTextAsync(deliveredFilePath, "hello promised macOS world!");
                     receiver.OnFileDelivered(deliveredFilePath, errorMessage: null);
@@ -177,9 +175,9 @@ public class MacVirtualFilePromiseTests
             stagingBaseRoot: root.Path,
             timeout: TimeSpan.FromSeconds(10));
 
-        await started.Task;
-
-        // OpenReadAsync completes once background delivery finishes; staging file & dir are cleaned up on POSIX.
+        // The read is published before OnFileDelivered finishes cleaning up the batch.
+        Assert.NotNull(delivery);
+        await delivery;
         await using var stream1 = await pendingOpen1;
         await using var stream2 = await batch.VirtualFiles[0].OpenReadAsync();
 
@@ -312,7 +310,9 @@ public class MacVirtualFilePromiseTests
         string? timeoutDir = null;
         timeoutBatch.Start((_, dir) => timeoutDir = dir, stagingBaseRoot: root.Path, timeout: TimeSpan.FromMilliseconds(40));
         await Assert.ThrowsAsync<TimeoutException>(() => timeoutBatch.VirtualFiles[0].OpenReadAsync());
-        Assert.False(Directory.Exists(timeoutDir!));
+        // The timer faults pending reads before deleting the staging directory.
+        Assert.NotNull(timeoutDir);
+        Assert.True(SpinWait.SpinUntil(() => !Directory.Exists(timeoutDir), TimeSpan.FromSeconds(5)));
     }
 
     [Fact]

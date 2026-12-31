@@ -56,7 +56,10 @@ internal sealed partial class RasterContext
             }
             try
             {
-                new Thread(lane.Run) { IsBackground = true, Name = "AwAUI raster" }.UnsafeStart();
+                // NetWasm resolves this method even though browser rasterization is serial.
+                // Start without retaining the submitting thread's execution context on a shared lane.
+                var thread = new Thread(lane.Run) { IsBackground = true, Name = "AwAUI raster" };
+                using (ExecutionContext.SuppressFlow()) thread.Start();
                 return true;
             }
             catch
