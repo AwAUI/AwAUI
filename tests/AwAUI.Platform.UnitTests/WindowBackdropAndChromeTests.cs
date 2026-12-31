@@ -1061,6 +1061,113 @@ public class WindowBackdropAndChromeTests
     }
 
     [Fact]
+    public void Win32_borderless_resize_workaround_covers_all_resize_hits_and_guards_state()
+    {
+        // WindowDecorations.None 下 NonClientHitTest 返回 Resize* 时，WM_NCLBUTTONDOWN 须触发临时 WS_THICKFRAME 绕过（#341）
+        int[] resizeHits =
+        [
+            HtLeft, HtRight, HtTop, HtTopLeft, HtTopRight, HtBottom, HtBottomLeft, HtBottomRight,
+        ];
+        foreach (int ht in resizeHits)
+        {
+            Assert.True(IsResizeBorderHit(ht));
+            Assert.True(ShouldUseBorderlessResizeWorkaround(
+                WmNcLButtonDown, ht,
+                borderless: true, resizable: true, fullScreen: false, isMaximized: false, inBorderlessResize: false));
+            // 双击不进入拖拽缩放循环
+            Assert.False(ShouldUseBorderlessResizeWorkaround(
+                WmNcLButtonDblClk, ht,
+                borderless: true, resizable: true, fullScreen: false, isMaximized: false, inBorderlessResize: false));
+            // 扩展客户区/标准窗口已带 WS_THICKFRAME，不走无边框绕过
+            Assert.False(ShouldUseBorderlessResizeWorkaround(
+                WmNcLButtonDown, ht,
+                borderless: false, resizable: true, fullScreen: false, isMaximized: false, inBorderlessResize: false));
+            // 不可缩放、全屏、最大化、重入时均不触发
+            Assert.False(ShouldUseBorderlessResizeWorkaround(
+                WmNcLButtonDown, ht,
+                borderless: true, resizable: false, fullScreen: false, isMaximized: false, inBorderlessResize: false));
+            Assert.False(ShouldUseBorderlessResizeWorkaround(
+                WmNcLButtonDown, ht,
+                borderless: true, resizable: true, fullScreen: true, isMaximized: false, inBorderlessResize: false));
+            Assert.False(ShouldUseBorderlessResizeWorkaround(
+                WmNcLButtonDown, ht,
+                borderless: true, resizable: true, fullScreen: false, isMaximized: true, inBorderlessResize: false));
+            Assert.False(ShouldUseBorderlessResizeWorkaround(
+                WmNcLButtonDown, ht,
+                borderless: true, resizable: true, fullScreen: false, isMaximized: false, inBorderlessResize: true));
+        }
+
+        // 非缩放命中码不触发绕过
+        foreach (int nonResize in new[] { HtNowhere, HtClient, HtCaption, HtSysMenu, HtMinButton, HtMaxButton, HtClose })
+        {
+            Assert.False(IsResizeBorderHit(nonResize));
+            Assert.False(ShouldUseBorderlessResizeWorkaround(
+                WmNcLButtonDown, nonResize,
+                borderless: true, resizable: true, fullScreen: false, isMaximized: false, inBorderlessResize: false));
+        }
+
+        // 系统菜单 SC_SIZE（含低 4 位子方向）在无边框可缩放正常态下同样触发绕过
+        Assert.True(ShouldUseBorderlessSysCommandSizeWorkaround(
+            ScSize, borderless: true, resizable: true, fullScreen: false, isMaximized: false, inBorderlessResize: false));
+        Assert.True(ShouldUseBorderlessSysCommandSizeWorkaround(
+            ScSize | 0x0008u, borderless: true, resizable: true, fullScreen: false, isMaximized: false, inBorderlessResize: false));
+        Assert.False(ShouldUseBorderlessSysCommandSizeWorkaround(
+            ScKeyMenu, borderless: true, resizable: true, fullScreen: false, isMaximized: false, inBorderlessResize: false));
+        Assert.False(ShouldUseBorderlessSysCommandSizeWorkaround(
+            ScSize, borderless: false, resizable: true, fullScreen: false, isMaximized: false, inBorderlessResize: false));
+        Assert.False(ShouldUseBorderlessSysCommandSizeWorkaround(
+            ScSize, borderless: true, resizable: false, fullScreen: false, isMaximized: false, inBorderlessResize: false));
+        Assert.False(ShouldUseBorderlessSysCommandSizeWorkaround(
+            ScSize, borderless: true, resizable: true, fullScreen: false, isMaximized: true, inBorderlessResize: false));
+        Assert.False(ShouldUseBorderlessSysCommandSizeWorkaround(
+            ScSize, borderless: true, resizable: true, fullScreen: false, isMaximized: false, inBorderlessResize: true));
+
+        // 结束无边框临时缩放时仅撤回临时添加的 WS_THICKFRAME，不覆写循环期间变更的其他样式位
+        uint initialPopup = ComputeWindowStyle(WindowDecorations.None, resizable: true);
+        Assert.Equal(0u, initialPopup & WsThickFrame);
+        const uint wsMaximize = 0x01000000u;
+        uint styleDuringSnap = initialPopup | WsThickFrame | wsMaximize;
+        Assert.Equal(initialPopup | wsMaximize, RestoreStyleAfterBorderlessResize(styleDuringSnap, initialPopup));
+        // 若进入前本就含 WS_THICKFRAME，则原样保留
+        uint alreadyThick = initialPopup | WsThickFrame;
+        Assert.Equal(alreadyThick, RestoreStyleAfterBorderlessResize(alreadyThick, alreadyThick));
+    }
+
+    [Fact]
+    public void Win32_borderless_resize_cursor_maps_all_eight_directions()
+    {
+        (int Hit, CursorShape Expected)[] cases =
+        [
+            (HtLeft, CursorShape.ResizeHorizontal),
+            (HtRight, CursorShape.ResizeHorizontal),
+            (HtTop, CursorShape.ResizeVertical),
+            (HtBottom, CursorShape.ResizeVertical),
+            (HtTopLeft, CursorShape.ResizeNwse),
+            (HtBottomRight, CursorShape.ResizeNwse),
+            (HtTopRight, CursorShape.ResizeNesw),
+            (HtBottomLeft, CursorShape.ResizeNesw),
+        ];
+
+        foreach (var (hit, expected) in cases)
+        {
+            Assert.True(ShouldResolveBorderlessResizeCursor(
+                hit, borderless: true, resizable: true, fullScreen: false, isMaximized: false, out var cursor));
+            Assert.Equal(expected, cursor);
+            Assert.False(ShouldResolveBorderlessResizeCursor(
+                hit, borderless: false, resizable: true, fullScreen: false, isMaximized: false, out _));
+            Assert.False(ShouldResolveBorderlessResizeCursor(
+                hit, borderless: true, resizable: false, fullScreen: false, isMaximized: false, out _));
+            Assert.False(ShouldResolveBorderlessResizeCursor(
+                hit, borderless: true, resizable: true, fullScreen: false, isMaximized: true, out _));
+        }
+
+        Assert.False(ShouldResolveBorderlessResizeCursor(
+            HtCaption, borderless: true, resizable: true, fullScreen: false, isMaximized: false, out _));
+        Assert.False(ShouldResolveBorderlessResizeCursor(
+            HtClient, borderless: true, resizable: true, fullScreen: false, isMaximized: false, out _));
+    }
+
+    [Fact]
     public void Base_window_impl_defaults_exclude_from_capture_to_unsupported()
     {
         using var minimal = new MinimalWindowImpl();

@@ -1404,7 +1404,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     public override bool BeginDragResize(WindowResizeEdge edge)
     {
-        if (_closed || _hwnd == IntPtr.Zero || !_resizable || _fullScreen) return false;
+        if (_closed || _hwnd == IntPtr.Zero || !_resizable || _fullScreen || User32.IsZoomed(_hwnd) != 0) return false;
         int ht = edge switch
         {
             WindowResizeEdge.West => HTLEFT,
@@ -1422,27 +1422,39 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         User32.ReleaseCapture();
         if (_borderless)
         {
-            // WS_POPUP 默认没有 WS_THICKFRAME，DefWindowProc 不会启动原生缩放循环；
-            // 临时置位 WS_THICKFRAME 并配合 WM_NCCALCSIZE 返回 0，可在无非客户区闪烁的前提下获得系统原生缩放体验。
-            uint prevStyle = (uint)(ulong)GetWindowLongPtr(_hwnd, GWL_STYLE);
-            _inBorderlessResize = true;
-            SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(prevStyle | WS_THICKFRAME));
-            try
-            {
-                User32.SendMessageW(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(ht), lParam);
-            }
-            finally
-            {
-                if (!_closed && _hwnd != IntPtr.Zero)
-                    SetWindowLongPtr(_hwnd, GWL_STYLE, new IntPtr(prevStyle));
-                _inBorderlessResize = false;
-                if (_pendingDisplayAffinityGeometryNudge && !_clientPx.IsEmpty)
-                    SchedulePendingDisplayAffinityNudge();
-            }
+            if (_inBorderlessResize) return false;
+            _ = ExecuteBorderlessResizeMessage(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(ht), lParam);
             return true;
         }
         User32.SendMessageW(_hwnd, WM_NCLBUTTONDOWN, new IntPtr(ht), lParam);
         return true;
+    }
+
+    IntPtr ExecuteBorderlessResizeMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        // WS_POPUP 默认没有 WS_THICKFRAME，DefWindowProc 不会启动原生缩放循环；
+        // 临时置位 WS_THICKFRAME 并配合 WM_NCCALCSIZE 返回 0，可在无非客户区闪烁的前提下获得系统原生缩放体验（#341）。
+        uint prevStyle = (uint)(ulong)GetWindowLongPtr(hwnd, GWL_STYLE);
+        bool addedThickFrame = (prevStyle & WS_THICKFRAME) == 0;
+        _inBorderlessResize = true;
+        if (addedThickFrame)
+            SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(prevStyle | WS_THICKFRAME));
+        try
+        {
+            return User32.DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+        finally
+        {
+            if (addedThickFrame && !_closed && _hwnd != IntPtr.Zero)
+            {
+                uint curStyle = (uint)(ulong)GetWindowLongPtr(_hwnd, GWL_STYLE);
+                SetWindowLongPtr(_hwnd, GWL_STYLE,
+                    new IntPtr(Win32WindowChromeLogic.RestoreStyleAfterBorderlessResize(curStyle, prevStyle)));
+            }
+            _inBorderlessResize = false;
+            if (_pendingDisplayAffinityGeometryNudge && !_clientPx.IsEmpty)
+                SchedulePendingDisplayAffinityNudge();
+        }
     }
 
     public override void RequestAttention(WindowAttentionKind kind)
@@ -2517,6 +2529,17 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                         _ = ShowSystemMenuAtScreenPoint((short)LoWord(lParam), (short)HiWord(lParam));
                     return IntPtr.Zero;
                 }
+                if (Win32WindowChromeLogic.ShouldUseBorderlessResizeWorkaround(
+                        msg,
+                        ht,
+                        _borderless,
+                        _resizable,
+                        _fullScreen,
+                        isMaximized: User32.IsZoomed(hwnd) != 0,
+                        inBorderlessResize: _inBorderlessResize))
+                {
+                    return ExecuteBorderlessResizeMessage(hwnd, msg, wParam, lParam);
+                }
                 break;
             }
 
@@ -2709,7 +2732,9 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
             }
 
             case WM_SETCURSOR:
-                if (LoWord(lParam) == HTCLIENT)
+            {
+                int ht = (short)LoWord(lParam);
+                if (ht == HTCLIENT)
                 {
                     if (_nativeViewHost is { HasCompositionSlots: true } && _nativeViewHost.TryGetHoverCursor(out var embeddedCursor))
                     {
@@ -2719,7 +2744,19 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                     User32.SetCursor(_cursor);
                     return new IntPtr(1);
                 }
+                if (Win32WindowChromeLogic.ShouldResolveBorderlessResizeCursor(
+                        ht,
+                        _borderless,
+                        _resizable,
+                        _fullScreen,
+                        isMaximized: User32.IsZoomed(hwnd) != 0,
+                        out var resizeCursor))
+                {
+                    User32.SetCursor(LoadCursor(resizeCursor));
+                    return new IntPtr(1);
+                }
                 break;
+            }
 
             case WM_MOUSEACTIVATE:
                 if (!_canActivate) return new IntPtr(MA_NOACTIVATE);
@@ -2830,6 +2867,16 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
                 // 保留 Alt+Space（lParam == ' '）、Alt+F4（SC_CLOSE）、原生菜单栏以及任务栏最小化/还原。
                 if (Win32WindowChromeLogic.ShouldSuppressSysCommandKeyMenu((uint)(long)wParam, lParam, _menuBar is { HasMenu: true }))
                     return IntPtr.Zero;
+                if (Win32WindowChromeLogic.ShouldUseBorderlessSysCommandSizeWorkaround(
+                        (uint)(long)wParam,
+                        _borderless,
+                        _resizable,
+                        _fullScreen,
+                        isMaximized: User32.IsZoomed(hwnd) != 0,
+                        inBorderlessResize: _inBorderlessResize))
+                {
+                    return ExecuteBorderlessResizeMessage(hwnd, msg, wParam, lParam);
+                }
                 break;
 
             case WM_THEMECHANGED:

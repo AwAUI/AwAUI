@@ -61,6 +61,7 @@ internal static class Win32WindowChromeLogic
     public const uint WmNcLButtonDblClk = 0x00A3;
     public const uint WmNcMouseHover = 0x02A0;
     public const uint WmNcMouseLeave = 0x02A2;
+    public const uint ScSize = 0xF000;
     public const uint ScKeyMenu = 0xF100;
 
     /// <summary>
@@ -339,6 +340,101 @@ internal static class Win32WindowChromeLogic
     /// <summary>是否为需要拦截经典按钮重绘并保留原生悬停交互（含 Win11 Snap Layouts）的标题栏系统按钮命中码。</summary>
     public static bool IsCaptionButtonHit(int hitTest) =>
         hitTest is HtMinButton or HtMaxButton or HtClose;
+
+    /// <summary>是否为表示窗口四边或四角缩放的非客户区命中码（<c>HTLEFT..HTBOTTOMRIGHT</c>）。</summary>
+    public static bool IsResizeBorderHit(int hitTest) =>
+        hitTest is >= HtLeft and <= HtBottomRight;
+
+    /// <summary>将非客户区缩放命中码映射为对应的系统缩放光标形状。</summary>
+    public static bool TryResolveResizeCursor(int hitTest, out CursorShape cursor)
+    {
+        switch (hitTest)
+        {
+            case HtLeft:
+            case HtRight:
+                cursor = CursorShape.ResizeHorizontal;
+                return true;
+            case HtTop:
+            case HtBottom:
+                cursor = CursorShape.ResizeVertical;
+                return true;
+            case HtTopLeft:
+            case HtBottomRight:
+                cursor = CursorShape.ResizeNwse;
+                return true;
+            case HtTopRight:
+            case HtBottomLeft:
+                cursor = CursorShape.ResizeNesw;
+                return true;
+            default:
+                cursor = CursorShape.Arrow;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// 判定无边框（<c>WS_POPUP</c>）窗口在收到 <c>WM_NCLBUTTONDOWN</c> 时是否需要临时置位 <c>WS_THICKFRAME</c>
+    /// 再交由 <c>DefWindowProcW</c> 启动原生缩放循环（#341）：
+    /// <c>WS_POPUP</c> 默认不含 <c>WS_THICKFRAME</c>，即便 <c>WM_NCHITTEST</c> 返回了 <c>HTLEFT..HTBOTTOMRIGHT</c>，
+    /// <c>DefWindowProcW</c> 也不会进入缩放循环；非无边框、不可缩放、全屏、最大化或已在无边框缩放循环内时无需介入。
+    /// </summary>
+    public static bool ShouldUseBorderlessResizeWorkaround(
+        uint message,
+        int hitTest,
+        bool borderless,
+        bool resizable,
+        bool fullScreen,
+        bool isMaximized,
+        bool inBorderlessResize) =>
+        message == WmNcLButtonDown
+        && borderless
+        && resizable
+        && !fullScreen
+        && !isMaximized
+        && !inBorderlessResize
+        && IsResizeBorderHit(hitTest);
+
+    /// <summary>
+    /// 判定无边框（<c>WS_POPUP</c>）窗口在收到 <c>WM_SYSCOMMAND(SC_SIZE)</c> 时是否需要临时置位 <c>WS_THICKFRAME</c>
+    /// 以启动系统缩放循环（#341，例如经由系统菜单「大小」发起）。
+    /// </summary>
+    public static bool ShouldUseBorderlessSysCommandSizeWorkaround(
+        uint wParam,
+        bool borderless,
+        bool resizable,
+        bool fullScreen,
+        bool isMaximized,
+        bool inBorderlessResize) =>
+        (wParam & 0xFFF0u) == ScSize
+        && borderless
+        && resizable
+        && !fullScreen
+        && !isMaximized
+        && !inBorderlessResize;
+
+    /// <summary>
+    /// 判定无边框（<c>WS_POPUP</c>）窗口在 <c>WM_SETCURSOR</c> 命中缩放边缘时是否显式设置对应缩放光标（#341）。
+    /// </summary>
+    public static bool ShouldResolveBorderlessResizeCursor(
+        int hitTest,
+        bool borderless,
+        bool resizable,
+        bool fullScreen,
+        bool isMaximized,
+        out CursorShape cursor)
+    {
+        if (borderless && resizable && !fullScreen && !isMaximized && TryResolveResizeCursor(hitTest, out cursor))
+            return true;
+        cursor = CursorShape.Arrow;
+        return false;
+    }
+
+    /// <summary>
+    /// 无边框临时缩放结束后计算应恢复的窗口样式：若进入前本不含 <c>WS_THICKFRAME</c>，则仅清除临时置位的
+    /// <c>WS_THICKFRAME</c>，保留缩放循环期间可能发生变化的其他样式位（如最大化或可见态）。
+    /// </summary>
+    public static uint RestoreStyleAfterBorderlessResize(uint currentStyle, uint previousStyle) =>
+        (previousStyle & WsThickFrame) == 0 ? currentStyle & ~WsThickFrame : currentStyle;
 
     /// <summary>
     /// 扩展客户区模式下，应先交由 <c>DwmDefWindowProc</c> 处理的非客户区悬停/离开消息：
