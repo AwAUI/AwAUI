@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Platform;
 using AwAUI.Threading;
 using AwAUI.UI;
@@ -40,6 +41,9 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
     string _lastErrorMessage = string.Empty;
 
     NativeViewHostElement? _hostElement;
+    GpuViewportElement? _compositedViewport;
+    GpuSurface? _videoSurface;
+    GpuInteropFeature? _gpuInterop;
     UIHost? _uiHost;
     IDispatcher? _dispatcher;
     MediaBackend? _explicitBackend;
@@ -84,6 +88,8 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
     }
 
     public MediaKind Kind => _kind;
+    public MediaPresentationMode PresentationMode => (_frozenOptions ?? _options).PresentationMode;
+    public GpuSurface? VideoSurface => _videoSurface;
     public MediaPlaybackState State => _state;
     public MediaErrorCode LastErrorCode => _lastErrorCode;
     public string LastErrorMessage => _lastErrorMessage;
@@ -325,6 +331,30 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
         _pendingTrack = track;
     }
 
+    /// <summary>截取当前视频帧为独立 <see cref="Bitmap"/>；在自绘合成模式下可直接回读当前帧或由后端抓帧。</summary>
+    public async Task<Bitmap?> CaptureSnapshotAsync(CancellationToken ct = default)
+    {
+        if (_state == MediaPlaybackState.Disposed) return null;
+        if (_instance is not null)
+        {
+            try
+            {
+                var captured = await _instance.CaptureSnapshotAsync(ct).ConfigureAwait(false);
+                if (captured is not null) return captured;
+            }
+            catch { }
+        }
+        var fallback = _videoSurface?.AcquireLatestFrame()?.SoftwareFallback;
+        if (fallback is { IsDisposed: false, Width: > 0, Height: > 0 })
+        {
+            var copy = new Bitmap(new PixelSize(fallback.Width, fallback.Height), fallback.Format);
+            MediaBitmapFramePool.CopyOpaque32BitRows(fallback.Address, fallback.RowBytes, copy);
+            GC.KeepAlive(fallback);
+            return copy;
+        }
+        return null;
+    }
+
     /// <summary>Airspace 弹窗兜底：截取当前视频帧为位图并隐藏原生覆盖视图；弹窗关闭后调用 <see cref="ResumeFromSnapshot"/>。</summary>
     public async Task<bool> SuspendToSnapshotAsync(CancellationToken ct = default)
     {
@@ -382,6 +412,9 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
 
     // ------------------------------------------------------------ 宿主与后端挂载
 
+    /// <summary>自绘合成模式下每次提交新的 CPU 位图帧时触发（供 <c>DrawingSurface</c> 或自定义绘制消费，#339）。</summary>
+    public event Action<Bitmap>? VideoFrameAvailable;
+
     /// <summary>绑定纯音频后端（允许无窗口、无视觉树直接运行，供 <see cref="AudioPlayer"/> 与 <see cref="Audio"/> 使用）。</summary>
     public void AttachBackend(MediaBackend? explicitBackend = null, UIHost? uiHost = null)
     {
@@ -396,6 +429,118 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
         {
             EnsureAudioInstanceStarted(uiHost?.Window, explicitBackend);
         }
+    }
+
+    internal void AttachCompositedSurface(
+        GpuViewportElement viewport,
+        GpuSurface surface,
+        GpuInteropFeature? interop,
+        UIHost? uiHost,
+        MediaBackend? explicitBackend)
+    {
+        if (_state == MediaPlaybackState.Disposed) return;
+        if (!ReferenceEquals(_videoSurface, surface))
+        {
+            if (_videoSurface is not null) _videoSurface.FramePresented -= HandleSurfaceFramePresented;
+            _videoSurface = surface;
+            _videoSurface.FramePresented += HandleSurfaceFramePresented;
+        }
+        _compositedViewport = viewport;
+        _gpuInterop = interop;
+        if (uiHost is not null)
+        {
+            _uiHost = uiHost;
+            _dispatcher = uiHost.Dispatcher;
+        }
+        _explicitBackend = explicitBackend;
+
+        // KeepAlive 复挂路径：直接重新挂接合成表面
+        if (_instance is not null)
+        {
+            if (_kind == MediaKind.Video)
+            {
+                _instance.AttachVideoSurface(surface, interop);
+                SyncHostSnapshot();
+            }
+            return;
+        }
+
+        if (_isCreatingInstance) return;
+
+        var backend = MediaRegistry.Resolve(uiHost?.Window, explicitBackend);
+        if (backend is null)
+        {
+            ReportError(MediaErrorCode.BackendNotRegistered, "No MediaBackend has been registered. Call UseMedia() or MediaRegistry.RegisterDefault(...).");
+            return;
+        }
+
+        if (_kind == MediaKind.Video && !backend.Capabilities.HasFlag(MediaCapabilities.CompositedFrames))
+        {
+            ReportError(MediaErrorCode.NativeHostUnsupported,
+                $"MediaBackend '{backend.Name}' does not support composited video frames (MediaCapabilities.CompositedFrames).");
+            return;
+        }
+
+        if (_options.PresentationMode == MediaPresentationMode.NativeOverlay)
+            _options.PresentationMode = MediaPresentationMode.Composited;
+
+        StartCreateInstance(backend, uiHost?.Window);
+        SyncHostSnapshot();
+    }
+
+    internal void DetachCompositedSurface(GpuViewportElement viewport)
+    {
+        if (!ReferenceEquals(_compositedViewport, viewport)) return;
+        _compositedViewport = null;
+        if (_videoSurface is not null)
+        {
+            _videoSurface.FramePresented -= HandleSurfaceFramePresented;
+            _videoSurface = null;
+        }
+        _gpuInterop = null;
+        _instance?.AttachVideoSurface(null, null);
+
+        if (_state == MediaPlaybackState.Disposed) return;
+
+        var policy = (_frozenOptions ?? _options).DetachPolicy;
+        if (policy == MediaDetachPolicy.ContinueInBackground) return;
+        if (policy == MediaDetachPolicy.PauseAndKeepAlive)
+        {
+            if (_state is MediaPlaybackState.Playing or MediaPlaybackState.Buffering)
+                Pause();
+            return;
+        }
+
+        CancelAndDisposeInstance();
+        _sourceDirty = _source is not null;
+        _frozenSnapshot = null;
+        _uiHost = null;
+        if (_state != MediaPlaybackState.Idle) SetState(MediaPlaybackState.Idle);
+    }
+
+    internal void DispatchFrameTick(TimeSpan timestamp)
+    {
+        if (_state == MediaPlaybackState.Disposed) return;
+        _instance?.OnFrameTick(timestamp);
+    }
+
+    internal void NotifyGpuResourcesInvalidated()
+    {
+        if (_state == MediaPlaybackState.Disposed) return;
+        _instance?.OnGpuResourcesInvalidated();
+    }
+
+    void HandleSurfaceFramePresented()
+    {
+        var handler = VideoFrameAvailable;
+        if (handler is null) return;
+        var bmp = _videoSurface?.AcquireLatestFrame()?.SoftwareFallback;
+        if (bmp is not null && !bmp.IsDisposed)
+            RunOnUiThread(() =>
+            {
+                if (_state != MediaPlaybackState.Disposed && !bmp.IsDisposed)
+                    VideoFrameAvailable?.Invoke(bmp);
+            });
     }
 
     internal void AttachHost(NativeViewHostElement hostElement, UIHost uiHost, MediaBackend? explicitBackend)
@@ -555,6 +700,11 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
         if (_kind == MediaKind.Video)
         {
             created.SetVideoStretch(_stretch);
+            if (_videoSurface is { } surface)
+            {
+                created.AttachVideoSurface(surface, _gpuInterop);
+                SyncHostSnapshot();
+            }
             if (_hostElement is { } host)
             {
                 host.SetHandle(created.NativeHandle);
@@ -744,7 +894,10 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
     void SyncHostSnapshot()
     {
         if (_kind != MediaKind.Video) return;
-        _hostElement?.SetSnapshot(EffectiveSnapshot);
+        var snap = EffectiveSnapshot;
+        _hostElement?.SetSnapshot(snap);
+        if (_videoSurface is { } surface && snap is not null && !snap.IsDisposed)
+            surface.PresentSoftwareFrame(snap);
     }
 
     void RunOnUiThread(Action action)
@@ -796,6 +949,13 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
             host.SetSnapshot(null);
             _hostElement = null;
         }
+        if (_videoSurface is not null)
+        {
+            _videoSurface.FramePresented -= HandleSurfaceFramePresented;
+            _videoSurface = null;
+        }
+        _compositedViewport = null;
+        _gpuInterop = null;
         CancelAndDisposeInstance();
         if (_sourceDirty
             && _source is { Kind: MediaSourceKind.DataSource, OwnsDataSource: true, DataSource: { } pendingDataSource })

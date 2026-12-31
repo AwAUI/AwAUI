@@ -244,7 +244,7 @@ public class GpuSurface : IDisposable
         FramePresented?.Invoke();
     }
 
-    /// <summary>软件后端或 GPU 不可用时的可选 CPU 位图兜底。</summary>
+    /// <summary>软件后端或 GPU 不可用时的可选 CPU 位图兜底（保留既有 GPU 纹理引用，供混合模式回退）。</summary>
     public virtual void PresentSoftwareFallback(Bitmap bitmap)
     {
         if (bitmap is null) throw new ArgumentNullException(nameof(bitmap));
@@ -255,6 +255,29 @@ public class GpuSurface : IDisposable
             var prev = _current;
             _current = new GpuSurfaceFrame(prev?.Texture, prev?.Sync ?? default, bitmap, prev?.OnConsumed, serial);
         }
+        FramePresented?.Invoke();
+    }
+
+    /// <summary>
+    /// 提交一张 CPU 位图作为最新帧（清除旧 GPU 纹理并以 Mailbox 语义在被覆盖或消费后回调 <paramref name="onConsumed"/> 归还缓冲池），
+    /// 同时兼容软件渲染后端与 GPU 渲染后端（#339）。
+    /// </summary>
+    public virtual void PresentSoftwareFrame(Bitmap bitmap, Action? onConsumed = null)
+    {
+        if (bitmap is null) throw new ArgumentNullException(nameof(bitmap));
+        GpuSurfaceFrame? replaced;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                onConsumed?.Invoke();
+                return;
+            }
+            long serial = ++_serial;
+            replaced = _current;
+            _current = new GpuSurfaceFrame(texture: null, sync: default, bitmap, onConsumed, serial);
+        }
+        replaced?.NotifyConsumed();
         FramePresented?.Invoke();
     }
 

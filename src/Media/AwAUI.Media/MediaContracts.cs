@@ -10,7 +10,7 @@ public enum MediaKind
     Audio,
 }
 
-/// <summary>视频画面呈现模式（design/32，D59）。</summary>
+/// <summary>视频画面呈现模式（design/32，D59；#339）。</summary>
 public enum MediaPresentationMode
 {
     /// <summary>主路径：原生视频表面经 <see cref="UI.NativeViewHost"/> 叠加在自绘表面之上（硬件零拷贝解码）。</summary>
@@ -18,6 +18,12 @@ public enum MediaPresentationMode
 
     /// <summary>软件/无头路径：纯音频无画面或软件帧位图呈现。</summary>
     HeadlessOrSoftware,
+
+    /// <summary>
+    /// 自绘合成管线模式（#339）：视频帧通过 <see cref="Graphics.Interop.GpuSurface"/> 与 <see cref="UI.GpuViewport"/>
+    /// 进入 AwAUI 自绘合成管线，支持视频上方叠加任意 UI 元素、CSS <c>z-index</c>、圆角裁剪、透明度与变换（同时支持软件渲染与 GPU 渲染）。
+    /// </summary>
+    Composited,
 }
 
 /// <summary>媒体后端能力位掩码。</summary>
@@ -37,6 +43,10 @@ public enum MediaCapabilities
     HardwareAcceleration = 1 << 9,
     AudioSessionControl = 1 << 10,
     CustomDataSource = 1 << 11,
+    /// <summary>支持将解码后的视频帧输出到 <see cref="Graphics.Interop.GpuSurface"/> 参与自绘合成（含软件路径，#339）。</summary>
+    CompositedFrames = 1 << 12,
+    /// <summary>支持将视频帧以零拷贝外部 GPU 纹理（如 IOSurface / DXGI 共享纹理 / DMA-BUF）提交到 <see cref="Graphics.Interop.GpuSurface"/>。</summary>
+    GpuZeroCopyFrames = 1 << 13,
 }
 
 /// <summary>媒体播放器生命周期与播放状态机（design/32 §2.2）。</summary>
@@ -135,6 +145,9 @@ public sealed class MediaCreationOptions
     /// <summary>是否在系统支持时允许与其它应用混音（默认 false）。</summary>
     public bool MixWithOthers { get; set; }
 
+    /// <summary>视频画面呈现模式（默认 <see cref="MediaPresentationMode.NativeOverlay"/>；设为 <see cref="MediaPresentationMode.Composited"/> 进入自绘合成管线）。</summary>
+    public MediaPresentationMode PresentationMode { get; set; } = MediaPresentationMode.NativeOverlay;
+
     /// <summary>内部深拷贝快照，防止创建开始后外部继续修改导致竞态。</summary>
     internal MediaCreationOptions Clone() => new()
     {
@@ -142,6 +155,7 @@ public sealed class MediaCreationOptions
         AudioSessionCategory = AudioSessionCategory,
         PreferHardwareDecoding = PreferHardwareDecoding,
         MixWithOthers = MixWithOthers,
+        PresentationMode = PresentationMode,
     };
 }
 

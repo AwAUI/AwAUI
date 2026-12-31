@@ -61,6 +61,12 @@ public static class MacMediaInteropMath
     public const string GravityResizeAspectFill = "AVLayerVideoGravityResizeAspectFill";
     public const string GravityResize = "AVLayerVideoGravityResize";
 
+    /// <summary>CoreVideo <c>kCVPixelFormatType_32BGRA</c>（'BGRA' = 0x42475241）。</summary>
+    public const uint CVPixelFormatType32BGRA = 0x42475241u;
+
+    /// <summary>CoreVideo <c>kCVPixelBufferLock_ReadOnly</c>。</summary>
+    public const ulong CVPixelBufferLockReadOnly = 1UL;
+
     public static CMTime FromTimeSpan(TimeSpan time, int timescale = DefaultTimescale)
     {
         if (timescale <= 0) timescale = DefaultTimescale;
@@ -107,8 +113,21 @@ internal static unsafe class AVFoundationObjC
     static readonly object s_initGate = new();
     static IntPtr s_avFoundationHandle;
     static IntPtr s_coreMediaHandle;
+    static IntPtr s_coreVideoHandle;
+
+    static delegate* unmanaged[Cdecl]<IntPtr, ulong, int> s_cvLockBaseAddress;
+    static delegate* unmanaged[Cdecl]<IntPtr, ulong, int> s_cvUnlockBaseAddress;
+    static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> s_cvGetBaseAddress;
+    static delegate* unmanaged[Cdecl]<IntPtr, nuint> s_cvGetWidth;
+    static delegate* unmanaged[Cdecl]<IntPtr, nuint> s_cvGetHeight;
+    static delegate* unmanaged[Cdecl]<IntPtr, nuint> s_cvGetBytesPerRow;
+    static delegate* unmanaged[Cdecl]<IntPtr, IntPtr> s_cvGetIOSurface;
+    static delegate* unmanaged[Cdecl]<IntPtr, void> s_cvRelease;
+    static IntPtr s_kCVPixelBufferPixelFormatTypeKey;
+    static IntPtr s_kCVPixelBufferIOSurfacePropertiesKey;
 
     [DllImport(LibSystem, EntryPoint = "dlopen")] static extern IntPtr DlOpen(byte* path, int mode);
+    [DllImport(LibSystem, EntryPoint = "dlsym")] static extern IntPtr DlSym(IntPtr handle, byte* symbol);
     [DllImport(LibObjC)] static extern IntPtr objc_getClass(byte* name);
     [DllImport(LibObjC)] static extern IntPtr sel_registerName(byte* name);
     [DllImport(LibObjC)] public static extern IntPtr objc_autoreleasePoolPush();
@@ -119,6 +138,9 @@ internal static unsafe class AVFoundationObjC
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, IntPtr b);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, CGRect rect);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, byte* utf8);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr SendUInt(IntPtr self, IntPtr sel, uint value);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern byte SendByteCMTime(IntPtr self, IntPtr sel, CMTime time);
+    [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern IntPtr SendCMTimeOutCMTime(IntPtr self, IntPtr sel, CMTime time, CMTime* outTime);
 
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel);
     [DllImport(LibObjC, EntryPoint = "objc_msgSend")] public static extern void SendVoid(IntPtr self, IntPtr sel, IntPtr a);
@@ -142,6 +164,13 @@ internal static unsafe class AVFoundationObjC
         return SendCMTimeArm64(self, sel);
     }
 
+    static IntPtr LoadSym(IntPtr handle, string symbol)
+    {
+        if (handle == IntPtr.Zero) return IntPtr.Zero;
+        var bytes = Encoding.UTF8.GetBytes(symbol + "\0");
+        fixed (byte* p = bytes) return DlSym(handle, p);
+    }
+
     public static bool EnsureFrameworksLoaded()
     {
         if (s_avFoundationHandle != IntPtr.Zero) return true;
@@ -151,11 +180,67 @@ internal static unsafe class AVFoundationObjC
             var cmPath = Encoding.UTF8.GetBytes("/System/Library/Frameworks/CoreMedia.framework/CoreMedia\0");
             fixed (byte* p = cmPath) s_coreMediaHandle = DlOpen(p, RTLD_LAZY | RTLD_GLOBAL);
 
+            var cvPath = Encoding.UTF8.GetBytes("/System/Library/Frameworks/CoreVideo.framework/CoreVideo\0");
+            fixed (byte* p = cvPath) s_coreVideoHandle = DlOpen(p, RTLD_LAZY | RTLD_GLOBAL);
+
             var avPath = Encoding.UTF8.GetBytes("/System/Library/Frameworks/AVFoundation.framework/AVFoundation\0");
             fixed (byte* p = avPath) s_avFoundationHandle = DlOpen(p, RTLD_LAZY | RTLD_GLOBAL);
 
+            if (s_coreVideoHandle != IntPtr.Zero)
+            {
+                s_cvLockBaseAddress = (delegate* unmanaged[Cdecl]<IntPtr, ulong, int>)LoadSym(s_coreVideoHandle, "CVPixelBufferLockBaseAddress");
+                s_cvUnlockBaseAddress = (delegate* unmanaged[Cdecl]<IntPtr, ulong, int>)LoadSym(s_coreVideoHandle, "CVPixelBufferUnlockBaseAddress");
+                s_cvGetBaseAddress = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)LoadSym(s_coreVideoHandle, "CVPixelBufferGetBaseAddress");
+                s_cvGetWidth = (delegate* unmanaged[Cdecl]<IntPtr, nuint>)LoadSym(s_coreVideoHandle, "CVPixelBufferGetWidth");
+                s_cvGetHeight = (delegate* unmanaged[Cdecl]<IntPtr, nuint>)LoadSym(s_coreVideoHandle, "CVPixelBufferGetHeight");
+                s_cvGetBytesPerRow = (delegate* unmanaged[Cdecl]<IntPtr, nuint>)LoadSym(s_coreVideoHandle, "CVPixelBufferGetBytesPerRow");
+                s_cvGetIOSurface = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)LoadSym(s_coreVideoHandle, "CVPixelBufferGetIOSurface");
+                s_cvRelease = (delegate* unmanaged[Cdecl]<IntPtr, void>)LoadSym(s_coreVideoHandle, "CVPixelBufferRelease");
+
+                IntPtr fmtKeySym = LoadSym(s_coreVideoHandle, "kCVPixelBufferPixelFormatTypeKey");
+                if (fmtKeySym != IntPtr.Zero) s_kCVPixelBufferPixelFormatTypeKey = *(IntPtr*)fmtKeySym;
+                IntPtr ioKeySym = LoadSym(s_coreVideoHandle, "kCVPixelBufferIOSurfacePropertiesKey");
+                if (ioKeySym != IntPtr.Zero) s_kCVPixelBufferIOSurfacePropertiesKey = *(IntPtr*)ioKeySym;
+            }
+
             return s_avFoundationHandle != IntPtr.Zero && Class("AVPlayer") != IntPtr.Zero;
         }
+    }
+
+    public static bool HasCoreVideo =>
+        s_cvLockBaseAddress != null && s_cvUnlockBaseAddress != null && s_cvGetBaseAddress != null
+        && s_cvGetWidth != null && s_cvGetHeight != null && s_cvGetBytesPerRow != null && s_cvRelease != null;
+
+    public static IntPtr PixelBufferPixelFormatTypeKey =>
+        s_kCVPixelBufferPixelFormatTypeKey != IntPtr.Zero ? s_kCVPixelBufferPixelFormatTypeKey : ToNSString("PixelFormatType");
+
+    public static IntPtr PixelBufferIOSurfacePropertiesKey =>
+        s_kCVPixelBufferIOSurfacePropertiesKey != IntPtr.Zero ? s_kCVPixelBufferIOSurfacePropertiesKey : ToNSString("IOSurfaceProperties");
+
+    public static int CVPixelBufferLockBaseAddress(IntPtr pixelBuffer, ulong lockFlags) =>
+        s_cvLockBaseAddress != null ? s_cvLockBaseAddress(pixelBuffer, lockFlags) : -1;
+
+    public static int CVPixelBufferUnlockBaseAddress(IntPtr pixelBuffer, ulong lockFlags) =>
+        s_cvUnlockBaseAddress != null ? s_cvUnlockBaseAddress(pixelBuffer, lockFlags) : -1;
+
+    public static IntPtr CVPixelBufferGetBaseAddress(IntPtr pixelBuffer) =>
+        s_cvGetBaseAddress != null ? s_cvGetBaseAddress(pixelBuffer) : IntPtr.Zero;
+
+    public static int CVPixelBufferGetWidth(IntPtr pixelBuffer) =>
+        s_cvGetWidth != null ? (int)s_cvGetWidth(pixelBuffer) : 0;
+
+    public static int CVPixelBufferGetHeight(IntPtr pixelBuffer) =>
+        s_cvGetHeight != null ? (int)s_cvGetHeight(pixelBuffer) : 0;
+
+    public static int CVPixelBufferGetBytesPerRow(IntPtr pixelBuffer) =>
+        s_cvGetBytesPerRow != null ? (int)s_cvGetBytesPerRow(pixelBuffer) : 0;
+
+    public static IntPtr CVPixelBufferGetIOSurface(IntPtr pixelBuffer) =>
+        s_cvGetIOSurface != null ? s_cvGetIOSurface(pixelBuffer) : IntPtr.Zero;
+
+    public static void CVPixelBufferRelease(IntPtr pixelBuffer)
+    {
+        if (pixelBuffer != IntPtr.Zero && s_cvRelease != null) s_cvRelease(pixelBuffer);
     }
 
     public static IntPtr Class(string name) =>

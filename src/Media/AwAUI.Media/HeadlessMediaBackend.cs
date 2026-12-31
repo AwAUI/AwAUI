@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Platform;
 
 namespace AwAUI.Media;
@@ -46,7 +47,8 @@ public sealed class HeadlessMediaBackend : MediaBackend
         | MediaCapabilities.CustomHttpHeaders
         | MediaCapabilities.TrackSelection
         | MediaCapabilities.SnapshotCapture
-        | MediaCapabilities.CustomDataSource;
+        | MediaCapabilities.CustomDataSource
+        | MediaCapabilities.CompositedFrames;
 
     public override async Task<MediaPlayerInstance> CreatePlayerAsync(
         MediaKind kind,
@@ -64,7 +66,8 @@ public sealed class HeadlessMediaBackend : MediaBackend
         if (FailCreationWith is { } failure) throw failure;
 
         int id = Interlocked.Increment(ref _nextHandleId);
-        var handle = kind == MediaKind.Video
+        bool composited = options.PresentationMode is MediaPresentationMode.Composited or MediaPresentationMode.HeadlessOrSoftware;
+        var handle = kind == MediaKind.Video && !composited
             ? new NativeViewHandle(new IntPtr(0x5000 + id), $"headless_video_{id}")
             : NativeViewHandle.Empty;
 
@@ -123,8 +126,32 @@ public sealed class HeadlessMediaPlayerInstance : MediaPlayerInstance
     public MediaTrack? SelectedTrack { get; private set; }
     public bool IsDisposed { get; private set; }
     public Bitmap? SimulatedSnapshot { get; set; }
+    public GpuSurface? AttachedVideoSurface { get; private set; }
+    public GpuInteropFeature? AttachedGpuInterop { get; private set; }
+    public int FrameTickCount { get; private set; }
 
     public IReadOnlyList<string> CommandLog => _commandLog;
+
+    public override void AttachVideoSurface(GpuSurface? surface, GpuInteropFeature? interop)
+    {
+        AttachedVideoSurface = surface;
+        AttachedGpuInterop = interop;
+        _commandLog.Add(surface is null ? "DetachSurface" : "AttachSurface");
+    }
+
+    public override void OnFrameTick(TimeSpan timestamp)
+    {
+        if (IsDisposed) return;
+        FrameTickCount++;
+    }
+
+    /// <summary>向已绑定的自绘合成表面提交一帧模拟视频位图（用于无头/软件合成像素级测试，#339）。</summary>
+    public void SimulateVideoFrame(Bitmap frame, Action? onConsumed = null)
+    {
+        if (frame is null) throw new ArgumentNullException(nameof(frame));
+        SimulatedSnapshot = frame;
+        AttachedVideoSurface?.PresentSoftwareFrame(frame, onConsumed);
+    }
 
     public override void Open(MediaSource source)
     {

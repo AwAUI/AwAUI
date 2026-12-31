@@ -15,6 +15,7 @@ public sealed class Video : Component
     MediaController? _ownedController;
     MediaController? _boundController;
     NativeViewHostElement? _hostElement;
+    GpuViewportElement? _compositedViewport;
 
     MediaSource? _lastOpenedSource;
     bool _autoPlayIssuedForSource;
@@ -77,6 +78,21 @@ public sealed class Video : Component
     /// <summary>是否在视频下方渲染内置自绘控制条（非重叠布局，零 Airspace 冲突）。</summary>
     public bool ShowControls { get; set; }
 
+    /// <summary>
+    /// 视频画面呈现模式（默认跟随 <see cref="CreationOptions"/> / <see cref="MediaPresentationMode.NativeOverlay"/>）。
+    /// 设为 <see cref="MediaPresentationMode.Composited"/>（或 <see cref="MediaPresentationMode.HeadlessOrSoftware"/>）
+    /// 时进入自绘合成管线，支持视频上方叠加任意 UI 元素、圆角裁剪、透明度与纯软件渲染（#339）。
+    /// </summary>
+    public MediaPresentationMode? PresentationMode { get; set; }
+
+    /// <summary>
+    /// 自绘合成模式（<see cref="MediaPresentationMode.Composited"/>）下直接叠加在视频画面之上的子元素（字幕、标注、弹幕、悬浮控件等）。
+    /// </summary>
+    public NodeList Children { get; set; } = new();
+
+    /// <summary>自绘合成模式下每帧新位图到达时的可选回调（供 <c>DrawingSurface</c> 等自定义消费）。</summary>
+    public Action<Bitmap>? OnVideoFrame { get; set; }
+
     // ------------------------------------------------------------ 事件 Props
 
     public Action<MediaStateChangedEventArgs>? OnStateChanged { get; set; }
@@ -91,11 +107,20 @@ public sealed class Video : Component
     /// <summary>当前生效的控制器（外部传入或内部托管）。</summary>
     public MediaController EffectiveController => EnsureBoundController();
 
+    MediaPresentationMode EffectivePresentationMode =>
+        PresentationMode
+        ?? Controller?.PresentationMode
+        ?? CreationOptions?.PresentationMode
+        ?? MediaPresentationMode.NativeOverlay;
+
     protected override Node Build()
     {
         _ = _uiRevision.Value;
         var controller = EnsureBoundController();
         SyncDeclarativeProps(controller);
+
+        if (EffectivePresentationMode is MediaPresentationMode.Composited or MediaPresentationMode.HeadlessOrSoftware)
+            return BuildComposited(controller);
 
         var nativeHost = new NativeViewHost
         {
@@ -133,6 +158,108 @@ public sealed class Video : Component
         return container;
     }
 
+    Node BuildComposited(MediaController controller)
+    {
+        string objectFit = (Stretch ?? controller.Stretch) switch
+        {
+            VideoStretch.UniformToFill => "cover",
+            VideoStretch.Fill => "fill",
+            VideoStretch.None => "none",
+            _ => "contain",
+        };
+        bool hasOverlays = Children.Count > 0;
+        bool needWrapper = ShowControls || hasOverlays;
+        string viewportStyle = hasOverlays
+            ? $"display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:{objectFit};background:#000000;"
+            : (ShowControls
+                ? $"display:block;flex:1;width:100%;min-height:0;object-fit:{objectFit};background:#000000;"
+                : AppendObjectFitStyle(Style.Text, objectFit));
+
+        var viewport = new GpuViewport
+        {
+            Class = needWrapper ? "aw-video-surface" : ClassValue.Cx("aw-video aw-video-composited", (Class.Text, !Class.IsEmpty)),
+            Id = needWrapper ? null : Id,
+            Role = needWrapper ? Role.None : Role,
+            AriaLabel = needWrapper ? null : AriaLabel,
+            TabIndex = needWrapper ? null : TabIndex,
+            Width = needWrapper ? null : Width,
+            Height = needWrapper ? null : Height,
+            Style = viewportStyle,
+            ContinuousRendering = controller.State is MediaPlaybackState.Opening or MediaPlaybackState.Playing or MediaPlaybackState.Buffering,
+            OnInteropReady = HandleCompositedReady,
+            OnRenderTick = HandleCompositedTick,
+            OnResourcesInvalidated = HandleCompositedResourcesInvalidated,
+        };
+
+        if (!needWrapper)
+            return viewport;
+
+        Node stage;
+        if (hasOverlays)
+        {
+            var stageDiv = new Div
+            {
+                Class = "aw-video-stage",
+                Style = ShowControls
+                    ? "position:relative;flex:1;width:100%;min-height:0;overflow:hidden;background:#000000;"
+                    : BuildStageStyle(),
+                Id = ShowControls ? null : Id,
+                Role = ShowControls ? Role.None : (Role == Role.None ? Role.Region : Role),
+                AriaLabel = ShowControls ? null : (AriaLabel ?? "Video player"),
+                TabIndex = ShowControls ? null : TabIndex,
+            };
+            stageDiv.Children.Add(viewport);
+            var overlayLayer = new Div
+            {
+                Class = "aw-video-overlay",
+                Style = "position:absolute;inset:0;",
+            };
+            for (int i = 0; i < Children.Count; i++)
+                overlayLayer.Children.Add(Children[i]);
+            stageDiv.Children.Add(overlayLayer);
+            stage = stageDiv;
+        }
+        else
+        {
+            stage = viewport;
+        }
+
+        if (!ShowControls)
+        {
+            if (stage is Div d)
+                d.Class = ClassValue.Cx("aw-video aw-video-composited", (Class.Text, !Class.IsEmpty));
+            return stage;
+        }
+
+        var container = new Div
+        {
+            Id = Id,
+            Class = ClassValue.Cx("aw-video-container aw-video-composited", (Class.Text, !Class.IsEmpty)),
+            Role = Role == Role.None ? Role.Region : Role,
+            AriaLabel = AriaLabel ?? "Video player",
+            TabIndex = TabIndex,
+            Style = BuildContainerStyle(),
+        };
+        container.Children.Add(stage);
+        container.Children.Add(MediaControlsBar.Build(controller, compact: true));
+        return container;
+    }
+
+    static string AppendObjectFitStyle(string? style, string objectFit)
+    {
+        string prefix = $"display:block;object-fit:{objectFit};background:#000000;";
+        return string.IsNullOrEmpty(style) ? prefix : prefix + style;
+    }
+
+    string BuildStageStyle()
+    {
+        string? extra = Style.Text;
+        string baseStyle = "position:relative;overflow:hidden;background:#000000;";
+        if (Width is float w) baseStyle += $"width:{w.ToString(System.Globalization.CultureInfo.InvariantCulture)}px;";
+        if (Height is float h) baseStyle += $"height:{h.ToString(System.Globalization.CultureInfo.InvariantCulture)}px;";
+        return string.IsNullOrEmpty(extra) ? baseStyle : baseStyle + extra;
+    }
+
     string BuildContainerStyle()
     {
         string? extra = Style.Text;
@@ -144,11 +271,13 @@ public sealed class Video : Component
 
     protected override void OnUnmount()
     {
-        if (_boundController is { } ctrl && _hostElement is { } host)
+        if (_boundController is { } ctrl)
         {
-            ctrl.DetachHost(host);
+            if (_hostElement is { } host) ctrl.DetachHost(host);
+            if (_compositedViewport is { } vp) ctrl.DetachCompositedSurface(vp);
         }
         _hostElement = null;
+        _compositedViewport = null;
         UnbindController();
         if (_ownedController is not null)
         {
@@ -181,6 +310,9 @@ public sealed class Video : Component
             && Stretch == o.Stretch
             && ReferenceEquals(Poster, o.Poster)
             && ShowControls == o.ShowControls
+            && PresentationMode == o.PresentationMode
+            && Children.Count == 0 && o.Children.Count == 0
+            && Equals(OnVideoFrame, o.OnVideoFrame)
             && Equals(OnStateChanged, o.OnStateChanged)
             && Equals(OnPositionChanged, o.OnPositionChanged)
             && Equals(OnDurationChanged, o.OnDurationChanged)
@@ -215,6 +347,9 @@ public sealed class Video : Component
         Stretch = o.Stretch;
         Poster = o.Poster;
         ShowControls = o.ShowControls;
+        PresentationMode = o.PresentationMode;
+        Children = o.Children;
+        OnVideoFrame = o.OnVideoFrame;
         OnStateChanged = o.OnStateChanged;
         OnPositionChanged = o.OnPositionChanged;
         OnDurationChanged = o.OnDurationChanged;
@@ -234,7 +369,12 @@ public sealed class Video : Component
         }
         else
         {
-            _ownedController ??= new MediaController(MediaKind.Video, CreationOptions);
+            if (_ownedController is null)
+            {
+                var opts = CreationOptions?.Clone() ?? new MediaCreationOptions();
+                if (PresentationMode is { } pm) opts.PresentationMode = pm;
+                _ownedController = new MediaController(MediaKind.Video, opts);
+            }
             desired = _ownedController;
         }
 
@@ -243,6 +383,7 @@ public sealed class Video : Component
         if (_boundController is { } prev)
         {
             if (_hostElement is { } host) prev.DetachHost(host);
+            if (_compositedViewport is { } vp) prev.DetachCompositedSurface(vp);
             UnbindController();
             if (ReferenceEquals(prev, _ownedController) && !ReferenceEquals(desired, _ownedController))
             {
@@ -292,6 +433,23 @@ public sealed class Video : Component
         }
     }
 
+    void HandleCompositedReady(GpuViewportReadyEventArgs args)
+    {
+        var controller = EnsureBoundController();
+        _compositedViewport = args.Element;
+        controller.AttachCompositedSurface(args.Element, args.Surface, args.Interop, args.Element.Root?.Host, Backend);
+    }
+
+    void HandleCompositedTick(GpuViewportFrameEventArgs args)
+    {
+        _boundController?.DispatchFrameTick(args.Timestamp);
+    }
+
+    void HandleCompositedResourcesInvalidated()
+    {
+        _boundController?.NotifyGpuResourcesInvalidated();
+    }
+
     void HandleHostChanged(NativeViewHostElement element, UIHost? uiHost)
     {
         var controller = EnsureBoundController();
@@ -317,6 +475,7 @@ public sealed class Video : Component
         c.TracksChanged += HandleTracksChanged;
         c.Completed += HandleCompleted;
         c.ErrorOccurred += HandleError;
+        c.VideoFrameAvailable += HandleVideoFrame;
     }
 
     void UnbindController()
@@ -332,6 +491,7 @@ public sealed class Video : Component
         c.TracksChanged -= HandleTracksChanged;
         c.Completed -= HandleCompleted;
         c.ErrorOccurred -= HandleError;
+        c.VideoFrameAvailable -= HandleVideoFrame;
     }
 
     void BumpControlsIfShown()
@@ -339,7 +499,14 @@ public sealed class Video : Component
         if (ShowControls && IsMounted) _uiRevision.Value++;
     }
 
-    void HandleStateChanged(MediaStateChangedEventArgs e) { BumpControlsIfShown(); OnStateChanged?.Invoke(e); }
+    void HandleStateChanged(MediaStateChangedEventArgs e)
+    {
+        if ((ShowControls || EffectivePresentationMode != MediaPresentationMode.NativeOverlay) && IsMounted)
+            _uiRevision.Value++;
+        OnStateChanged?.Invoke(e);
+    }
+
+    void HandleVideoFrame(Bitmap frame) => OnVideoFrame?.Invoke(frame);
 
     void HandlePositionChanged(MediaPositionChangedEventArgs e)
     {

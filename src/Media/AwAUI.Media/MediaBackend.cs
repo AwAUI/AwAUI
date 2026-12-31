@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Graphics;
+using AwAUI.Graphics.Interop;
 using AwAUI.Platform;
 
 namespace AwAUI.Media;
@@ -44,6 +45,22 @@ public abstract class MediaPlayerInstance : IDisposable
     public virtual void SetVideoStretch(VideoStretch stretch) { }
     public virtual void SelectTrack(MediaTrack track) { }
     public virtual Task<Bitmap?> CaptureSnapshotAsync(CancellationToken ct) => Task.FromResult<Bitmap?>(null);
+
+    /// <summary>
+    /// 在 <see cref="MediaPresentationMode.Composited"/> / <see cref="MediaPresentationMode.HeadlessOrSoftware"/> 模式下
+    /// 绑定或解除自绘合成表面（<paramref name="surface"/> 为 null 表示解除绑定；软件渲染后端下 <paramref name="interop"/> 为 null）。
+    /// </summary>
+    public virtual void AttachVideoSurface(GpuSurface? surface, GpuInteropFeature? interop) { }
+
+    /// <summary>
+    /// 宿主帧节拍回调（由 <see cref="UI.GpuViewport.OnRenderTick"/> 驱动）：供拉模式媒体后端（如 macOS <c>AVPlayerItemVideoOutput</c>、
+    /// Windows <c>IMFMediaEngine</c>、Linux GStreamer <c>appsink</c>）按 VSync 节拍提取最新视频帧并提交至已绑定的 <see cref="GpuSurface"/>。
+    /// </summary>
+    public virtual void OnFrameTick(TimeSpan timestamp) { }
+
+    /// <summary>底层 GPU 互操作纹理失效通知（设备重置/上下文恢复时，零拷贝后端应重新导入纹理或降级到软件帧）。</summary>
+    public virtual void OnGpuResourcesInvalidated() { }
+
     public abstract void Dispose();
 }
 

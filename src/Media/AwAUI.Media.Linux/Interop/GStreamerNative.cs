@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using AwAUI.Graphics;
 
 namespace AwAUI.Media.Linux.Interop;
 
@@ -33,6 +34,14 @@ public static class LinuxMediaInteropMath
     public const uint GstPlayFlagAudio = 1u << 1;
     public const uint GstPlayFlagText = 1u << 2;
     public const uint GstPlayFlagSoftVolume = 1u << 4;
+
+    public const uint GstMapRead = 1u << 0;
+
+    /// <summary>自绘合成模式使用的 GStreamer <c>appsink</c> 视频输出支路描述（统一转为 BGRA 帧）。</summary>
+    public const string CompositedAppSinkPipeline =
+        "videoconvert ! video/x-raw,format=BGRA ! appsink name=awaui_sink drop=true max-buffers=2 sync=true";
+
+    public const string CompositedAppSinkElementName = "awaui_sink";
 
     /// <summary>按媒体类型构造 playbin 的 <c>flags</c> 位掩码（纯音频显式关闭视频渲染管线）。</summary>
     public static uint ComputePlaybinFlags(MediaKind kind) => kind == MediaKind.Video
@@ -72,6 +81,39 @@ public abstract class GstMediaApi
     public abstract bool TryPopBusMessage(IntPtr bus, uint mask, out uint messageType, out int bufferingPercent);
     public abstract void SetVideoOverlayWindowHandle(IntPtr overlay, nuint windowHandle);
     public abstract void UnrefObject(IntPtr obj);
+
+    /// <summary>创建自绘合成模式的 <c>videoconvert ! appsink</c> 视频输出 Bin 及内部 <c>appsink</c> 元素。</summary>
+    public virtual bool CreateCompositedVideoSink(out IntPtr sinkBin, out IntPtr appSink)
+    {
+        sinkBin = IntPtr.Zero;
+        appSink = IntPtr.Zero;
+        return false;
+    }
+
+    /// <summary>以零阻塞方式从 <c>appsink</c> 拉取最新 BGRA 视频帧并写入帧池位图。</summary>
+    public virtual bool TryPullVideoFrame(IntPtr appSink, bool preroll, MediaBitmapFramePool pool, out Bitmap? frame)
+    {
+        frame = null;
+        return false;
+    }
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct GstMapInfoLayout
+{
+    public IntPtr Memory;
+    public uint Flags;
+    public IntPtr Data;
+    public nuint Size;
+    public nuint MaxSize;
+    public IntPtr UserData0;
+    public IntPtr UserData1;
+    public IntPtr UserData2;
+    public IntPtr UserData3;
+    public IntPtr Reserved0;
+    public IntPtr Reserved1;
+    public IntPtr Reserved2;
+    public IntPtr Reserved3;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -123,10 +165,13 @@ internal sealed unsafe class NativeGstMediaApi : GstMediaApi
 
     IntPtr _libGst;
     IntPtr _libGstVideo;
+    IntPtr _libGstApp;
     IntPtr _libGObject;
 
     delegate* unmanaged[Cdecl]<int*, IntPtr*, IntPtr*, int> _gstInitCheck;
     delegate* unmanaged[Cdecl]<byte*, byte*, IntPtr> _gstElementFactoryMake;
+    delegate* unmanaged[Cdecl]<byte*, int, IntPtr*, IntPtr> _gstParseBinFromDescription;
+    delegate* unmanaged[Cdecl]<IntPtr, byte*, IntPtr> _gstBinGetByName;
     delegate* unmanaged[Cdecl]<IntPtr, int, int> _gstElementSetState;
     delegate* unmanaged[Cdecl]<IntPtr, double, int, uint, int, long, int, long, int> _gstElementSeek;
     delegate* unmanaged[Cdecl]<IntPtr, int, long*, int> _gstElementQueryPosition;
@@ -137,6 +182,14 @@ internal sealed unsafe class NativeGstMediaApi : GstMediaApi
     delegate* unmanaged[Cdecl]<IntPtr, void> _gstMiniObjectUnref;
     delegate* unmanaged[Cdecl]<IntPtr, void> _gstObjectUnref;
     delegate* unmanaged[Cdecl]<IntPtr, nuint, void> _gstVideoOverlaySetWindowHandle;
+    delegate* unmanaged[Cdecl]<IntPtr, ulong, IntPtr> _gstAppSinkTryPullSample;
+    delegate* unmanaged[Cdecl]<IntPtr, ulong, IntPtr> _gstAppSinkTryPullPreroll;
+    delegate* unmanaged[Cdecl]<IntPtr, IntPtr> _gstSampleGetBuffer;
+    delegate* unmanaged[Cdecl]<IntPtr, IntPtr> _gstSampleGetCaps;
+    delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr> _gstCapsGetStructure;
+    delegate* unmanaged[Cdecl]<IntPtr, byte*, int*, int> _gstStructureGetInt;
+    delegate* unmanaged[Cdecl]<IntPtr, GstMapInfoLayout*, uint, int> _gstBufferMap;
+    delegate* unmanaged[Cdecl]<IntPtr, GstMapInfoLayout*, void> _gstBufferUnmap;
 
     delegate* unmanaged[Cdecl]<GValue*, nuint, GValue*> _gValueInit;
     delegate* unmanaged[Cdecl]<GValue*, void> _gValueUnset;
@@ -182,6 +235,7 @@ internal sealed unsafe class NativeGstMediaApi : GstMediaApi
             _libGObject = TryDlOpen("libgobject-2.0.so.0");
             _libGst = TryDlOpen("libgstreamer-1.0.so.0");
             _libGstVideo = TryDlOpen("libgstvideo-1.0.so.0");
+            _libGstApp = TryDlOpen("libgstapp-1.0.so.0");
 
             if (_libGObject == IntPtr.Zero || _libGst == IntPtr.Zero)
             {
@@ -192,6 +246,8 @@ internal sealed unsafe class NativeGstMediaApi : GstMediaApi
 
             _gstInitCheck = (delegate* unmanaged[Cdecl]<int*, IntPtr*, IntPtr*, int>)Sym(_libGst, "gst_init_check");
             _gstElementFactoryMake = (delegate* unmanaged[Cdecl]<byte*, byte*, IntPtr>)Sym(_libGst, "gst_element_factory_make");
+            _gstParseBinFromDescription = (delegate* unmanaged[Cdecl]<byte*, int, IntPtr*, IntPtr>)Sym(_libGst, "gst_parse_bin_from_description");
+            _gstBinGetByName = (delegate* unmanaged[Cdecl]<IntPtr, byte*, IntPtr>)Sym(_libGst, "gst_bin_get_by_name");
             _gstElementSetState = (delegate* unmanaged[Cdecl]<IntPtr, int, int>)Sym(_libGst, "gst_element_set_state");
             _gstElementSeek = (delegate* unmanaged[Cdecl]<IntPtr, double, int, uint, int, long, int, long, int>)Sym(_libGst, "gst_element_seek");
             _gstElementQueryPosition = (delegate* unmanaged[Cdecl]<IntPtr, int, long*, int>)Sym(_libGst, "gst_element_query_position");
@@ -201,8 +257,19 @@ internal sealed unsafe class NativeGstMediaApi : GstMediaApi
             _gstMessageParseBuffering = (delegate* unmanaged[Cdecl]<IntPtr, int*, void>)Sym(_libGst, "gst_message_parse_buffering");
             _gstMiniObjectUnref = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(_libGst, "gst_mini_object_unref");
             _gstObjectUnref = (delegate* unmanaged[Cdecl]<IntPtr, void>)Sym(_libGst, "gst_object_unref");
+            _gstSampleGetBuffer = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(_libGst, "gst_sample_get_buffer");
+            _gstSampleGetCaps = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr>)Sym(_libGst, "gst_sample_get_caps");
+            _gstCapsGetStructure = (delegate* unmanaged[Cdecl]<IntPtr, uint, IntPtr>)Sym(_libGst, "gst_caps_get_structure");
+            _gstStructureGetInt = (delegate* unmanaged[Cdecl]<IntPtr, byte*, int*, int>)Sym(_libGst, "gst_structure_get_int");
+            _gstBufferMap = (delegate* unmanaged[Cdecl]<IntPtr, GstMapInfoLayout*, uint, int>)Sym(_libGst, "gst_buffer_map");
+            _gstBufferUnmap = (delegate* unmanaged[Cdecl]<IntPtr, GstMapInfoLayout*, void>)Sym(_libGst, "gst_buffer_unmap");
             if (_libGstVideo != IntPtr.Zero)
                 _gstVideoOverlaySetWindowHandle = (delegate* unmanaged[Cdecl]<IntPtr, nuint, void>)Sym(_libGstVideo, "gst_video_overlay_set_window_handle");
+            if (_libGstApp != IntPtr.Zero)
+            {
+                _gstAppSinkTryPullSample = (delegate* unmanaged[Cdecl]<IntPtr, ulong, IntPtr>)Sym(_libGstApp, "gst_app_sink_try_pull_sample");
+                _gstAppSinkTryPullPreroll = (delegate* unmanaged[Cdecl]<IntPtr, ulong, IntPtr>)Sym(_libGstApp, "gst_app_sink_try_pull_preroll");
+            }
 
             _gValueInit = (delegate* unmanaged[Cdecl]<GValue*, nuint, GValue*>)Sym(_libGObject, "g_value_init");
             _gValueUnset = (delegate* unmanaged[Cdecl]<GValue*, void>)Sym(_libGObject, "g_value_unset");
@@ -435,6 +502,102 @@ internal sealed unsafe class NativeGstMediaApi : GstMediaApi
         if (obj == IntPtr.Zero) return;
         if (_gObjectUnref != null) _gObjectUnref(obj);
         else if (_gstObjectUnref != null) _gstObjectUnref(obj);
+    }
+
+    public override bool CreateCompositedVideoSink(out IntPtr sinkBin, out IntPtr appSink)
+    {
+        sinkBin = IntPtr.Zero;
+        appSink = IntPtr.Zero;
+        if (_gstParseBinFromDescription == null || _gstBinGetByName == null
+            || _gstAppSinkTryPullSample == null || _gstSampleGetBuffer == null
+            || _gstSampleGetCaps == null || _gstCapsGetStructure == null
+            || _gstStructureGetInt == null || _gstBufferMap == null || _gstBufferUnmap == null)
+            return false;
+
+        var desc = Encoding.UTF8.GetBytes(LinuxMediaInteropMath.CompositedAppSinkPipeline + "\0");
+        IntPtr err = IntPtr.Zero;
+        IntPtr bin;
+        fixed (byte* pDesc = desc)
+            bin = _gstParseBinFromDescription(pDesc, 1, &err);
+        if (bin == IntPtr.Zero) return false;
+
+        var name = Encoding.UTF8.GetBytes(LinuxMediaInteropMath.CompositedAppSinkElementName + "\0");
+        IntPtr sink;
+        fixed (byte* pName = name)
+            sink = _gstBinGetByName(bin, pName);
+        if (sink == IntPtr.Zero)
+        {
+            UnrefObject(bin);
+            return false;
+        }
+
+        sinkBin = bin;
+        appSink = sink;
+        return true;
+    }
+
+    static readonly byte[] s_widthKey = Encoding.UTF8.GetBytes("width\0");
+    static readonly byte[] s_heightKey = Encoding.UTF8.GetBytes("height\0");
+
+    public override bool TryPullVideoFrame(IntPtr appSink, bool preroll, MediaBitmapFramePool pool, out Bitmap? frame)
+    {
+        frame = null;
+        if (appSink == IntPtr.Zero || pool is null || _gstMiniObjectUnref == null) return false;
+
+        IntPtr sample = preroll
+            ? (_gstAppSinkTryPullPreroll != null ? _gstAppSinkTryPullPreroll(appSink, 0) : IntPtr.Zero)
+            : (_gstAppSinkTryPullSample != null ? _gstAppSinkTryPullSample(appSink, 0) : IntPtr.Zero);
+        if (sample == IntPtr.Zero) return false;
+
+        try
+        {
+            IntPtr caps = _gstSampleGetCaps(sample);
+            IntPtr buf = _gstSampleGetBuffer(sample);
+            if (caps == IntPtr.Zero || buf == IntPtr.Zero) return false;
+
+            IntPtr structure = _gstCapsGetStructure(caps, 0);
+            if (structure == IntPtr.Zero) return false;
+
+            int width = 0, height = 0;
+            fixed (byte* pW = s_widthKey)
+            fixed (byte* pH = s_heightKey)
+            {
+                if (_gstStructureGetInt(structure, pW, &width) == 0 || _gstStructureGetInt(structure, pH, &height) == 0)
+                    return false;
+            }
+            if (width <= 0 || height <= 0) return false;
+
+            GstMapInfoLayout map = default;
+            if (_gstBufferMap(buf, &map, LinuxMediaInteropMath.GstMapRead) == 0) return false;
+            try
+            {
+                if (map.Data == IntPtr.Zero) return false;
+                int minRowBytes = checked(width * 4);
+                nuint minTotal = (nuint)minRowBytes * (nuint)height;
+                if (map.Size < minTotal) return false;
+
+                int rowBytes = minRowBytes;
+                if (map.Size > minTotal && (map.Size % (nuint)height) == 0)
+                {
+                    nuint inferred = map.Size / (nuint)height;
+                    if (inferred <= int.MaxValue && (int)inferred >= minRowBytes)
+                        rowBytes = (int)inferred;
+                }
+
+                var bmp = pool.Rent(width, height, PixelFormat.Bgra8888);
+                MediaBitmapFramePool.CopyOpaque32BitRows(map.Data, rowBytes, bmp);
+                frame = bmp;
+                return true;
+            }
+            finally
+            {
+                _gstBufferUnmap(buf, &map);
+            }
+        }
+        finally
+        {
+            _gstMiniObjectUnref(sample);
+        }
     }
 }
 
