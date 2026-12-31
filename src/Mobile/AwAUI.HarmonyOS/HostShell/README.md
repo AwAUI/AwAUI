@@ -123,9 +123,16 @@ HTML 写入同时保存原始片段和用 `StyledString.fromHtml` 提取的纯�
 
 选择器授予的文件访问权限有时限。需要跨进程使用文件时，请遵守系统授权规则，单独保存路径不能延长授权。
 
+## 用系统应用打开文件和目录
+
+`LaunchFileAsync` 和 `LaunchFolderAsync` 只接收应用可访问、类型匹配的本地绝对路径。
+默认宿主用 `fileUri.getUriFromPath` 生成 URI，向系统发送 `ohos.want.action.viewData`。
+文件只授予临时读取权限，由系统选择打开方式。目录使用 `inode/directory`，需要设备上的文件管理器注册该类型。
+系统接受启动请求后返回 `true`，不表示目标应用已显示内容。路径无效、没有处理程序、启动被拒绝或超时则返回 `false`。
+
 ## 纯 OpenHarmony 宿主（移除 HMS 系统分享）
 
-`EntryAbility.ets` 的 23 条系统导入中，只有 `@hms.collaboration.systemShare` 属于 HMS 专有模块，其余 22 条均为标准 `@ohos.*` 模块；C# / C++ NAPI 层也完全基于 OpenHarmony NDK。若需在纯 OpenHarmony SDK 下构建且不使用系统分享，同时保留剪贴板、消息框、通知、触觉反馈、链接拉起等其余宿主服务：
+`EntryAbility.ets` 的系统导入中，只有 `@hms.collaboration.systemShare` 属于 HMS 专有模块，其余均为标准 `@ohos.*` 模块；C# / C++ NAPI 层也完全基于 OpenHarmony NDK。若需在纯 OpenHarmony SDK 下构建且不使用系统分享，同时保留剪贴板、消息框、通知、触觉反馈、链接拉起等其余宿主服务：
 
 1. 在 `EntryAbility.ets` 中删除 `import systemShare from '@hms.collaboration.systemShare';` 及 `awaui.registerHostHandlers({...})` 中的 `share` 属性（`HostHandlers.share` 在 `index.d.ts` 中为可选字段，无需修改 `index.d.ts` 或 C++ 胶水层）；
 2. `RegisterHostHandlers` 检测到未提供 `share` 函数时会自动将 `OhosHostCallbacks.Share` 置空，C# 侧 `Platform.Share.IsSupported` 返回 `false`，`ShareAsync(...)` 返回 `false`；

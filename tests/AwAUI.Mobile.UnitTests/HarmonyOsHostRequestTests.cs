@@ -98,4 +98,38 @@ public sealed class HarmonyOsHostRequestTests
         Assert.False(unsupported.IsSupported);
         Assert.False(await unsupported.SetHtmlAsync("x"));
     }
+
+    [Fact]
+    public async Task Launch_uses_the_requested_path_and_waits_for_the_matching_system_result()
+    {
+        var launcher = new OhosLauncher(Bridge());
+        string path = typeof(HarmonyOsHostRequestTests).Assembly.Location;
+        string parent = Path.GetDirectoryName(path)!;
+        var file = launcher.LaunchFileAsync(new OhosStorageFile(path));
+        var folder = launcher.LaunchFolderAsync(new OhosStorageFolder(parent));
+        Assert.Equal(("launchFile", path), (Calls[0].Op, Calls[0].Value));
+        Assert.Equal(("launchFolder", parent), (Calls[1].Op, Calls[1].Value));
+        Assert.False(folder.IsCompleted);
+        Assert.True(Reply(Calls[1].Id, null));
+        Assert.False(await folder);
+        Assert.False(file.IsCompleted);
+        Assert.True(Reply(Calls[0].Id, ""));
+        Assert.True(await file);
+        var success = launcher.LaunchFolderAsync(new OhosStorageFolder(parent));
+        Assert.True(Reply(Calls[2].Id, ""));
+        Assert.True(await success);
+    }
+
+    [Fact]
+    public async Task Launch_rejects_relative_paths_wrong_kinds_and_unavailable_hosts()
+    {
+        var launcher = new OhosLauncher(Bridge());
+        string path = typeof(HarmonyOsHostRequestTests).Assembly.Location;
+        Assert.False(await launcher.LaunchFileAsync(new OhosStorageFile("local.txt")));
+        Assert.False(await launcher.LaunchFolderAsync(new OhosStorageFolder(path)));
+        Assert.False(await launcher.LaunchFileAsync(new OhosStorageFile(Path.GetDirectoryName(path)!)));
+        var unsupported = new OhosLauncher(new OhosHostCallbacksBridge(new OhosHostCallbacks()));
+        Assert.False(await unsupported.LaunchFileAsync(new OhosStorageFile(path)));
+        Assert.Empty(Calls);
+    }
 }

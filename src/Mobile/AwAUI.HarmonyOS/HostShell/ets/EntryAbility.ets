@@ -3,6 +3,7 @@ import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import Want from '@ohos.app.ability.Want';
+import wantConstant from '@ohos.app.ability.wantConstant';
 import window from '@ohos.window';
 import display from '@ohos.display';
 import deviceInfo from '@ohos.deviceInfo';
@@ -601,6 +602,29 @@ export default class EntryAbility extends UIAbility {
     awaui.notifyConfigChanged(prefersDark, fontScale, false, false);
   }
 
+  /** @throws { BusinessError } 无法解析路径或系统拒绝启动时，由 hostRequest 的拒绝回调通知 C#。 */
+  private async launchPath(path: string, folder: boolean): Promise<string> {
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      uri: fileUri.getUriFromPath(path)
+    };
+    if (folder) {
+      // 交给注册了目录类型的文件管理器，不向其他应用授权整个目录。
+      want.type = 'inode/directory';
+    } else {
+      want.flags = wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION;
+      const dot = path.lastIndexOf('.');
+      if (dot > path.lastIndexOf('/') + 1 && dot < path.length - 1) {
+        const typeId = uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(path.slice(dot).toLowerCase());
+        const mimeTypes = uniformTypeDescriptor.getTypeDescriptor(typeId).mimeTypes;
+        if (mimeTypes.length > 0) { want.type = mimeTypes[0]; }
+      }
+    }
+    await this.context.startAbility(want);
+    return '';
+  }
+
+  /** @throws { BusinessError } 系统拒绝访问或内容转换失败时，由 hostRequest 的拒绝回调通知 C#。 */
   private async clipboardRequest(operation: string, value: string): Promise<string | null> {
     const board = pasteboard.getSystemPasteboard();
     if (operation === 'readText' || operation === 'readHtml') {
@@ -856,7 +880,10 @@ export default class EntryAbility extends UIAbility {
         }
       },
       hostRequest: (id: number, operation: string, value: string) => {
-        this.clipboardRequest(operation, value).then((result: string | null) => {
+        const task: Promise<string | null> = operation === 'launchFile' || operation === 'launchFolder'
+          ? this.launchPath(value, operation === 'launchFolder')
+          : this.clipboardRequest(operation, value);
+        task.then((result: string | null) => {
           awaui.onHostRequestResult(id, result);
         }, () => {
           awaui.onHostRequestResult(id, null);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -111,4 +112,17 @@ public sealed partial class OhosHostCallbacksBridge
     public override Task<bool> SetClipboardHtmlAsync(string html) => WriteClipboard("writeHtml", html);
 
     public override Task<bool> ClearClipboardAsync() => WriteClipboard("clear", string.Empty);
+
+    public override Task<bool> LaunchFileAsync(StorageFile file) => LaunchPathAsync(file.Path, false);
+
+    public override Task<bool> LaunchFolderAsync(StorageFolder folder) => LaunchPathAsync(folder.Path, true);
+
+    async Task<bool> LaunchPathAsync(string path, bool folder)
+    {
+        if (_dispatch == 0 || !Path.IsPathFullyQualified(path) ||
+            !(folder ? Directory.Exists(path) : File.Exists(path))) return false;
+
+        return await OhosHostRequests.SendAsync(_dispatch, RunOnMainThread,
+            folder ? "launchFolder" : "launchFile", path, TimeSpan.FromSeconds(30)).ConfigureAwait(false) is not null;
+    }
 }
