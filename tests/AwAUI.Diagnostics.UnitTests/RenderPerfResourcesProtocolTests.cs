@@ -84,7 +84,57 @@ public class RenderPerfResourcesProtocolTests
             Dropped = false,
         };
 
+        public double? TargetFps;
+        public double TimeScale = 1.0;
+        public bool Paused;
+        public bool SupportPacing = true;
+        public int StepCalls;
+        public int TotalSteps;
+        public byte[]? ScreenshotPng = { 137, 80, 78, 71, 13, 10, 26, 10 };
+        public bool FailScreenshot;
+        public int ScreenshotWidth = 160;
+        public int ScreenshotHeight = 90;
+
         public override PerfFrameSample? CaptureFrame() => Sample;
+
+        public override PerfFramePacing GetFramePacing() => new()
+        {
+            TargetFps = TargetFps,
+            TimeScale = TimeScale,
+            Paused = Paused,
+            Supported = SupportPacing,
+        };
+
+        public override bool TrySetFramePacing(bool targetFpsSpecified, double? targetFps, double? timeScale, bool? paused, out PerfFramePacing current)
+        {
+            if (!SupportPacing)
+            {
+                current = GetFramePacing();
+                return false;
+            }
+            if (targetFpsSpecified) TargetFps = targetFps;
+            if (timeScale is { } ts) TimeScale = ts;
+            else if (targetFpsSpecified) TimeScale = targetFps is { } f ? Math.Clamp(f / 60.0, 1.0 / 60.0, 1.0) : 1.0;
+            if (paused is { } p) Paused = p;
+            current = GetFramePacing();
+            return true;
+        }
+
+        public override long? StepFrame(int count = 1)
+        {
+            if (!SupportPacing) return null;
+            StepCalls++;
+            TotalSteps += count;
+            return (Sample?.FrameId ?? 0) + TotalSteps;
+        }
+
+        public override byte[]? CaptureFrameScreenshot(float scale, out int width, out int height)
+        {
+            if (FailScreenshot) throw new NotSupportedException();
+            width = ScreenshotWidth;
+            height = ScreenshotHeight;
+            return ScreenshotPng;
+        }
     }
 
     sealed class ResourcesFake : ResourceInspector
@@ -468,6 +518,110 @@ public class RenderPerfResourcesProtocolTests
         ui.RunAll();
         Rpc.Result(await c.WaitForAsync(m => IsResponse(m, 9)));
         Assert.Equal("[]", Encoding.UTF8.GetString(c.Blobs.Last()));
+    }
+
+    [Fact]
+    public async Task Perf_frame_pacing_slow_motion_step_and_reset_on_disable()
+    {
+        var f = new Fixture();
+        await f.Client.OkAsync("Perf.enable");
+
+        var initial = Rpc.Result(await f.Client.CallAsync("Perf.getFramePacing"));
+        Assert.True(initial["supported"]!.GetBoolean());
+        Assert.True(initial["targetFps"]!.IsNull);
+        Assert.Equal(1.0, initial["timeScale"]!.GetDouble());
+        Assert.False(initial["paused"]!.GetBoolean());
+
+        await f.Client.FailAsync("Perf.stepFrame", null, DevToolsErrorCodes.InvalidParams);
+
+        // 设置 1 FPS 慢放，并验证参数校验
+        var slow = Rpc.Result(await f.Client.CallAsync("Perf.setFramePacing", new JsonObject { ["targetFps"] = 1.0 }));
+        Assert.Equal(1.0, slow["targetFps"]!.GetDouble());
+        Assert.True(slow["timeScale"]!.GetDouble() < 0.05);
+        Assert.False(slow["paused"]!.GetBoolean());
+
+        await f.Client.FailAsync("Perf.setFramePacing", new JsonObject { ["targetFps"] = 0.01 }, DevToolsErrorCodes.InvalidParams);
+        await f.Client.FailAsync("Perf.setFramePacing", new JsonObject { ["timeScale"] = 5.0 }, DevToolsErrorCodes.InvalidParams);
+        await f.Client.FailAsync("Perf.stepFrame", new JsonObject { ["count"] = 0 }, DevToolsErrorCodes.InvalidParams);
+
+        // 暂停并单帧步进
+        var paused = Rpc.Result(await f.Client.CallAsync("Perf.setFramePacing", new JsonObject { ["paused"] = true }));
+        Assert.True(paused["paused"]!.GetBoolean());
+        Assert.Equal(1.0, paused["targetFps"]!.GetDouble());
+
+        var stepped = Rpc.Result(await f.Client.CallAsync("Perf.stepFrame", new JsonObject { ["count"] = 2 }));
+        Assert.Equal(2, stepped["stepped"]!.GetInt64());
+        Assert.Equal(2, f.Perf.TotalSteps);
+
+        // 停用 Perf 域时必须自动还原慢放与暂停，避免应用被卡死
+        await f.Client.OkAsync("Perf.disable");
+        Assert.Null(f.Perf.TargetFps);
+        Assert.Equal(1.0, f.Perf.TimeScale);
+        Assert.False(f.Perf.Paused);
+    }
+
+    [Fact]
+    public async Task Removing_a_paused_target_restores_rendering()
+    {
+        var f = new Fixture();
+        await f.Client.OkAsync("Perf.enable");
+        await f.Client.OkAsync("Perf.setFramePacing", new JsonObject { ["paused"] = true });
+        Assert.True(f.Perf.Paused);
+        Assert.True(f.Agent.RemoveTarget(f.Target.Id));
+        Assert.False(f.Perf.Paused);
+    }
+
+    [Fact]
+    public async Task Perf_screenshot_interval_accepts_zero_timestamp_and_failed_readback_preserves_samples()
+    {
+        var f = new Fixture();
+        await f.Client.OkAsync("Perf.enable");
+        await f.Client.OkAsync("Perf.startRecording", new JsonObject { ["screenshots"] = true, ["screenshotIntervalMs"] = 100 });
+        for (int i = 0; i <= 3; i++)
+        {
+            f.Perf.FailScreenshot = i == 2;
+            f.Agent.Perf.NotifyFrame(f.Target, new PerfFrameSample { FrameId = i, Timestamp = i * 50 });
+        }
+        var rec = Rpc.Result(await f.Client.CallAsync("Perf.stopRecording", new JsonObject { ["inlineFrames"] = true }));
+        Assert.Equal(4, rec["frames"]!.AsArray().Count);
+        var shots = rec["screenshots"]!.AsArray();
+        Assert.Equal(2, shots.Count);
+        Assert.Equal(0, shots[0]!["frameId"]!.GetInt64());
+        Assert.Equal(3, shots[1]!["frameId"]!.GetInt64());
+    }
+
+    [Fact]
+    public async Task Perf_recording_captures_frame_screenshots_with_ring_cap_and_blob_fetch()
+    {
+        var f = new Fixture();
+        await f.Client.OkAsync("Perf.enable");
+        await f.Client.OkAsync("Perf.startRecording", new JsonObject
+        {
+            ["screenshots"] = true,
+            ["maxScreenshots"] = 2,
+            ["screenshotIntervalMs"] = 0,
+        });
+
+        for (int i = 1; i <= 3; i++)
+        {
+            f.Perf.Sample = new PerfFrameSample { FrameId = i, Timestamp = 1000 + i * 16, TotalMs = 5 };
+            f.Agent.Perf.NotifyFrame(f.Target, f.Perf.CaptureFrame());
+        }
+
+        var stopped = Rpc.Result(await f.Client.CallAsync("Perf.stopRecording", new JsonObject { ["inlineFrames"] = true }));
+        var shots = stopped["screenshots"]!.AsArray();
+        Assert.Equal(2, shots.Count);
+        Assert.Equal(2, shots[0]!["frameId"]!.GetInt64());
+        Assert.Equal(3, shots[1]!["frameId"]!.GetInt64());
+        Assert.Equal(160, shots[0]!["width"]!.GetInt64());
+
+        long shotId = shots[1]!["id"]!.GetInt64();
+        var fetched = Rpc.Result(await f.Client.CallAsync("Perf.getFrameScreenshot", new JsonObject { ["id"] = shotId }));
+        Assert.Equal(3, fetched["frameId"]!.GetInt64());
+        Assert.NotNull(fetched["blobId"]!.GetString());
+        Assert.Equal(f.Perf.ScreenshotPng, f.Client.Blobs.Last());
+
+        await f.Client.FailAsync("Perf.getFrameScreenshot", new JsonObject { ["id"] = 9999 }, DevToolsErrorCodes.InvalidParams);
     }
 
     // ------------------------------------------------------------ Resources

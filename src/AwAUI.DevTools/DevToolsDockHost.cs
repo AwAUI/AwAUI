@@ -303,6 +303,7 @@ public sealed class DevToolsDockHost : Component, IDisposable
         var model = new InspectorModel(Client, _dispatcher, _targetId, _options.PairingToken)
         {
             AgentClipboard = _app?.Window.Clipboard,
+            DockHost = _app,
         };
         if (_preferences is { } prefs)
             model.ApplyPreferences(prefs);

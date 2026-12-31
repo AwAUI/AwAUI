@@ -973,16 +973,133 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     /// <summary>
     /// 立即执行一帧：Build → Style → Layout → Paint，若有新内容则光栅化到窗口。平台帧时钟经 <see cref="IWindowEvents.OnFrame"/> 调用它；
-    /// 测试与无窗口渲染也可以直接调用。
+    /// 测试与无窗口渲染也可以直接调用。启用 DevTools 渲染慢放或暂停时，遵循当前帧节流/步进配置。
     /// </summary>
-    public void RunFrame() => RunFrameCore(CurrentTimestamp());
+    public void RunFrame() => RunPacedFrame(CurrentTimestamp());
+
+    // ------------------------------------------------------------ DevTools 渲染慢放与单帧步进（#347）
+
+    double? _slowMotionFps;
+    double _slowMotionTimeScale = 1.0;
+    bool _framePacingPaused;
+    int _pendingStepFrames;
+    bool _allowPausedInternalRedraw;
+    long _lastPacedFrameTicks;
+    IDisposable? _pacedFrameTimer;
+
+    internal (double? TargetFps, double TimeScale, bool Paused) GetFramePacing() =>
+        (_slowMotionFps, _slowMotionTimeScale, _framePacingPaused);
+
+    internal (double? TargetFps, double TimeScale, bool Paused) SetFramePacing(
+        bool targetFpsSpecified,
+        double? targetFps,
+        double? timeScale,
+        bool? paused)
+    {
+        if (targetFpsSpecified)
+            _slowMotionFps = targetFps is { } fps && double.IsFinite(fps) ? Math.Clamp(fps, 0.1, 240.0) : null;
+
+        if (timeScale is { } ts && double.IsFinite(ts))
+            _slowMotionTimeScale = Math.Clamp(ts, 0.01, 2.0);
+        else if (targetFpsSpecified)
+            _slowMotionTimeScale = _slowMotionFps is { } fps ? Math.Clamp(fps / 60.0, 1.0 / 60.0, 1.0) : 1.0;
+
+        if (paused is { } p) _framePacingPaused = p;
+        CancelPacedFrameTimer();
+        Pipeline.SetAnimationTimePacing(_slowMotionTimeScale, _framePacingPaused);
+        _lastPacedFrameTicks = -1;
+        if (!_framePacingPaused)
+        {
+            _pendingStepFrames = 0;
+            _allowPausedInternalRedraw = false;
+            RequestFrame();
+        }
+        return GetFramePacing();
+    }
+
+    // 仅停靠面板请求额外重绘，不能把独立面板所检查窗口的动画请求当成内部重绘吞掉。
+    internal void RequestPausedPanelRedraw()
+    {
+        if (!_framePacingPaused) return;
+        _allowPausedInternalRedraw = true;
+        RequestFrame();
+    }
+
+    internal long StepFrame(int count = 1)
+    {
+        _pendingStepFrames = Math.Min(60, _pendingStepFrames + Math.Clamp(count, 1, 60));
+        CancelPacedFrameTimer();
+        RequestFrame();
+        return Root.FrameNumber;
+    }
+
+    void CancelPacedFrameTimer()
+    {
+        _pacedFrameTimer?.Dispose();
+        _pacedFrameTimer = null;
+    }
+
+    void SchedulePacedFrameWake(long remainingTicks)
+    {
+        if (_disposed || _pacedFrameTimer is not null) return;
+        var clock = Root.Clock ?? (_dispatcher is null ? null : UIClock.CreateSystem(_dispatcher));
+        _pacedFrameTimer = clock?.Schedule(TimeSpan.FromTicks(remainingTicks), OnPacedFrameWake);
+    }
+
+    void OnPacedFrameWake()
+    {
+        _pacedFrameTimer = null;
+        if (_disposed || _framePacingPaused) return;
+        RequestFrame();
+    }
+
+    void RunPacedFrame(TimeSpan timestamp)
+    {
+        if (_disposed) return;
+        if (!_framePacingPaused && _slowMotionFps is null)
+        {
+            RunFrameCore(timestamp);
+            return;
+        }
+
+        bool redrawPanel = _allowPausedInternalRedraw;
+        _allowPausedInternalRedraw = false;
+        // 节流和唤醒用同一单调时钟，包括无头平台的虚拟时钟。
+        long now = (Root.Clock?.Now ?? CurrentTimestamp()).Ticks;
+        if (_pendingStepFrames > 0)
+        {
+            _pendingStepFrames--;
+            if (_framePacingPaused) Pipeline.QueueAnimationStep(1.0 / 60.0);
+        }
+        else if (_framePacingPaused)
+        {
+            if (redrawPanel) RunFrameCore(timestamp, internalRedrawOnly: true);
+            return;
+        }
+        else if (_slowMotionFps is { } fps && _lastPacedFrameTicks >= 0)
+        {
+            long interval = (long)Math.Round(TimeSpan.TicksPerSecond / fps);
+            long remaining = interval - (now - _lastPacedFrameTicks);
+            if (remaining > 0)
+            {
+                SchedulePacedFrameWake(remaining);
+                if (redrawPanel) RunFrameCore(timestamp, internalRedrawOnly: true);
+                return;
+            }
+        }
+
+        _lastPacedFrameTicks = now;
+        CancelPacedFrameTimer();
+        RunFrameCore(timestamp);
+        if (_pendingStepFrames > 0) RequestFrame();
+    }
 
     // Platform frame clocks may be paused for background windows. Never acknowledge
     // a hot reload on the strength of a dispatcher callback alone.
     internal void PresentDebugFrame()
     {
         _needsPresent = true;
-        RunFrame();
+        RunFrameCore(CurrentTimestamp());
     }
 
     internal string CurrentDebugTheme
@@ -1043,7 +1160,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         return elapsedSeconds > 0 ? TimeSpan.FromSeconds(elapsedSeconds) : TimeSpan.Zero;
     }
 
-    void RunFrameCore(TimeSpan timestamp)
+    void RunFrameCore(TimeSpan timestamp, bool internalRedrawOnly = false)
     {
         if (_disposed) return;
         if (_inRunFrame || _targetBusy)
@@ -1060,17 +1177,20 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             long sw = Stopwatch.GetTimestamp();
             // 上一次提交期间收到的最后一个物理尺寸，在取得新后备缓冲之前应用。
             if (_pendingTargetSize is { } pending) ResizeTarget(pending);
-            _suppressFrameRequest = true;
-            _frameRequestSuppressed = false;
-            try
+            if (!internalRedrawOnly)
             {
-                // 先推进逐帧动画：它们写入的状态与重绘请求由紧接着的 Root.RunFrame 在本帧内处理
-                Root.RunFrameCallbacks();
-                TickGpuViewports(timestamp);
-            }
-            finally
-            {
-                _suppressFrameRequest = false;
+                _suppressFrameRequest = true;
+                _frameRequestSuppressed = false;
+                try
+                {
+                    // 先推进逐帧动画：它们写入的状态与重绘请求由紧接着的 Root.RunFrame 在本帧内处理
+                    Root.RunFrameCallbacks();
+                    TickGpuViewports(timestamp);
+                }
+                finally
+                {
+                    _suppressFrameRequest = false;
+                }
             }
             // 整帧重绘的后端不消费像素搬移与脏矩形，跳过 RenderPipeline 里的滚动搬移安全遍历与损伤收集/分解
             bool fullRaster = !PartialRaster;
@@ -1189,16 +1309,23 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             finally
             {
                 UpdateCursor();
-                LastFrame = new HostFrameStatistics(Root.FrameNumber, buildMs, timings, rasterMs, FrameClock.ElapsedMs(sw), rendered);
-                // DevTools 的 Perf 采样需要本帧统计；FlushFrame 仍在 FrameCompleted 之前执行
-                dt?.AfterFrame();
+                if (!internalRedrawOnly)
+                {
+                    LastFrame = new HostFrameStatistics(Root.FrameNumber, buildMs, timings, rasterMs, FrameClock.ElapsedMs(sw), rendered);
+                    // DevTools 的 Perf 采样需要本帧统计；FlushFrame 仍在 FrameCompleted 之前执行
+                    dt?.AfterFrame();
+                }
+                else
+                {
+                    dt?.Agent.FlushFrame();
+                }
             }
             // 滚动动画、惯性、覆盖式滚动条淡出、连续渲染 GPU 视口与逐帧回调需要后续的帧
-            if (Pipeline.NeedsAnimationFrame || Root.HasPendingGpuViewportFrames || Root.HasPendingFrameCallbacks) RequestFrame();
+            if (!internalRedrawOnly && (Pipeline.NeedsAnimationFrame || Root.HasPendingGpuViewportFrames || Root.HasPendingFrameCallbacks)) RequestFrame();
             // 布局之后：输入框的插入点矩形可能变了，通知输入法（候选窗跟随）
             Root.Input.AfterFrame();
             ApplySizeToContent();
-            FrameCompleted?.Invoke(this);
+            if (!internalRedrawOnly) FrameCompleted?.Invoke(this);
         }
         finally
         {
@@ -1588,7 +1715,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     // 未挂载时也会录制窗口底色。挂载后是否留白由应用决定，实际提交仍由 PreparePresent / OnPresented 确认。
     bool IWindowEvents.CanPresentInitialFrameEarly => Root.RootNode is not null;
 
-    void IWindowEvents.OnFrame(TimeSpan timestamp) => RunFrameCore(timestamp);
+    void IWindowEvents.OnFrame(TimeSpan timestamp) => RunPacedFrame(timestamp);
 
     void IWindowEvents.OnResized(Size clientSize, double scale)
     {
@@ -1645,6 +1772,12 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             return;
         }
         Root.Input.DispatchPointer(e);
+        if ((_framePacingPaused || _slowMotionFps is not null)
+            && UIDevTools.IsInternalElement(Pipeline.HitTest(e.Position)))
+        {
+            _allowPausedInternalRedraw = true;
+            RequestFrame();
+        }
         UpdateCursor();
     }
 
@@ -1876,6 +2009,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         DisableSynchronizationContext();
         _scrollRehoverTimer?.Dispose();
         _scrollRehoverTimer = null;
+        CancelPacedFrameTimer();
         if (Root.RootNode is not null && (_dispatcher is null || _dispatcher.CheckAccess()))
         {
             // 释放窗口宿主前卸载组件树，让各组件的 OnUnmount / UseEffect 清理执行（解除外部订阅与适配器）；

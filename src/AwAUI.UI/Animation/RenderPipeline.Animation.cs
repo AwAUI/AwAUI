@@ -42,12 +42,61 @@ public sealed partial class RenderPipeline
     readonly List<KeyValuePair<Element, CssAnimationEvent>> _pendingAnimationEvents = new();
     readonly List<Element> _animationScratch = new();
     double _animationTime;
+    double _animationTimeScale = 1.0;
+    bool _animationTimePaused;
+    bool _virtualAnimationClockActive;
+    double _lastRealAnimationTime;
+    double _virtualAnimationTime;
+    double _pendingAnimationStepSeconds;
     IDisposable? _animationWake;
     double _animationWakeAt = double.PositiveInfinity;
     bool _hasRunningAnimations;
     // 本帧有到期的动画或过渡（AnimationTickPass 需要为它采样，或交给样式阶段）。记录仍在但已结束、
     // 或还在延迟阶段的动画不算：它们本帧不产生任何样式变化。
     bool _animationsDue;
+
+    /// <summary>DevTools 渲染慢放：当前动画时间倍率（1.0 为原速，&lt;1.0 为慢放）。</summary>
+    internal double AnimationTimeScale => _animationTimeScale;
+
+    /// <summary>DevTools 渲染慢放：动画虚拟时钟是否暂停。</summary>
+    internal bool AnimationTimePaused => _animationTimePaused;
+
+    /// <summary>DevTools 渲染慢放：设置动画虚拟时钟倍率与暂停状态，平滑衔接当前时钟避免跳变。</summary>
+    internal void SetAnimationTimePacing(double timeScale, bool paused)
+    {
+        double clamped = double.IsFinite(timeScale) ? Math.Clamp(timeScale, 0.01, 2.0) : 1.0;
+        // 先以旧倍率结算已流逝时间；已有延迟唤醒的实际截止时间也要随倍率重算。
+        _virtualAnimationTime = CurrentAnimationTime();
+        if (!_virtualAnimationClockActive) _lastRealAnimationTime = _virtualAnimationTime;
+        if (paused || clamped != _animationTimeScale) CancelAnimationWake();
+        _animationTimeScale = clamped;
+        _animationTimePaused = paused;
+        if (paused || clamped != 1.0) _virtualAnimationClockActive = true;
+    }
+
+    internal double CurrentAnimationTime() => ResolveAnimationTime(_root?.Clock, consumeStep: false);
+
+    /// <summary>暂停中单帧步进，在下一次帧采样时推进虚拟时间（秒）。</summary>
+    internal void QueueAnimationStep(double stepSeconds) => _pendingAnimationStepSeconds += stepSeconds;
+
+    double ResolveAnimationTime(UIClock? clock, bool consumeStep)
+    {
+        if (clock is null) return 0;
+        double real = clock.Now.TotalSeconds;
+        if (!_virtualAnimationClockActive)
+            return real;
+
+        double delta = Math.Max(0, real - _lastRealAnimationTime);
+        _lastRealAnimationTime = real;
+        if (!_animationTimePaused)
+            _virtualAnimationTime += delta * _animationTimeScale;
+        if (consumeStep && _pendingAnimationStepSeconds > 0)
+        {
+            _virtualAnimationTime += _pendingAnimationStepSeconds;
+            _pendingAnimationStepSeconds = 0;
+        }
+        return _virtualAnimationTime;
+    }
 
     /// <summary>CSS 动画引擎（过渡与 <c>@keyframes</c> 动画）。</summary>
     public CssAnimator Animator => _animator ??= new CssAnimator(_engine);
@@ -69,7 +118,7 @@ public sealed partial class RenderPipeline
     void BeginAnimationFrame(UIRoot root)
     {
         var clock = root.Clock;
-        _animationTime = clock is null ? 0 : clock.Now.TotalSeconds;
+        _animationTime = ResolveAnimationTime(clock, consumeStep: true);
         _animationsDue = false;
         root.TickMotion(_animationTime);
         if (!CssAnimationFeatures.IsEnabled) return;
@@ -321,7 +370,7 @@ public sealed partial class RenderPipeline
             if (_cssAnimations.TryGetValue(e, out var entry)) animator.Cancel(entry.State, _animationTime, null);
             _cssAnimations.Remove(e);
         }
-        if (double.IsPositiveInfinity(next) || root.Clock is not { } clock)
+        if (double.IsPositiveInfinity(next) || root.Clock is not { } clock || _animationTimePaused)
         {
             CancelAnimationWake();
             return;
@@ -329,7 +378,10 @@ public sealed partial class RenderPipeline
         if (_animationWake is not null && _animationWakeAt == next) return;
         CancelAnimationWake();
         _animationWakeAt = next;
-        _animationWake = clock.Schedule(TimeSpan.FromSeconds(Math.Max(0, next - clock.Now.TotalSeconds)), OnAnimationWake);
+        double currentVirtual = ResolveAnimationTime(clock, consumeStep: false);
+        double virtualDelay = Math.Max(0, next - currentVirtual);
+        double realDelay = virtualDelay / _animationTimeScale;
+        _animationWake = clock.Schedule(TimeSpan.FromSeconds(realDelay), OnAnimationWake);
     }
 
     void CancelAnimationWake()
@@ -344,8 +396,8 @@ public sealed partial class RenderPipeline
     {
         _animationWake = null;
         _animationWakeAt = double.PositiveInfinity;
-        if (_root is not { Clock: { } clock } root) return;
-        double now = clock.Now.TotalSeconds;
+        if (_root is not { Clock: { } clock } root || _animationTimePaused) return;
+        double now = ResolveAnimationTime(clock, consumeStep: false);
         foreach (var kv in _cssAnimations)
         {
             if (kv.Value.WakeAt > now || !ReferenceEquals(kv.Key.Root, root)) continue;

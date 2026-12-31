@@ -293,6 +293,33 @@ public sealed class ProcessCpuSampler
     static TimeSpan ReadMonotonicWallTime() => Stopwatch.GetElapsedTime(0);
 }
 
+/// <summary>渲染慢放与帧步进状态（对应 <c>Perf.getFramePacing</c> / <c>Perf.setFramePacing</c>）。</summary>
+public sealed class PerfFramePacing
+{
+    /// <summary>目标帧率上限（FPS，例如 1 表示每秒 1 帧）；null 表示不限制帧率。</summary>
+    public double? TargetFps { get; set; }
+
+    /// <summary>动画与过渡虚拟时间倍率（1.0 为原速，小于 1.0 为慢放）。</summary>
+    public double TimeScale { get; set; } = 1.0;
+
+    /// <summary>是否暂停渲染循环（仅通过单帧步进或恢复继续）。</summary>
+    public bool Paused { get; set; }
+
+    /// <summary>当前宿主是否支持帧慢放与单帧步进控制。</summary>
+    public bool Supported { get; set; }
+}
+
+/// <summary>录制期间按帧捕获的一张渲染截图（Chrome 风格 Filmstrip）。</summary>
+public sealed class PerfFrameScreenshot
+{
+    public long Id { get; init; }
+    public long FrameId { get; init; }
+    public long Timestamp { get; init; }
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public byte[] PngBytes { get; init; } = Array.Empty<byte>();
+}
+
 /// <summary>
 /// 性能检查接缝：<c>Perf</c> 域（design/20 <c>Render / Perf</c>）的数据源。UI 层基于 <c>UIHost.LastFrame</c> 与
 /// <c>RenderPipeline.LastTimings</c> 实现派生类，赋给 <see cref="Protocol.DevToolsTarget.Perf"/>。宿主每帧调用
@@ -316,4 +343,31 @@ public abstract class PerfInspector
 
     /// <summary>宿主累计掉帧总数；不可得时返回 null（协议层回退到样本内掉帧累计）。</summary>
     public virtual long? GetTotalDroppedFrames() => null;
+
+    /// <summary>读取当前渲染慢放与暂停配置；不支持时返回 <see cref="PerfFramePacing.Supported"/> 为 false。</summary>
+    public virtual PerfFramePacing GetFramePacing() => new() { Supported = false };
+
+    /// <summary>
+    /// 更新渲染慢放与暂停配置。<paramref name="targetFps"/> 为 null 且 <paramref name="targetFpsSpecified"/> 为 true 时清除帧率上限；
+    /// <paramref name="timeScale"/> 为 null 时自动跟随 <paramref name="targetFps"/> 或恢复 1.0；<paramref name="paused"/> 为 null 时保持当前暂停态。
+    /// </summary>
+    public virtual bool TrySetFramePacing(bool targetFpsSpecified, double? targetFps, double? timeScale, bool? paused, out PerfFramePacing current)
+    {
+        current = GetFramePacing();
+        return false;
+    }
+
+    /// <summary>在暂停或慢放状态下立即推进 <paramref name="count"/> 帧；不支持时返回 null。</summary>
+    public virtual long? StepFrame(int count = 1) => null;
+
+    /// <summary>
+    /// 捕获当前帧的缩略截图 PNG（<paramref name="scale"/> 小于等于 0 时由实现按合理缩略尺寸自动选择缩放）；
+    /// 尚无帧或不可用时返回 null。
+    /// </summary>
+    public virtual byte[]? CaptureFrameScreenshot(float scale, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        return null;
+    }
 }

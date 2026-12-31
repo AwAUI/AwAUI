@@ -1,12 +1,14 @@
 using System;
 using System.Diagnostics;
 using AwAUI.Diagnostics.Inspection;
+using AwAUI.Imaging;
 
 namespace AwAUI.UI;
 
 /// <summary>
 /// DevTools <c>Perf</c> 域的数据源（design/20 <c>Perf.frame</c>）：把 <see cref="UIHost.LastFrame"/>、
-/// <see cref="RenderPipeline.LastTimings"/>、单调帧率滑动窗口与进程 CPU 占用率转成 <see cref="PerfFrameSample"/>。
+/// <see cref="RenderPipeline.LastTimings"/>、单调帧率滑动窗口、进程 CPU 占用率、渲染慢放控制与逐帧截图接缝
+/// 转成协议层所需的采样与能力。
 /// </summary>
 /// <remarks>
 /// 只有宿主实际测量的阶段有值：Build、Style、Layout、Paint、Raster。输入、动画、提交、合成、呈现没有单独的计时（null）；
@@ -16,6 +18,7 @@ namespace AwAUI.UI;
 internal sealed class ElementPerfInspector : PerfInspector
 {
     const int FpsRingCapacity = 120;
+    const double DefaultThumbnailMaxEdge = 480.0;
 
     readonly UIHost _host;
     readonly ProcessCpuSampler _cpuSampler = new();
@@ -65,6 +68,49 @@ internal sealed class ElementPerfInspector : PerfInspector
     public override double? SampleCpuUsagePercent() => _cpuSampler.Sample();
 
     public override long? GetTotalDroppedFrames() => _host.DroppedFrames;
+
+    public override PerfFramePacing GetFramePacing()
+    {
+        var (fps, scale, paused) = _host.GetFramePacing();
+        return new PerfFramePacing
+        {
+            TargetFps = fps,
+            TimeScale = scale,
+            Paused = paused,
+            Supported = true,
+        };
+    }
+
+    public override bool TrySetFramePacing(bool targetFpsSpecified, double? targetFps, double? timeScale, bool? paused, out PerfFramePacing current)
+    {
+        var (fps, scale, p) = _host.SetFramePacing(targetFpsSpecified, targetFps, timeScale, paused);
+        current = new PerfFramePacing
+        {
+            TargetFps = fps,
+            TimeScale = scale,
+            Paused = p,
+            Supported = true,
+        };
+        return true;
+    }
+
+    public override long? StepFrame(int count = 1) => _host.StepFrame(count);
+
+    public override byte[]? CaptureFrameScreenshot(float scale, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        var viewport = _host.Pipeline.Viewport;
+        double edge = Math.Max(viewport.Width, viewport.Height);
+        if (!(edge > 0)) return null;
+        float requested = scale > 0 ? scale : (float)Math.Min(1, DefaultThumbnailMaxEdge / edge);
+        // 限制自定义倍率下的离屏缓冲尺寸，避免在大屏上逐帧分配超大纹理。
+        using var bitmap = _host.CaptureSnapshot(Math.Min(requested, (float)(2048 / edge)));
+        if (bitmap is null) return null;
+        width = bitmap.Size.Width;
+        height = bitmap.Size.Height;
+        return PngCodec.Encode(bitmap);
+    }
 
     double? RecordAndComputeFps(long nowTicks)
     {

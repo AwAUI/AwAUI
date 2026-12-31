@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Threading;
 using AwAUI.Diagnostics.Json;
 using AwAUI.Platform;
+using AwAUI.UI;
 
 namespace AwAUI.DevTools;
 
@@ -23,6 +25,18 @@ internal sealed partial class InspectorModel
     public bool ReviewingRecording { get; private set; }
     public bool RecordingTruncated { get; private set; }
     public IReadOnlyList<PerfFrameEntry> RecordedFrames { get; private set; } = Array.Empty<PerfFrameEntry>();
+    public IReadOnlyList<PerfFrameScreenshotEntry> RecordedScreenshots { get; private set; } = Array.Empty<PerfFrameScreenshotEntry>();
+    public int SelectedScreenshotIndex { get; private set; } = -1;
+    public PerfFrameScreenshotEntry? SelectedScreenshot =>
+        SelectedScreenshotIndex >= 0 && SelectedScreenshotIndex < RecordedScreenshots.Count
+            ? RecordedScreenshots[SelectedScreenshotIndex]
+            : null;
+    public bool FilmstripPlaying { get; private set; }
+    public int FilmstripReplayFps { get; private set; } = 2;
+    int _screenshotEpoch;
+    int _screenshotInFlight;
+    readonly Queue<PerfFrameScreenshotEntry> _screenshotQueue = new();
+    Timer? _filmstripTimer;
     public const int ReviewPageSize = 60;
     public int ReviewStart { get; private set; }
     public PerfFrameEntry? DisplayFrame => PinnedFrame ?? (ReviewingRecording ? null : PerfLastFrame);
@@ -63,7 +77,191 @@ internal sealed partial class InspectorModel
                 if (PerfFrameEntry.Parse(item) is { } frame) frames.Add(frame);
         RecordedFrames = frames;
         RecordingTruncated = o["truncated"] is JsonBoolean b && b.GetBoolean();
+
+        ClearRecordedScreenshots();
+        var shots = new List<PerfFrameScreenshotEntry>();
+        if (o["screenshots"] is JsonArray shotArr)
+            foreach (var item in shotArr)
+                if (PerfFrameScreenshotEntry.Parse(item) is { } shot) shots.Add(shot);
+        RecordedScreenshots = shots;
+        SelectedScreenshotIndex = shots.Count > 0 ? 0 : -1;
+
         ReviewSlowest();
+        // 最慢帧可能在录制末尾；横向列表首屏也要有缩略图。
+        PrefetchScreenshotsAround(0);
+    }
+
+    void ClearRecordedScreenshots()
+    {
+        StopFilmstripReplay();
+        _screenshotEpoch++;
+        _screenshotQueue.Clear();
+        _screenshotInFlight = 0;
+        RecordedScreenshots = Array.Empty<PerfFrameScreenshotEntry>();
+        SelectedScreenshotIndex = -1;
+    }
+
+    public void SelectScreenshot(int index)
+    {
+        if (index < 0 || index >= RecordedScreenshots.Count) return;
+        SelectedScreenshotIndex = index;
+        var shot = RecordedScreenshots[index];
+        PrefetchScreenshotsAround(index);
+        // 同步选中该截图对应的录制帧，使帧柱状图和阶段耗时拆解联动
+        for (int i = 0; i < RecordedFrames.Count; i++)
+        {
+            if (RecordedFrames[i].FrameId == shot.FrameId)
+            {
+                ReviewingRecording = true;
+                ReviewStart = i / ReviewPageSize * ReviewPageSize;
+                PinnedFrame = RecordedFrames[i];
+                break;
+            }
+        }
+        BumpPerf();
+    }
+
+    public void StepScreenshot(int delta)
+    {
+        if (RecordedScreenshots.Count == 0) return;
+        int cur = SelectedScreenshotIndex < 0 ? 0 : SelectedScreenshotIndex;
+        int next = Math.Clamp(cur + delta, 0, RecordedScreenshots.Count - 1);
+        if (next != SelectedScreenshotIndex) SelectScreenshot(next);
+    }
+
+    public void ToggleFilmstripReplay()
+    {
+        if (FilmstripPlaying)
+        {
+            StopFilmstripReplay();
+            BumpPerf();
+            return;
+        }
+        if (RecordedScreenshots.Count < 2) return;
+        FilmstripPlaying = true;
+        if (SelectedScreenshotIndex < 0 || SelectedScreenshotIndex >= RecordedScreenshots.Count - 1)
+            SelectScreenshot(0);
+        ScheduleFilmstripTick();
+        BumpPerf();
+    }
+
+    public void CycleFilmstripReplayFps()
+    {
+        FilmstripReplayFps = FilmstripReplayFps switch
+        {
+            1 => 2,
+            2 => 5,
+            _ => 1,
+        };
+        if (FilmstripPlaying) ScheduleFilmstripTick();
+        BumpPerf();
+    }
+
+    void ScheduleFilmstripTick()
+    {
+        _filmstripTimer?.Dispose();
+        int intervalMs = Math.Max(100, 1000 / Math.Max(1, FilmstripReplayFps));
+        _filmstripTimer = new Timer(static state =>
+        {
+            var self = (InspectorModel)state!;
+            self._dispatcher.Post(self.OnFilmstripTick);
+        }, this, intervalMs, intervalMs);
+    }
+
+    void OnFilmstripTick()
+    {
+        if (_disposed || !FilmstripPlaying || RecordedScreenshots.Count < 2)
+        {
+            StopFilmstripReplay();
+            return;
+        }
+        int next = (SelectedScreenshotIndex + 1) % RecordedScreenshots.Count;
+        SelectScreenshot(next);
+    }
+
+    void StopFilmstripReplay()
+    {
+        FilmstripPlaying = false;
+        _filmstripTimer?.Dispose();
+        _filmstripTimer = null;
+    }
+
+    void SyncScreenshotSelectionToFrame(PerfFrameEntry frame)
+    {
+        if (RecordedScreenshots.Count == 0) return;
+        int best = -1;
+        long bestDiff = long.MaxValue;
+        for (int i = 0; i < RecordedScreenshots.Count; i++)
+        {
+            var shot = RecordedScreenshots[i];
+            if (shot.FrameId == frame.FrameId)
+            {
+                best = i;
+                break;
+            }
+            long diff = Math.Abs(shot.Timestamp - frame.Timestamp);
+            if (diff < bestDiff)
+            {
+                bestDiff = diff;
+                best = i;
+            }
+        }
+        if (best >= 0)
+        {
+            SelectedScreenshotIndex = best;
+            PrefetchScreenshotsAround(best);
+        }
+    }
+
+    public void PrefetchScreenshotsAround(int center)
+    {
+        if (RecordedScreenshots.Count == 0 || !Connected) return;
+        int c = Math.Clamp(center, 0, RecordedScreenshots.Count - 1);
+        EnqueueScreenshotLoad(RecordedScreenshots[c]);
+        int radius = 12;
+        for (int offset = 1; offset <= radius; offset++)
+        {
+            if (c + offset < RecordedScreenshots.Count) EnqueueScreenshotLoad(RecordedScreenshots[c + offset]);
+            if (c - offset >= 0) EnqueueScreenshotLoad(RecordedScreenshots[c - offset]);
+        }
+        PumpScreenshotQueue();
+    }
+
+    void EnqueueScreenshotLoad(PerfFrameScreenshotEntry entry)
+    {
+        if (entry.Image is not null || entry.Loading) return;
+        entry.Loading = true;
+        _screenshotQueue.Enqueue(entry);
+    }
+
+    void PumpScreenshotQueue()
+    {
+        const int maxConcurrent = 4;
+        if (!Connected || !_perfEnabled) return;
+        int epoch = _screenshotEpoch;
+        while (_screenshotInFlight < maxConcurrent && _screenshotQueue.Count > 0)
+        {
+            var entry = _screenshotQueue.Dequeue();
+            if (entry.Image is not null)
+            {
+                entry.Loading = false;
+                continue;
+            }
+            _screenshotInFlight++;
+            Call("Perf.getFrameScreenshot", new JsonObject { ["id"] = entry.Id }, r =>
+            {
+                if (epoch != _screenshotEpoch) return;
+                _screenshotInFlight = Math.Max(0, _screenshotInFlight - 1);
+                entry.Loading = false;
+                if (!r.IsError && r.Blobs.Count > 0)
+                {
+                    var bytes = r.Blobs[0].Data.ToArray();
+                    entry.Image = ImageSource.FromBytes(bytes, "dt-filmstrip-" + (TargetId ?? "t") + "-" + entry.Id.ToString(CultureInfo.InvariantCulture));
+                    BumpPerf();
+                }
+                PumpScreenshotQueue();
+            });
+        }
     }
 
     public IReadOnlyList<PerfFrameEntry> ChartFrames
@@ -97,6 +295,7 @@ internal sealed partial class InspectorModel
 
     public void FollowLatest()
     {
+        StopFilmstripReplay();
         ReviewingRecording = false;
         PinFrame(null);
     }

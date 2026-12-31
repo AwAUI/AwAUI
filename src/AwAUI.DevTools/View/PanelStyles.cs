@@ -663,6 +663,49 @@ internal static class PanelStyles
         .dt-leak-msg { color: var(--dt-text); }
 
         .dt-section { border: 1px solid var(--dt-border); border-radius: 8px; overflow: hidden; background-color: var(--dt-bg); }
+        .dt-slowmo-bar { background-color: var(--dt-surface-2); border-bottom: 1px solid var(--dt-border); gap: 5px; }
+        .dt-slowmo-label { font-size: 11px; font-weight: 600; color: var(--dt-text-secondary); margin-right: 2px; flex-shrink: 0; }
+        .dt-perf-bar, .dt-slowmo-bar { height: auto; min-height: 36px; padding: 5px 10px; flex-wrap: wrap; }
+
+        .dt-filmstrip-title { padding: 0; border-bottom: none; background-color: transparent; }
+        .dt-filmstrip-preview {
+          display: flex; flex-direction: column; align-items: center; gap: 6px;
+          padding: 8px 12px; background-color: var(--dt-surface);
+          border-top: 1px solid var(--dt-border-subtle);
+        }
+        .dt-filmstrip-img {
+          max-width: 100%; max-height: 160px; border-radius: 4px;
+          border: 1px solid var(--dt-border); object-fit: contain;
+        }
+        .dt-filmstrip-placeholder {
+          width: 220px; height: 96px; display: flex; align-items: center; justify-content: center;
+          border-radius: 4px; border: 1px dashed var(--dt-border); color: var(--dt-text-muted); font-size: 11px;
+        }
+        .dt-filmstrip-caption { font-family: monospace; font-size: 11px; color: var(--dt-text-secondary); }
+        .dt-filmstrip-strip {
+          display: flex; align-items: stretch; gap: 8px; padding: 6px 10px;
+          overflow-x: auto; overflow-y: hidden; background-color: var(--dt-bg);
+        }
+        .dt-filmstrip-card {
+          display: flex; flex-direction: column; align-items: center; gap: 3px;
+          padding: 4px; border-radius: 6px; flex-shrink: 0; width: 104px; cursor: pointer;
+          border: 1px solid var(--dt-border); background-color: var(--dt-surface);
+        }
+        .dt-filmstrip-card:hover { border-color: var(--dt-accent-border); background-color: var(--dt-row-hover); }
+        .dt-filmstrip-card.selected { border-color: var(--dt-accent); background-color: var(--dt-accent-soft); }
+        .dt-filmstrip-thumb {
+          width: 94px; height: 54px; border-radius: 3px; object-fit: contain;
+          background-color: var(--dt-surface-2);
+        }
+        .dt-filmstrip-thumb-empty {
+          display: flex; align-items: center; justify-content: center;
+          font-family: monospace; font-size: 10px; color: var(--dt-text-muted);
+        }
+        .dt-filmstrip-meta {
+          font-family: monospace; font-size: 10px; color: var(--dt-text-secondary);
+          white-space: nowrap; overflow: hidden;
+        }
+
         .dt-chart-wrap {
           position: relative; height: 110px; padding: 8px 12px 4px; background-color: var(--dt-surface);
           border-bottom: 1px solid var(--dt-border-subtle); display: flex; align-items: flex-end;

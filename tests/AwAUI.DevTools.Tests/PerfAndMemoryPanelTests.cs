@@ -263,4 +263,116 @@ public partial class PerfAndMemoryPanelTests
         int revDelta = model.PerfRevision.Value - revBefore;
         Assert.True(revDelta < 20, $"Expected throttled PerfRevision bumps (< 20 for 40 rapid frames), got {revDelta}");
     }
+
+    [Fact]
+    public void Docked_performance_controls_stay_interactive_when_the_target_is_paused()
+    {
+        using var h = new Harness(attach: false, appSize: new Size(1200, 680));
+        using var dock = DevToolsDockHost.TryAttach(h.App, new DevToolsDockOptions { InitialSize = 650, OpenInitially = true });
+        Assert.NotNull(dock);
+        h.Settle();
+        dock.Model!.SetPanelTab(PanelTab.Performance);
+        h.Settle();
+        int completed = 0;
+        h.App.FrameCompleted += _ => completed++;
+        h.ClickApp(h.AppById("dt-slowmo-pause"));
+        Assert.True(dock.Model.FramePacing.Paused);
+        Assert.Contains("Resume", h.AppById("dt-slowmo-pause").TextContent);
+        Assert.False(h.AppById("dt-slowmo-step").IsDisabled);
+        int pausedAt = completed;
+        h.ClickApp(h.AppById("dt-slowmo-step"));
+        Assert.Equal(pausedAt + 1, completed);
+        h.ClickApp(h.AppById("dt-slowmo-pause"));
+        Assert.False(dock.Model.FramePacing.Paused);
+        Assert.True(completed > pausedAt + 1);
+    }
+
+    [Fact]
+    public void Performance_panel_supports_slow_motion_stepping_and_frame_filmstrip_screenshots()
+    {
+        using var h = new Harness();
+        h.Open();
+        var model = h.Model;
+
+        h.ClickPanel(h.PanelById("dt-panel-performance")!);
+        Assert.NotNull(h.PanelById("dt-perf-slowmo"));
+        Assert.NotNull(h.PanelById("dt-slowmo-1fps"));
+        Assert.NotNull(h.PanelById("dt-slowmo-pause"));
+        Assert.NotNull(h.PanelById("dt-slowmo-step"));
+        Assert.False(model.CaptureScreenshots);
+        Assert.True(h.PanelById("dt-slowmo-step")!.IsDisabled);
+
+        // 1. 切换到 1 FPS 慢放 → 显示慢放徽章 → 暂停 → 单帧步进 → 恢复 1x
+        h.ClickPanel(h.PanelById("dt-slowmo-1fps")!);
+        Assert.Equal(1.0, model.FramePacing.TargetFps);
+        Assert.True(model.FramePacing.IsSlowMotion);
+        var badge = h.PanelById("dt-slowmo-badge");
+        Assert.NotNull(badge);
+        Assert.Contains("1 FPS", badge!.TextContent);
+
+        h.ClickPanel(h.PanelById("dt-slowmo-pause")!);
+        Assert.True(model.FramePacing.Paused);
+        Assert.Contains("Paused", h.PanelById("dt-slowmo-badge")!.TextContent);
+
+        long frameBeforeStep = h.App.Root.FrameNumber;
+        h.ClickPanel(h.PanelById("dt-slowmo-step")!);
+        Assert.True(h.App.Root.FrameNumber > frameBeforeStep);
+
+        h.ClickPanel(h.PanelById("dt-slowmo-1x")!);
+        Assert.Null(model.FramePacing.TargetFps);
+        Assert.False(model.FramePacing.Paused);
+        Assert.False(model.FramePacing.IsActive);
+        Assert.Null(h.PanelById("dt-slowmo-badge"));
+
+        // 2. 显式开启 Screenshots 后录制→ 推进 3 帧 → 停止录制 → 验证 Filmstrip 截图列表与预览联动
+        h.ClickPanel(h.PanelById("dt-perf-screenshots")!);
+        Assert.True(model.CaptureScreenshots);
+        h.ClickPanel(h.PanelById("dt-perf-record")!);
+        Assert.True(model.PerfRecording);
+        for (int i = 0; i < 3; i++)
+        {
+            h.App.RequestFrame();
+            h.Frames(2);
+        }
+        h.Settle();
+
+        h.ClickPanel(h.PanelById("dt-perf-record")!);
+        h.Settle();
+        Assert.False(model.PerfRecording);
+        Assert.True(model.RecordedScreenshots.Count >= 3, "screenshots: " + model.RecordedScreenshots.Count);
+        Assert.NotNull(h.PanelById("dt-perf-filmstrip"));
+        Assert.NotNull(h.PanelById("dt-filmstrip-preview"));
+        Assert.NotNull(h.PanelById("dt-filmstrip-strip"));
+
+        var selected = model.SelectedScreenshot;
+        Assert.NotNull(selected);
+        Assert.NotNull(selected!.Image);
+        Assert.NotNull(h.PanelById("dt-filmstrip-preview-img"));
+
+        // 点击另一张缩略图，验证预览与 PinnedFrame 联动切换
+        var firstShot = model.RecordedScreenshots[0];
+        var lastShot = model.RecordedScreenshots[^1];
+        h.ClickPanel(h.PanelById("dt-filmstrip-item-" + firstShot.Id)!);
+        Assert.Equal(0, model.SelectedScreenshotIndex);
+        Assert.Equal(firstShot.FrameId, model.PinnedFrame?.FrameId);
+
+        h.ClickPanel(h.PanelById("dt-filmstrip-next")!);
+        Assert.Equal(1, model.SelectedScreenshotIndex);
+
+        h.ClickPanel(h.PanelById("dt-filmstrip-item-" + lastShot.Id)!);
+        Assert.Equal(model.RecordedScreenshots.Count - 1, model.SelectedScreenshotIndex);
+        Assert.Equal(lastShot.FrameId, model.PinnedFrame?.FrameId);
+
+        // 切换回放速率按钮
+        Assert.Equal(2, model.FilmstripReplayFps);
+        h.ClickPanel(h.PanelById("dt-filmstrip-rate")!);
+        Assert.Equal(5, model.FilmstripReplayFps);
+        if (Environment.GetEnvironmentVariable("AWAUI_DEVTOOLS_PNG") is { Length: > 0 } path)
+            AwAUI.Imaging.PngCodec.Save(h.PanelWindow.Framebuffer!, System.IO.Path.ChangeExtension(path, "filmstrip.png"));
+
+        h.ClickPanel(h.PanelById("dt-filmstrip-play")!);
+        Assert.True(model.FilmstripPlaying);
+        model.SetPanelTab(PanelTab.Elements);
+        Assert.False(model.FilmstripPlaying);
+    }
 }

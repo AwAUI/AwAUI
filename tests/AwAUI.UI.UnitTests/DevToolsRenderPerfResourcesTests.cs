@@ -227,6 +227,99 @@ public partial class DevToolsRenderPerfResourcesTests
         Assert.Equal(1, perf.Calls);
     }
 
+    sealed class TweenSink : IMotionSink
+    {
+        public bool IsMotionAlive => true;
+        public float Value;
+        public void OnMotionValue(float value) => Value = value;
+        public void OnMotionCompleted(bool cancelled) { }
+    }
+
+    [Fact]
+    public void Slow_motion_defers_instead_of_losing_the_next_frame_and_steps_new_motion_on_virtual_time()
+    {
+        var f = new Fixture(SimpleRoot());
+        f.Platform.FrameInterval = TimeSpan.FromMilliseconds(100);
+        f.Client.Call("Perf.enable");
+        f.Client.Call("Perf.setFramePacing", P("targetFps", 1));
+        f.Frame();
+        long first = f.Host.Root.FrameNumber;
+        double time = f.Host.Pipeline.CurrentAnimationTime();
+        f.Frame(); // 100ms 内的第二次请求必须延后，不能被误认成停靠面板重绘。
+        for (int i = 0; i < 8; i++) f.Platform.RunFrame();
+        Assert.Equal(first, f.Host.Root.FrameNumber);
+        f.Platform.RunFrame(); // 时钟推进到 1 秒，不再显式请求，唤醒应自动补帧。
+        Assert.Equal(first + 1, f.Host.Root.FrameNumber);
+        Assert.Equal(1.0 / 60, f.Host.Pipeline.CurrentAnimationTime() - time, 6);
+
+        f.Client.Call("Perf.setFramePacing", P("paused", true));
+        var sink = new TweenSink();
+        f.Host.Root.Motion.StartTween(sink, 0, 1, 1, null);
+        f.Frame();
+        Assert.Equal(0, sink.Value);
+        f.Client.Call("Perf.stepFrame", P("count", 2));
+        f.Platform.RunFrame();
+        Assert.True(sink.Value > 0);
+        float stepped = sink.Value;
+        f.Platform.RunFrame();
+        Assert.True(sink.Value > stepped);
+        Assert.Equal(first + 3, f.Host.Root.FrameNumber);
+    }
+
+    [Fact]
+    public void Perf_slow_motion_pause_step_and_filmstrip_screenshots_work_end_to_end()
+    {
+        var f = new Fixture(SimpleRoot());
+        f.Client.Call("Perf.enable");
+
+        // 1. 暂停与单帧步进：暂停后直接调用 RunFrame 不应推进帧号，stepFrame 后恰推进 1 帧
+        var paused = f.Client.Call("Perf.setFramePacing", new JsonObject { ["paused"] = true });
+        Assert.True(paused["paused"]!.GetBoolean());
+        Assert.True(paused["supported"]!.GetBoolean());
+        long pausedFrame = f.Host.Root.FrameNumber;
+        f.Frame();
+        f.Frame();
+        Assert.Equal(pausedFrame, f.Host.Root.FrameNumber);
+
+        var stepped = f.Client.Call("Perf.stepFrame", new JsonObject { ["count"] = 1 });
+        Assert.Equal(1, stepped["stepped"]!.GetInt64());
+        f.Frame();
+        Assert.Equal(pausedFrame + 1, f.Host.Root.FrameNumber);
+        // 步进消耗完后继续保持暂停
+        f.Frame();
+        Assert.Equal(pausedFrame + 1, f.Host.Root.FrameNumber);
+
+        // 2. 1 FPS 慢放：连续快速推帧时只执行首帧，随后被节流，且虚拟动画倍率同步缩放到 1/60x
+        var slow = f.Client.Call("Perf.setFramePacing", new JsonObject { ["targetFps"] = 1.0, ["paused"] = false });
+        Assert.Equal(1.0, slow["targetFps"]!.GetDouble());
+        Assert.InRange(f.Host.Pipeline.AnimationTimeScale, 0.01, 0.03);
+        long beforeSlow = f.Host.Root.FrameNumber;
+        f.Frame(); // 首帧立即通过
+        Assert.Equal(beforeSlow + 1, f.Host.Root.FrameNumber);
+        f.Frame(); // 1000ms 内被节流跳过
+        Assert.Equal(beforeSlow + 1, f.Host.Root.FrameNumber);
+
+        // 3. 恢复 1x 正常速率并录制逐帧截图（Filmstrip）
+        f.Client.Call("Perf.setFramePacing", new JsonObject { ["targetFps"] = JsonValue.Null, ["timeScale"] = 1.0, ["paused"] = false });
+        Assert.Equal(1.0, f.Host.Pipeline.AnimationTimeScale);
+
+        f.Client.Call("Perf.startRecording", new JsonObject { ["screenshots"] = true, ["screenshotScale"] = 0.5 });
+        f.Frame();
+        f.Frame();
+        var rec = f.Client.Call("Perf.stopRecording", new JsonObject { ["inlineFrames"] = true });
+        var shots = rec["screenshots"]!.AsArray();
+        Assert.True(shots.Count >= 2);
+        long firstShotId = shots[0]!["id"]!.GetInt64();
+        Assert.True(shots[0]!["width"]!.GetInt64() > 0);
+        Assert.True(shots[0]!["height"]!.GetInt64() > 0);
+
+        var fetched = f.Client.Call("Perf.getFrameScreenshot", new JsonObject { ["id"] = firstShotId });
+        Assert.NotNull(fetched["blobId"]!.GetString());
+        var png = f.Client.Blobs.Last();
+        Assert.True(png.Length > 8);
+        Assert.Equal(new byte[] { 137, 80, 78, 71 }, png.Take(4).ToArray());
+    }
+
     // ------------------------------------------------------------ Resources
 
     [Fact]

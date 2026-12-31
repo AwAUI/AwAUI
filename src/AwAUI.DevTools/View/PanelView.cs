@@ -1986,6 +1986,7 @@ internal sealed class PerformanceView : Component
 
         if (_m.ReviewingRecording) content.Add(RecordingNavigation());
         content.Add(FrameChartSection());
+        if (_m.RecordedScreenshots.Count > 0) content.Add(FilmstripSection());
         if (_m.DisplayFrame is { } selected && (_m.PinnedFrame != null || _m.LinkEvents))
             content.Add(new RelatedTimeline(_m, selected) { Key = selected.FrameId });
         content.Add(PhaseBreakdownSection());
@@ -1997,6 +1998,7 @@ internal sealed class PerformanceView : Component
             Children =
             [
                 SubBar(),
+                SlowMotionBar(),
                 new Div
                 {
                     Class = "dt-scroll",
@@ -2030,6 +2032,14 @@ internal sealed class PerformanceView : Component
                 Class = _m.PerfRecording ? "dt-btn danger" : "dt-btn primary",
                 OnClick = _ => _m.TogglePerfRecording(),
                 Children = [_m.PerfRecording ? "Stop Recording" : "Start Recording"],
+            },
+            new Button
+            {
+                Id = "dt-perf-screenshots",
+                Class = _m.CaptureScreenshots ? "dt-btn on" : "dt-btn",
+                Disabled = _m.PerfRecording,
+                OnClick = _ => _m.ToggleCaptureScreenshots(),
+                Children = [_m.CaptureScreenshots ? "Screenshots: On" : "Screenshots: Off"],
             },
             new Button
             {
@@ -2075,7 +2085,205 @@ internal sealed class PerformanceView : Component
                 Class = "dt-subbar-meta",
                 Children = [_m.PerfTotalFrames.ToString(CultureInfo.InvariantCulture) + " frames observed"],
             });
-        return new Div { Class = "dt-subbar", Children = items };
+        return new Div { Class = "dt-subbar dt-perf-bar", Children = items };
+    }
+
+    Node SlowMotionBar()
+    {
+        var p = _m.FramePacing;
+        Button Preset(string id, string label, double? fps, double scale)
+        {
+            bool active = p.TargetFps == fps && Math.Abs(p.TimeScale - scale) < 1e-6;
+            return new Button
+            {
+                Id = "dt-slowmo-" + id,
+                Disabled = !p.Supported,
+                Class = active && !p.Paused ? "dt-btn on" : "dt-btn",
+                OnClick = _ => _m.SetSlowMotionPreset(fps, scale, paused: false),
+                Children = [label],
+            };
+        }
+
+        var items = new NodeList
+        {
+            new UIText { Class = "dt-slowmo-label", Children = ["Slow-Mo"] },
+            Preset("1x", "1x", null, 1.0),
+            Preset("05x", "0.5x", 30.0, 0.5),
+            Preset("025x", "0.25x", 15.0, 0.25),
+            Preset("01x", "0.1x", 6.0, 0.1),
+            Preset("1fps", "1 FPS", 1.0, 1.0 / 60.0),
+            new Div { Class = "dt-sep" },
+            new Button
+            {
+                Id = "dt-slowmo-pause",
+                Disabled = !p.Supported,
+                Class = p.Paused ? "dt-btn danger" : "dt-btn",
+                OnClick = _ => _m.ToggleFramePause(),
+                Children = [p.Paused ? "Resume" : "Pause"],
+            },
+            new Button
+            {
+                Id = "dt-slowmo-step",
+                Disabled = !p.Supported || !p.Paused,
+                Class = "dt-btn",
+                OnClick = _ => _m.StepOneFrame(),
+                Children = ["Step +1"],
+            },
+            new Div { Class = "dt-spacer" },
+        };
+
+        if (p.IsActive)
+        {
+            string badge = p.Paused
+                ? "Paused"
+                : p.TargetFps is { } fps
+                    ? string.Format(CultureInfo.InvariantCulture, "{0:0.#} FPS · {1:0.###}x", fps, p.TimeScale)
+                    : string.Format(CultureInfo.InvariantCulture, "{0:0.##}x", p.TimeScale);
+            items.Add(new UIText
+            {
+                Class = p.Paused ? "dt-pill danger" : "dt-pill warn",
+                Id = "dt-slowmo-badge",
+                Children = [badge],
+            });
+        }
+        return new Div { Class = "dt-subbar dt-slowmo-bar", Id = "dt-perf-slowmo", Children = items };
+    }
+
+    Node FilmstripSection()
+    {
+        var shots = _m.RecordedScreenshots;
+        var selected = _m.SelectedScreenshot;
+        int selIdx = _m.SelectedScreenshotIndex;
+        long baseTs = shots.Count > 0 ? shots[0].Timestamp : 0;
+
+        var header = new Div
+        {
+            Class = "dt-subbar dt-perf-bar",
+            Children =
+            [
+                new UIText
+                {
+                    Class = "dt-section-title dt-filmstrip-title",
+                    Children = ["Frame Filmstrip  ·  " + shots.Count.ToString(CultureInfo.InvariantCulture) + " screenshots"],
+                },
+                new Div { Class = "dt-spacer" },
+                new Button
+                {
+                    Id = "dt-filmstrip-prev",
+                    Class = "dt-btn",
+                    Disabled = selIdx <= 0,
+                    OnClick = _ => _m.StepScreenshot(-1),
+                    Children = ["Prev"],
+                },
+                new Button
+                {
+                    Id = "dt-filmstrip-next",
+                    Class = "dt-btn",
+                    Disabled = selIdx < 0 || selIdx >= shots.Count - 1,
+                    OnClick = _ => _m.StepScreenshot(1),
+                    Children = ["Next"],
+                },
+                new Button
+                {
+                    Id = "dt-filmstrip-play",
+                    Class = _m.FilmstripPlaying ? "dt-btn danger" : "dt-btn on",
+                    Disabled = shots.Count < 2,
+                    OnClick = _ => _m.ToggleFilmstripReplay(),
+                    Children = [_m.FilmstripPlaying ? "Stop" : "Replay"],
+                },
+                new Button
+                {
+                    Id = "dt-filmstrip-rate",
+                    Class = "dt-btn",
+                    OnClick = _ => _m.CycleFilmstripReplayFps(),
+                    Children = [_m.FilmstripReplayFps.ToString(CultureInfo.InvariantCulture) + " FPS"],
+                },
+            ],
+        };
+
+        var body = new NodeList { header };
+
+        var strip = new NodeList();
+        for (int i = 0; i < shots.Count; i++)
+        {
+            int idx = i;
+            var shot = shots[i];
+            long offsetMs = Math.Max(0, shot.Timestamp - baseTs);
+            bool isSel = idx == selIdx;
+            strip.Add(new Div
+            {
+                Key = "shot-" + shot.Id.ToString(CultureInfo.InvariantCulture),
+                Id = "dt-filmstrip-item-" + shot.Id.ToString(CultureInfo.InvariantCulture),
+                Class = isSel ? "dt-filmstrip-card selected" : "dt-filmstrip-card",
+                OnClick = _ => _m.SelectScreenshot(idx),
+                Children =
+                [
+                    shot.Image is { } thumbImg
+                        ? new AwAUI.UI.Image
+                        {
+                            Class = "dt-filmstrip-thumb",
+                            Source = thumbImg,
+                            Alt = "Frame #" + shot.FrameId.ToString(CultureInfo.InvariantCulture),
+                        }
+                        : new Div
+                        {
+                            Class = "dt-filmstrip-thumb dt-filmstrip-thumb-empty",
+                            Children = [new UIText { Children = ["#" + shot.FrameId.ToString(CultureInfo.InvariantCulture)] }],
+                        },
+                    new UIText
+                    {
+                        Class = "dt-filmstrip-meta",
+                        Children = ["#" + shot.FrameId.ToString(CultureInfo.InvariantCulture) + " · +" + offsetMs.ToString(CultureInfo.InvariantCulture) + "ms"],
+                    },
+                ],
+            });
+        }
+        body.Add(new Div
+        {
+            Class = "dt-filmstrip-strip",
+            Id = "dt-filmstrip-strip",
+            // 卡片宽 104px + 间隔 8px。滚动时预取可见区域，不必先逐个点选占位符。
+            OnScroll = e => _m.PrefetchScreenshotsAround((int)(e.Offset.X / 112)),
+            Children = strip,
+        });
+
+        if (selected is not null)
+        {
+            long relMs = Math.Max(0, selected.Timestamp - baseTs);
+            string meta = string.Format(
+                CultureInfo.InvariantCulture,
+                "#{0}  ·  +{1} ms  ·  {2}×{3}  ·  ({4}/{5})",
+                selected.FrameId,
+                relMs,
+                selected.Width,
+                selected.Height,
+                selIdx + 1,
+                shots.Count);
+            body.Add(new Div
+            {
+                Class = "dt-filmstrip-preview",
+                Id = "dt-filmstrip-preview",
+                Children =
+                [
+                    selected.Image is { } previewImg
+                        ? new AwAUI.UI.Image
+                        {
+                            Id = "dt-filmstrip-preview-img",
+                            Class = "dt-filmstrip-img",
+                            Source = previewImg,
+                            Alt = "Frame #" + selected.FrameId.ToString(CultureInfo.InvariantCulture),
+                        }
+                        : new Div
+                        {
+                            Class = "dt-filmstrip-placeholder",
+                            Children = [new UIText { Children = ["Loading frame screenshot…"] }],
+                        },
+                    new UIText { Class = "dt-filmstrip-caption", Id = "dt-filmstrip-caption", Children = [meta] },
+                ],
+            });
+        }
+
+        return new Div { Class = "dt-section", Id = "dt-perf-filmstrip", Children = body };
     }
 
     Node KpiGrid()

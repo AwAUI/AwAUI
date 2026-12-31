@@ -353,7 +353,9 @@ internal sealed class MotionEngine
         }
     }
 
-    double CurrentTimeSeconds() => _root.Clock?.Now.TotalSeconds ?? 0.0;
+    double CurrentTimeSeconds() => _root.Pipeline is RenderPipeline pipeline
+        ? pipeline.CurrentAnimationTime()
+        : _root.Clock?.Now.TotalSeconds ?? 0.0;
 
     static float ClampOpt(float v, float? min, float? max)
     {

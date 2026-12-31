@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using AwAUI.Diagnostics.Json;
+using AwAUI.UI;
 
 namespace AwAUI.DevTools;
 
@@ -108,6 +109,59 @@ internal sealed class PerfRecordingSummary
     public double P95FrameMs { get; init; }
     public double MaxFrameMs { get; init; }
     public int DroppedFrames { get; init; }
+}
+
+/// <summary>渲染慢放与暂停状态（对应 <c>Perf.getFramePacing</c> / <c>Perf.setFramePacing</c>）。</summary>
+internal sealed class PerfFramePacingState
+{
+    public double? TargetFps { get; init; }
+    public double TimeScale { get; init; } = 1.0;
+    public bool Paused { get; init; }
+    public bool Supported { get; init; }
+
+    public bool IsSlowMotion => TargetFps is not null || Math.Abs(TimeScale - 1.0) > 1e-6;
+    public bool IsActive => Paused || IsSlowMotion;
+
+    public static PerfFramePacingState Parse(JsonValue? value)
+    {
+        if (value is not JsonObject o) return new PerfFramePacingState();
+        return new PerfFramePacingState
+        {
+            TargetFps = PerfFrameEntry.ReadNullableDouble(o["targetFps"]),
+            TimeScale = PerfFrameEntry.ReadNullableDouble(o["timeScale"]) ?? 1.0,
+            Paused = o["paused"] is JsonBoolean p && p.GetBoolean(),
+            Supported = o["supported"] is JsonBoolean s && s.GetBoolean(),
+        };
+    }
+}
+
+/// <summary>录制期间捕获的一帧截图（对应 <c>Perf.getRecording.screenshots</c> 与 <c>Perf.getFrameScreenshot</c>）。</summary>
+internal sealed class PerfFrameScreenshotEntry
+{
+    public long Id { get; init; }
+    public long FrameId { get; init; }
+    public long Timestamp { get; init; }
+    public int Width { get; init; }
+    public int Height { get; init; }
+    public int Bytes { get; init; }
+    public ImageSource? Image { get; set; }
+    public bool Loading { get; set; }
+
+    public static PerfFrameScreenshotEntry? Parse(JsonValue? value)
+    {
+        if (value is not JsonObject o) return null;
+        long id = PerfFrameEntry.ReadInt64(o["id"]);
+        if (id <= 0) return null;
+        return new PerfFrameScreenshotEntry
+        {
+            Id = id,
+            FrameId = PerfFrameEntry.ReadInt64(o["frameId"]),
+            Timestamp = PerfFrameEntry.ReadInt64(o["timestamp"]),
+            Width = (int)Math.Max(0, PerfFrameEntry.ReadInt64(o["width"])),
+            Height = (int)Math.Max(0, PerfFrameEntry.ReadInt64(o["height"])),
+            Bytes = (int)Math.Max(0, PerfFrameEntry.ReadInt64(o["bytes"])),
+        };
+    }
 }
 
 /// <summary>实时内存统计快照（对应 <c>Resources.getMemory</c>）。</summary>

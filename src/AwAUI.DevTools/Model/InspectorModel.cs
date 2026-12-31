@@ -249,9 +249,12 @@ internal sealed partial class InspectorModel : IDisposable
     public void PinFrame(PerfFrameEntry? frame)
     {
         PinnedFrame = frame;
+        if (frame is not null) SyncScreenshotSelectionToFrame(frame);
         BumpPerf();
     }
     public PerfRecordingSummary? LastRecording { get; private set; }
+    public PerfFramePacingState FramePacing { get; private set; } = new();
+    public bool CaptureScreenshots { get; private set; }
 
     // ---- 内存面板状态 ----
     public bool MemoryLoading { get; private set; }
@@ -516,6 +519,8 @@ internal sealed partial class InspectorModel : IDisposable
         ReviewingRecording = false;
         RecordedFrames = Array.Empty<PerfFrameEntry>();
         LastRecording = null;
+        FramePacing = new PerfFramePacingState();
+        ClearRecordedScreenshots();
         _resourcesEnabled = false;
         _resourcesEnabling = false;
         _resourcesReadyActions.Clear();
@@ -1000,6 +1005,8 @@ internal sealed partial class InspectorModel : IDisposable
         _resourcesEnabling = false;
         PerfRealtime = false;
         PerfRecording = false;
+        FramePacing = new PerfFramePacingState();
+        StopFilmstripReplay();
         _perfReadyActions.Clear();
         _resourcesReadyActions.Clear();
         _cssEnabled = false;
@@ -1044,7 +1051,13 @@ internal sealed partial class InspectorModel : IDisposable
 
     void BumpStyles() => StylesRevision.Value++;
 
-    void BumpPerf() => PerfRevision.Value++;
+    internal UIHost? DockHost { get; init; }
+
+    void BumpPerf()
+    {
+        PerfRevision.Value++;
+        DockHost?.RequestPausedPanelRedraw();
+    }
 
     void BumpMemory() => MemoryRevision.Value++;
 
@@ -1615,6 +1628,7 @@ internal sealed partial class InspectorModel : IDisposable
         CancelAttributeEdit();
         AgentCopyLabel = "Copy for Agent";
         if (ActivePanel == PanelTab.Performance && !ReviewingRecording && !LinkEvents) PinnedFrame = null;
+        if (previous == PanelTab.Performance) StopFilmstripReplay();
         ActivePanel = panel;
         SideScrollTop = 0;
         ChromeRevision.Value++;
@@ -1762,6 +1776,8 @@ internal sealed partial class InspectorModel : IDisposable
             PerfCpuUsagePercent = PerfFrameEntry.ReadNullableDouble(o["cpuUsagePercent"]);
             int cores = (int)PerfFrameEntry.ReadInt64(o["processorCount"]);
             if (cores > 0) PerfProcessorCount = cores;
+            if (o["pacing"] is { IsNull: false } pacingJson)
+                FramePacing = PerfFramePacingState.Parse(pacingJson);
             PerfLastFrame = PerfFrameEntry.Parse(o["lastFrame"]);
 
             _perfHistory.Clear();
@@ -1786,12 +1802,87 @@ internal sealed partial class InspectorModel : IDisposable
         else StartPerfRecording();
     }
 
+    public void ToggleCaptureScreenshots()
+    {
+        if (PerfRecording) return;
+        CaptureScreenshots = !CaptureScreenshots;
+        BumpPerf();
+    }
+
+    public void SetSlowMotionPreset(double? targetFps, double? timeScale, bool? paused = null)
+    {
+        if (!Connected) return;
+        EnsurePerfEnabled(() =>
+        {
+            var args = new JsonObject
+            {
+                ["targetFps"] = targetFps is { } fps ? (JsonValue)fps : JsonValue.Null,
+            };
+            if (timeScale is { } ts) args["timeScale"] = ts;
+            if (paused is { } p) args["paused"] = p;
+            Call("Perf.setFramePacing", args, r =>
+            {
+                if (r.IsError)
+                {
+                    PerfError = DescribeProtocolError("Updating slow-motion pacing", r);
+                    BumpPerf();
+                    return;
+                }
+                PerfError = null;
+                FramePacing = PerfFramePacingState.Parse(r.ResultObject);
+                BumpPerf();
+            });
+        });
+    }
+
+    public void ToggleFramePause()
+    {
+        if (!Connected) return;
+        EnsurePerfEnabled(() =>
+        {
+            Call("Perf.setFramePacing", new JsonObject { ["paused"] = !FramePacing.Paused }, r =>
+            {
+                if (r.IsError)
+                {
+                    PerfError = DescribeProtocolError("Toggling frame pause", r);
+                    BumpPerf();
+                    return;
+                }
+                PerfError = null;
+                FramePacing = PerfFramePacingState.Parse(r.ResultObject);
+                BumpPerf();
+            });
+        });
+    }
+
+    public void StepOneFrame()
+    {
+        if (!Connected) return;
+        EnsurePerfEnabled(() =>
+        {
+            Call("Perf.stepFrame", new JsonObject { ["count"] = 1 }, r =>
+            {
+                if (r.IsError)
+                {
+                    PerfError = DescribeProtocolError("Stepping frame", r);
+                    BumpPerf();
+                    return;
+                }
+                PerfError = null;
+                if (r.ResultObject["pacing"] is { IsNull: false } p)
+                    FramePacing = PerfFramePacingState.Parse(p);
+                BumpPerf();
+            });
+        });
+    }
+
     public void StartPerfRecording()
     {
         if (!Connected) return;
         EnsurePerfEnabled(() =>
         {
-            Call("Perf.startRecording", null, r =>
+            var args = new JsonObject { ["screenshots"] = CaptureScreenshots };
+            Call("Perf.startRecording", args, r =>
             {
                 if (r.IsError)
                 {
@@ -1801,6 +1892,7 @@ internal sealed partial class InspectorModel : IDisposable
                 }
                 ReviewingRecording = false;
                 PinnedFrame = null;
+                ClearRecordedScreenshots();
                 PerfRecording = true;
                 PerfError = null;
                 BumpPerf();
@@ -1844,6 +1936,7 @@ internal sealed partial class InspectorModel : IDisposable
         ReviewingRecording = false;
         RecordedFrames = Array.Empty<PerfFrameEntry>();
         RecordingTruncated = false;
+        ClearRecordedScreenshots();
         _lastPerfUiTimestampMs = 0;
         _perfBurstFrames = 0;
         _perfUiDirty = false;
@@ -2606,6 +2699,7 @@ internal sealed partial class InspectorModel : IDisposable
         _componentsEnabled = false;
         _perfUiTimer?.Dispose();
         _perfUiTimer = null;
+        StopFilmstripReplay();
         _client.EventReceived -= OnEvent;
         _client.Disconnected -= OnDisconnected;
         _client.Reconnected -= OnReconnected;
