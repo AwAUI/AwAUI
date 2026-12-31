@@ -1,8 +1,21 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Text;
 using AwAUI.UI;
+using StreamMark.AwAUI.Themes;
 
 namespace AwAUI.Shadcn;
+
+/// <summary>Snapshot of the active shadcn/ui theme settings applied to a <see cref="UIRoot"/>.</summary>
+public readonly record struct ShadcnThemeState(
+    bool IsDark = false,
+    ShadcnBaseColor BaseColor = ShadcnBaseColor.Neutral,
+    ShadcnAccentColor AccentColor = ShadcnAccentColor.Default,
+    ShadcnRadius Radius = ShadcnRadius.Default,
+    bool ReducedMotion = false)
+{
+    public static ShadcnThemeState Default => default;
+}
 
 /// <summary>Official shadcn/ui v4 neutral/tinted base color palettes.</summary>
 public enum ShadcnBaseColor
@@ -41,6 +54,9 @@ public enum ShadcnRadius
 /// <summary>The bundled shadcn/ui v4 New York theme with base palettes, accent colors, and radius presets.</summary>
 public static class ShadcnTheme
 {
+    static readonly ConditionalWeakTable<UIRoot, State<ShadcnThemeState>> s_rootStates = new();
+    static int s_ambientResolverRegistered;
+
     /// <summary>The <see cref="AppTheme"/> name that shadcn/ui declares when it is registered.</summary>
     public const string ThemeName = "shadcn";
 
@@ -52,6 +68,43 @@ public static class ShadcnTheme
     {
         TailwindStyles.Register();
         AppTheme.Use(ThemeName);
+        RegisterAmbientMarkdownThemeResolver();
+    }
+
+    static void RegisterAmbientMarkdownThemeResolver()
+    {
+        if (System.Threading.Interlocked.Exchange(ref s_ambientResolverRegistered, 1) != 0)
+            return;
+        var previous = StreamMarkThemeScope.AmbientThemeResolver;
+        StreamMarkThemeScope.AmbientThemeResolver = (root, fontSize, leading, blockSpacing, sans, mono) =>
+        {
+            if (string.Equals(AppTheme.Current, ThemeName, StringComparison.Ordinal))
+                return ShadcnMarkdownTheme.FromRoot(root, fontSize, leading, blockSpacing, sans, mono);
+            return previous?.Invoke(root, fontSize, leading, blockSpacing, sans, mono);
+        };
+    }
+
+    /// <summary>
+    /// Reads the active <see cref="ShadcnThemeState"/> for <paramref name="root"/> and subscribes the calling
+    /// component's <c>Build()</c> pass to subsequent <see cref="ShadcnTheme"/> mutations on that root.
+    /// </summary>
+    public static ShadcnThemeState GetState(UIRoot? root)
+    {
+        if (root is null) return ShadcnThemeState.Default;
+        var state = s_rootStates.GetValue(root, static _ => new State<ShadcnThemeState>(ShadcnThemeState.Default));
+        return state.Value;
+    }
+
+    /// <summary>Reads the active <see cref="ShadcnThemeState"/> for <paramref name="root"/> without creating a reactive subscription.</summary>
+    public static ShadcnThemeState PeekState(UIRoot? root) =>
+        root is not null && s_rootStates.TryGetValue(root, out var state) ? state.Peek() : ShadcnThemeState.Default;
+
+    static void UpdateState(UIRoot root, Func<ShadcnThemeState, ShadcnThemeState> updater)
+    {
+        var state = s_rootStates.GetValue(root, static _ => new State<ShadcnThemeState>(ShadcnThemeState.Default));
+        var current = state.Peek();
+        var next = updater(current);
+        if (next != current) state.Value = next;
     }
 
     /// <summary>Applies the dark palette to the window, including its portal layers.</summary>
@@ -59,6 +112,7 @@ public static class ShadcnTheme
     {
         if (root is null) throw new ArgumentNullException(nameof(root));
         root.RootElement.SetAttributeOverride("data-aw-theme", dark ? "dark" : null);
+        UpdateState(root, s => s with { IsDark = dark });
     }
 
     /// <summary>Applies one of the five official shadcn/ui base color palettes.</summary>
@@ -74,6 +128,7 @@ public static class ShadcnTheme
             _ => null,
         };
         root.RootElement.SetAttributeOverride("data-aw-base", value);
+        UpdateState(root, s => s with { BaseColor = baseColor });
     }
 
     /// <summary>Applies one of the official shadcn/ui primary accent themes.</summary>
@@ -92,6 +147,7 @@ public static class ShadcnTheme
             _ => null,
         };
         root.RootElement.SetAttributeOverride("data-aw-accent", value);
+        UpdateState(root, s => s with { AccentColor = accent });
     }
 
     /// <summary>Applies an official shadcn/ui radius preset.</summary>
@@ -108,6 +164,7 @@ public static class ShadcnTheme
             _ => null,
         };
         root.RootElement.SetAttributeOverride("data-aw-radius", value);
+        UpdateState(root, s => s with { Radius = radius });
     }
 
     /// <summary>Toggles an explicit reduced-motion override on the window root and its CSS media environment.</summary>
@@ -117,6 +174,7 @@ public static class ShadcnTheme
         root.RootElement.SetAttributeOverride("data-aw-reduced-motion", reducedMotion ? "true" : null);
         if (root.Pipeline is RenderPipeline pipeline)
             pipeline.SetPrefersReducedMotion(reducedMotion);
+        UpdateState(root, s => s with { ReducedMotion = reducedMotion });
     }
 
     /// <summary>Applies dark mode, base palette, accent theme, radius, and reduced motion together.</summary>
@@ -128,11 +186,41 @@ public static class ShadcnTheme
         ShadcnRadius radius = ShadcnRadius.Default,
         bool reducedMotion = false)
     {
-        SetDark(root, dark);
-        SetBaseColor(root, baseColor);
-        SetAccentColor(root, accent);
-        SetRadius(root, radius);
-        SetReducedMotion(root, reducedMotion);
+        if (root is null) throw new ArgumentNullException(nameof(root));
+        root.RootElement.SetAttributeOverride("data-aw-theme", dark ? "dark" : null);
+        root.RootElement.SetAttributeOverride("data-aw-base", baseColor switch
+        {
+            ShadcnBaseColor.Zinc => "zinc",
+            ShadcnBaseColor.Slate => "slate",
+            ShadcnBaseColor.Stone => "stone",
+            ShadcnBaseColor.Gray => "gray",
+            _ => null,
+        });
+        root.RootElement.SetAttributeOverride("data-aw-accent", accent switch
+        {
+            ShadcnAccentColor.Red => "red",
+            ShadcnAccentColor.Rose => "rose",
+            ShadcnAccentColor.Orange => "orange",
+            ShadcnAccentColor.Green => "green",
+            ShadcnAccentColor.Blue => "blue",
+            ShadcnAccentColor.Yellow => "yellow",
+            ShadcnAccentColor.Violet => "violet",
+            _ => null,
+        });
+        root.RootElement.SetAttributeOverride("data-aw-radius", radius switch
+        {
+            ShadcnRadius.None => "none",
+            ShadcnRadius.Sm => "sm",
+            ShadcnRadius.Md => "md",
+            ShadcnRadius.Lg => "lg",
+            ShadcnRadius.Xl => "xl",
+            _ => null,
+        });
+        root.RootElement.SetAttributeOverride("data-aw-reduced-motion", reducedMotion ? "true" : null);
+        if (root.Pipeline is RenderPipeline pipeline)
+            pipeline.SetPrefersReducedMotion(reducedMotion);
+        var next = new ShadcnThemeState(dark, baseColor, accent, radius, reducedMotion);
+        UpdateState(root, _ => next);
     }
 
     /// <summary>Returns the CSS rem value for a <see cref="ShadcnRadius"/> preset.</summary>

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    纯 C# 零第三方依赖的 Mermaid 图表渲染插件（24 种图表类型，直出 AwAUI.Svg）：
+    可同时用于原生 AwAUI.Markdown、AwAUI.Shadcn.Markdown 与 AwA.Arc.Markdown，桌面/移动/Browser/NetWasm 全平台通用。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <AssemblyName>AwAUI.Markdown.Mermaid</AssemblyName>
+    <RootNamespace>StreamMark.Mermaid</RootNamespace>
+    <PackageId>AwAUI.Markdown.Mermaid</PackageId>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Description>Zero-dependency pure-C# Mermaid diagram engine (24 diagram types) for AwAUI.Markdown, rendered natively through AwAUI.Svg across desktop, mobile, and WebAssembly/NetWasm.</Description>
+    <PackageTags>awaui;markdown;mermaid;diagram;svg;streammark;ui;cross-platform</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../AwAUI.Svg/AwAUI.Svg.csproj" />
+    <ProjectReference Include="../AwAUI.Text/AwAUI.Text.csproj" />
+    <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../AwAUI.Markdown/AwAUI.Markdown.csproj" />
+  </ItemGroup>
+</Project>

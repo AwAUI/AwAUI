@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(RepoRoot)build/Tests.props" />
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/AwAUI.Markdown/AwAUI.Markdown.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Markdown.Mermaid/AwAUI.Markdown.Mermaid.csproj" />
+  </ItemGroup>
+</Project>

@@ -25,6 +25,8 @@
     <ProjectReference Include="../../src/AwAUI.Tailwind/AwAUI.Tailwind.csproj" />
     <ProjectReference Include="../../src/AwAUI.Controls/AwAUI.Controls.csproj" />
     <ProjectReference Include="../../src/AwAUI.Controls.DataGrid/AwAUI.Controls.DataGrid.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Markdown/AwAUI.Markdown.csproj" />
+    <ProjectReference Include="../../src/AwAUI.Markdown.Mermaid/AwAUI.Markdown.Mermaid.csproj" />
     <ProjectReference Include="../../src/AwAUI.Mvvm/AwAUI.Mvvm.csproj" />
     <ProjectReference Include="../../src/AwAUI.Router/AwAUI.Router.csproj" />
     <ProjectReference Include="../../src/AwAUI.Canvas2D/AwAUI.Canvas2D.csproj" />

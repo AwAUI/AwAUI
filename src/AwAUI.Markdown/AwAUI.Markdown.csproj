@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    通用流式 Markdown 引擎（原 AwA.Arc.StreamMark 核心抽离，零第三方依赖）：
+    - 增量解析、Remend 未闭合语法修补、CommonMark/GFM、HTML/CSS 子集、Unified Diff、流式节流与逐批渐显；
+    - 自绘 AwAUI 控件（MarkdownView、MarkdownStream、虚拟化 TranscriptView、跨块选区/搜索/导航、异步图片管线、插件体系）；
+    - 与具体设计系统解耦：AwAUI.Shadcn 与 AwA.Arc.Markdown 均在此之上叠加主题与语法高亮。
+  -->
+  <Import Project="$(RepoRoot)build/TargetFrameworks.props" />
+  <Import Project="$(RepoRoot)build/Polyfills.props" />
+  <PropertyGroup>
+    <AssemblyName>AwAUI.Markdown</AssemblyName>
+    <RootNamespace>StreamMark</RootNamespace>
+    <PackageId>AwAUI.Markdown</PackageId>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Description>Theme-agnostic streaming Markdown engine for AwAUI (StreamMark core &amp; self-drawn controls): incremental CommonMark/GFM parsing, incomplete-markdown repair, pacing &amp; reveal effects, virtualizing TranscriptView, cross-block selection/search/navigation, async image pipeline, Unified Diff, and plugin extensibility.</Description>
+    <PackageTags>awaui;markdown;streammark;streaming;ai;chat;gfm;commonmark;ui;cross-platform</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AwAUI.Foundation/AwAUI.Foundation.csproj" />
+    <ProjectReference Include="../AwAUI.Graphics/AwAUI.Graphics.csproj" />
+    <ProjectReference Include="../AwAUI.Imaging/AwAUI.Imaging.csproj" />
+    <ProjectReference Include="../AwAUI.Platform/AwAUI.Platform.csproj" />
+    <ProjectReference Include="../AwAUI.Svg/AwAUI.Svg.csproj" />
+    <ProjectReference Include="../AwAUI.Text/AwAUI.Text.csproj" />
+    <ProjectReference Include="../AwAUI.UI/AwAUI.UI.csproj" />
+    <ProjectReference Include="../AwAUI.Controls/AwAUI.Controls.csproj" />
+  </ItemGroup>
+</Project>

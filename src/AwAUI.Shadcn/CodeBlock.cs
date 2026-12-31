@@ -318,37 +318,68 @@ public sealed partial class CodeBlock : Component
 #endif
     }
 
+    internal enum SyntaxTokenKind : byte
+    {
+        Plain = 0,
+        Comment = 1,
+        String = 2,
+        Tag = 3,
+        Directive = 4,
+        Keyword = 5,
+        Number = 6,
+    }
+
     static bool SupportsBlockComments(string lang) =>
         lang is not ("json" or "yaml" or "yml" or "bash" or "sh" or "shell" or "zsh" or "python" or "py" or "toml");
 
+    static string? SyntaxClassFor(SyntaxTokenKind kind) => kind switch
+    {
+        SyntaxTokenKind.Comment => "text-muted-foreground italic",
+        SyntaxTokenKind.String => "text-emerald-600 dark:text-emerald-400",
+        SyntaxTokenKind.Tag => "text-sky-600 dark:text-sky-400 font-medium",
+        SyntaxTokenKind.Directive => "text-violet-600 dark:text-violet-400 font-medium",
+        SyntaxTokenKind.Keyword => "text-sky-600 dark:text-sky-400",
+        SyntaxTokenKind.Number => "text-amber-600 dark:text-amber-400",
+        _ => null,
+    };
+
     static void TokenizeLine(List<(string? Class, string Text)> target, string line, string lang, ref bool inBlockComment)
+    {
+        var spans = new List<(SyntaxTokenKind Kind, int Start, int Length)>(16);
+        TokenizeLineSpans(spans, line, lang, ref inBlockComment);
+        int cursor = 0;
+        for (int s = 0; s < spans.Count; s++)
+        {
+            var tok = spans[s];
+            if (tok.Start > cursor)
+                target.Add((null, line.Substring(cursor, tok.Start - cursor)));
+            target.Add((SyntaxClassFor(tok.Kind), line.Substring(tok.Start, tok.Length)));
+            cursor = tok.Start + tok.Length;
+        }
+        if (cursor < line.Length)
+            target.Add((null, line.Substring(cursor)));
+    }
+
+    internal static void TokenizeLineSpans(
+        List<(SyntaxTokenKind Kind, int Start, int Length)> target,
+        string line,
+        string lang,
+        ref bool inBlockComment)
     {
         int i = 0;
         int len = line.Length;
-        int plainStart = 0;
-
-        void FlushPlain(int end)
-        {
-            if (end > plainStart) target.Add((null, line.Substring(plainStart, end - plainStart)));
-        }
-
-        void Emit(string text, string cls)
-        {
-            target.Add((cls, text));
-        }
 
         if (inBlockComment)
         {
             int closeIdx = line.IndexOf("*/", StringComparison.Ordinal);
             if (closeIdx < 0)
             {
-                Emit(line, "text-muted-foreground italic");
+                if (len > 0) target.Add((SyntaxTokenKind.Comment, 0, len));
                 return;
             }
-            Emit(line.Substring(0, closeIdx + 2), "text-muted-foreground italic");
+            target.Add((SyntaxTokenKind.Comment, 0, closeIdx + 2));
             inBlockComment = false;
             i = closeIdx + 2;
-            plainStart = i;
         }
 
         bool blockComments = SupportsBlockComments(lang);
@@ -362,17 +393,15 @@ public sealed partial class CodeBlock : Component
             // Multi-line block comments (/* ... */)
             if (blockComments && c == '/' && i + 1 < len && line[i + 1] == '*')
             {
-                FlushPlain(i);
                 int closeIdx = line.IndexOf("*/", i + 2, StringComparison.Ordinal);
                 if (closeIdx < 0)
                 {
-                    Emit(line.Substring(i), "text-muted-foreground italic");
+                    target.Add((SyntaxTokenKind.Comment, i, len - i));
                     inBlockComment = true;
                     return;
                 }
-                Emit(line.Substring(i, closeIdx + 2 - i), "text-muted-foreground italic");
+                target.Add((SyntaxTokenKind.Comment, i, closeIdx + 2 - i));
                 i = closeIdx + 2;
-                plainStart = i;
                 continue;
             }
 
@@ -381,15 +410,13 @@ public sealed partial class CodeBlock : Component
                 || (c == '#' && hashComments)
                 || (c == '-' && i + 1 < len && line[i + 1] == '-' && sqlComments))
             {
-                FlushPlain(i);
-                Emit(line.Substring(i), "text-muted-foreground italic");
+                target.Add((SyntaxTokenKind.Comment, i, len - i));
                 return;
             }
 
             // Strings ("..." or '...')
             if (c is '"' or '\'')
             {
-                FlushPlain(i);
                 int start = i++;
                 while (i < len && line[i] != c)
                 {
@@ -397,8 +424,7 @@ public sealed partial class CodeBlock : Component
                     i++;
                 }
                 if (i < len) i++;
-                Emit(line.Substring(start, i - start), "text-emerald-600 dark:text-emerald-400");
-                plainStart = i;
+                target.Add((SyntaxTokenKind.String, start, i - start));
                 continue;
             }
 
@@ -411,10 +437,8 @@ public sealed partial class CodeBlock : Component
                 {
                     int tagEnd = tagStart;
                     while (tagEnd < len && (char.IsLetterOrDigit(line[tagEnd]) || line[tagEnd] is '-' or '_' or '.')) tagEnd++;
-                    FlushPlain(tagStart);
-                    Emit(line.Substring(tagStart, tagEnd - tagStart), "text-sky-600 dark:text-sky-400 font-medium");
+                    target.Add((SyntaxTokenKind.Tag, tagStart, tagEnd - tagStart));
                     i = tagEnd;
-                    plainStart = i;
                     continue;
                 }
             }
@@ -424,9 +448,7 @@ public sealed partial class CodeBlock : Component
             {
                 int start = i++;
                 while (i < len && (char.IsLetterOrDigit(line[i]) || line[i] == '-')) i++;
-                FlushPlain(start);
-                Emit(line.Substring(start, i - start), "text-violet-600 dark:text-violet-400 font-medium");
-                plainStart = i;
+                target.Add((SyntaxTokenKind.Directive, start, i - start));
                 continue;
             }
 
@@ -437,11 +459,7 @@ public sealed partial class CodeBlock : Component
                 while (i < len && (char.IsLetterOrDigit(line[i]) || line[i] == '_')) i++;
                 int wordLen = i - start;
                 if (IsKeyword(line, start, wordLen, lang))
-                {
-                    FlushPlain(start);
-                    Emit(line.Substring(start, wordLen), "text-sky-600 dark:text-sky-400");
-                    plainStart = i;
-                }
+                    target.Add((SyntaxTokenKind.Keyword, start, wordLen));
                 continue;
             }
 
@@ -450,15 +468,12 @@ public sealed partial class CodeBlock : Component
             {
                 int start = i++;
                 while (i < len && (char.IsDigit(line[i]) || line[i] == '.')) i++;
-                FlushPlain(start);
-                Emit(line.Substring(start, i - start), "text-amber-600 dark:text-amber-400");
-                plainStart = i;
+                target.Add((SyntaxTokenKind.Number, start, i - start));
                 continue;
             }
 
             i++;
         }
-        FlushPlain(len);
     }
 
     void Copy()

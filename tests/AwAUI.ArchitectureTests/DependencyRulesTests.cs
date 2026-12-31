@@ -44,6 +44,9 @@ public class DependencyRulesTests
         ["AwAUI.Controls"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Platform", "AwAUI.Css", "AwAUI.Layout", "AwAUI.Text", "AwAUI.UI", "AwAUI.Svg" },
         // 数据表格（design/23）：与 Avalonia 相同拆成独立包，只依赖基础控件与 UI 的公开层
         ["AwAUI.Controls.DataGrid"] = new[] { "AwAUI.Foundation", "AwAUI.Platform", "AwAUI.Layout", "AwAUI.UI", "AwAUI.Controls" },
+        // 可选通用流式 Markdown 引擎与纯 C# Mermaid 图表插件（原 AwA.Arc.StreamMark 抽离）：零第三方依赖，不引用渲染器或平台实现
+        ["AwAUI.Markdown"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Imaging", "AwAUI.Platform", "AwAUI.Svg", "AwAUI.Text", "AwAUI.UI", "AwAUI.Controls" },
+        ["AwAUI.Markdown.Mermaid"] = new[] { "AwAUI.Foundation", "AwAUI.Graphics", "AwAUI.Svg", "AwAUI.Text", "AwAUI.UI", "AwAUI.Markdown" },
         // 可选 MVVM 适配层（design/23、24）：只桥接 UI 的 Node / State，不引用控件、渲染或平台实现
         ["AwAUI.Mvvm"] = new[] { "AwAUI.UI" },
         // 可选导航与路由框架（design/57）：建立在 Foundation / Platform / UI 公开层之上，不引用具体平台实现或渲染器
@@ -183,6 +186,23 @@ public class DependencyRulesTests
             "AwAUI.Graphics.ISoftwareRasterTimingSink",
             // 字体可选能力：原生字形后端按原始文件与集合索引重建同一字型
             "AwAUI.Graphics.Text.IFontFileSource",
+            // AwAUI.Markdown（自 AwA.Arc.StreamMark 抽离）：保留既有稳定插件、语法高亮、图表/数学渲染、图片管线与选区契约接口，
+            // 以保证与 AwA.Arc.Markdown / StreamMark.Mermaid / StreamMark.RaTeX / AwA.Arc.Chat 的源码与二进制兼容。
+            "StreamMark.Core.Highlighting.ISyntaxHighlighter",
+            "StreamMark.Core.Highlighting.IHighlightSession",
+            "StreamMark.Core.Parsing.IBlockSyntaxRule",
+            "StreamMark.Core.Parsing.IInlineSyntaxRule",
+            "StreamMark.AwAUI.Images.IImageFetcher",
+            "StreamMark.AwAUI.Images.IImageEncoder",
+            "StreamMark.AwAUI.Images.ISvgRasterizer",
+            "StreamMark.AwAUI.Images.IMarkdownImage",
+            "StreamMark.AwAUI.Plugins.IMarkdownPlugin",
+            "StreamMark.AwAUI.Plugins.IInlineComponentRenderer",
+            "StreamMark.AwAUI.Extensions.ISourceProvider",
+            "StreamMark.AwAUI.Extensions.IDiagramRenderer",
+            "StreamMark.AwAUI.Extensions.IMathRenderer",
+            "StreamMark.AwAUI.Selection.ISelectionHost",
+            "StreamMark.AwAUI.Selection.ISelectableSegment",
         };
         var asm = Assembly.Load(name);
         var unexpected = asm.GetExportedTypes()

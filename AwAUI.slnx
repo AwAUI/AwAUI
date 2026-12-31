@@ -29,6 +29,8 @@
     <Project Path="src/AwAUI.Icons.Lucide/AwAUI.Icons.Lucide.csproj" />
     <Project Path="src/AwAUI.Imaging/AwAUI.Imaging.csproj" />
     <Project Path="src/AwAUI.Layout/AwAUI.Layout.csproj" />
+    <Project Path="src/AwAUI.Markdown/AwAUI.Markdown.csproj" />
+    <Project Path="src/AwAUI.Markdown.Mermaid/AwAUI.Markdown.Mermaid.csproj" />
     <Project Path="src/AwAUI.Mvvm/AwAUI.Mvvm.csproj" />
     <Project Path="src/AwAUI.Platform/AwAUI.Platform.csproj" />
     <Project Path="src/AwAUI.Render/AwAUI.Render.csproj" />
@@ -155,6 +157,8 @@
     <Project Path="tests/AwAUI.Imaging.UnitTests/AwAUI.Imaging.UnitTests.csproj" />
     <Project Path="tests/AwAUI.LanguageServer.UnitTests/AwAUI.LanguageServer.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Layout.UnitTests/AwAUI.Layout.UnitTests.csproj" />
+    <Project Path="tests/AwAUI.Markdown.UnitTests/AwAUI.Markdown.UnitTests.csproj" />
+    <Project Path="tests/AwAUI.Markdown.Mermaid.UnitTests/AwAUI.Markdown.Mermaid.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Mobile.UnitTests/AwAUI.Mobile.UnitTests.csproj" />
     <Project Path="tests/AwAUI.Markup.IntegrationTests/AwAUI.Markup.IntegrationTests.csproj" />
     <Project Path="tests/AwAUI.Markup.UnitTests/AwAUI.Markup.UnitTests.csproj" />
