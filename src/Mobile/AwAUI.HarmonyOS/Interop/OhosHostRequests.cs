@@ -102,8 +102,17 @@ public sealed partial class OhosHostCallbacksBridge
     async Task<bool> WriteClipboard(string operation, string value)
     {
         if (_dispatch == 0) return false;
-        return await OhosHostRequests.SendAsync(_dispatch, RunOnMainThread, operation, value,
-            ClipboardReadTimeout).ConfigureAwait(false) is not null;
+        var result = await OhosHostRequests.SendAsync(_dispatch, RunOnMainThread, operation, value,
+            ClipboardReadTimeout).ConfigureAwait(false);
+        if (result is null) return false;
+
+        // 写入或清空会同时改变两种格式。旧读取仍可完成，但新读取不能再复用它。
+        lock (_clipboardGate)
+        {
+            _textRead = null;
+            _htmlRead = null;
+        }
+        return true;
     }
 
     public override Task<string?> GetClipboardHtmlAsync() =>

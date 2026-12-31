@@ -53,6 +53,43 @@ public sealed class HarmonyOsHostRequestTests
         Assert.Equal("新内容", await second);
     }
 
+    [Theory]
+    [InlineData("writeText")]
+    [InlineData("writeHtml")]
+    [InlineData("clear")]
+    public async Task Successful_changes_separate_reads_still_waiting_for_old_contents(string operation)
+    {
+        var bridge = Bridge();
+        var oldText = bridge.GetClipboardTextAsync();
+        var oldHtml = bridge.GetClipboardHtmlAsync();
+        var change = operation switch
+        {
+            "writeText" => bridge.SetClipboardTextAsync("新内容"),
+            "writeHtml" => bridge.SetClipboardHtmlAsync("<b>新内容</b>"),
+            _ => bridge.ClearClipboardAsync()
+        };
+        Assert.Equal(operation, Calls[2].Op);
+        Assert.True(Reply(Calls[2].Id, ""));
+        Assert.True(await change);
+
+        var text = bridge.GetClipboardTextAsync();
+        var html = bridge.GetClipboardHtmlAsync();
+        Assert.True(Reply(Calls[0].Id, "旧内容"));
+        Assert.True(Reply(Calls[1].Id, "<b>旧内容</b>"));
+        Assert.Equal("旧内容", await oldText);
+        Assert.Equal("<b>旧内容</b>", await oldHtml);
+        Assert.Equal(5, Calls.Count);
+        Assert.False(text.IsCompleted);
+        Assert.False(html.IsCompleted);
+
+        string? expectedText = operation == "clear" ? null : "新内容";
+        string? expectedHtml = operation == "writeHtml" ? "<b>新内容</b>" : null;
+        Assert.True(Reply(Calls[4].Id, expectedHtml));
+        Assert.True(Reply(Calls[3].Id, expectedText));
+        Assert.Equal(expectedText, await text);
+        Assert.Equal(expectedHtml, await html);
+    }
+
     [Fact]
     public async Task Html_and_text_are_independent_and_writes_wait_for_the_host()
     {
