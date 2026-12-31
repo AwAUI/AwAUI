@@ -454,13 +454,18 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
         _rendering = true;
         try
         {
+            int generation = Backend.DeviceGeneration;
             var texture = _swapchain.AcquireNextTexture();
+            if (!Backend.IsCurrentGeneration(generation))
+                throw new GpuException("GPU device resources were invalidated while acquiring the swapchain texture.");
             if (texture is null)
             {
                 _presented = false;
                 return;
             }
             commands = Backend.Device.BeginCommands();
+            if (!Backend.IsCurrentGeneration(generation))
+                throw new GpuException("GPU device resources were invalidated while acquiring a command list.");
             var stats = Backend.RenderSceneFrame(commands, frame, texture, new PixelRect(0, 0, texture.Width, texture.Height), options.ClearColor);
             commands.Present(_swapchain);
             Submit(commands, stats);

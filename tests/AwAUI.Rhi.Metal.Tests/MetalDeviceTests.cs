@@ -326,7 +326,7 @@ public class MetalDeviceTests
     public void Pipeline_cache_index_guards_against_out_of_range_enum_collisions()
     {
         var seen = new HashSet<int>();
-        int kinds = (int)GpuPipelineKind.QuadSolid + 1;
+        int kinds = Enum.GetValues<GpuPipelineKind>().Length;
         for (int k = 0; k < kinds; k++)
         {
             for (int b = 0; b < 4; b++)

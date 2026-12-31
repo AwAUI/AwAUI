@@ -122,7 +122,7 @@ internal sealed unsafe partial class MetalCommandList : GpuCommandList, ISolidFr
         {
             if (_device.IsTextureInUse(t)) _device.WaitForTextureIdle(t);
             fixed (byte* source = data)
-                SendReplaceRegion(t.Handle, MetalSelectors.ReplaceRegion,
+                SendReplaceRegion(t.RequireHandle(), MetalSelectors.ReplaceRegion,
                     new MTLRegion(region.X, region.Y, region.Width, region.Height), 0, source, (ulong)rowBytes);
             return;
         }
@@ -160,10 +160,11 @@ internal sealed unsafe partial class MetalCommandList : GpuCommandList, ISolidFr
                 data.Slice(y * rowBytes, tight).CopyTo(new Span<byte>(dst + (long)y * pitch, tight));
         }
 
+        var dstHandle = texture.RequireHandle();
         var blit = Blit();
         SendCopyBufferToTexture(blit, MetalSelectors.CopyFromBufferToTexture,
             chunk.Buffer, (ulong)offset, (ulong)pitch, (ulong)(pitch * region.Height),
-            new MTLSize(region.Width, region.Height), texture.Handle, 0, 0, new MTLOrigin(region.X, region.Y));
+            new MTLSize(region.Width, region.Height), dstHandle, 0, 0, new MTLOrigin(region.X, region.Y));
     }
 
     public override void CopyTexture(GpuTexture source, PixelRect sourceRect, GpuTexture destination, int destinationX, int destinationY)
@@ -177,12 +178,14 @@ internal sealed unsafe partial class MetalCommandList : GpuCommandList, ISolidFr
         if (sourceRect.X < 0 || sourceRect.Y < 0 || sourceRect.Right > s.Width || sourceRect.Bottom > s.Height
             || destinationX < 0 || destinationY < 0 || destinationX + sourceRect.Width > d.Width || destinationY + sourceRect.Height > d.Height)
             throw new ArgumentOutOfRangeException(nameof(sourceRect));
+        var srcHandle = s.RequireHandle();
+        var dstHandle = d.RequireHandle();
         RecordGpuTextureUse(s);
         RecordGpuTextureUse(d);
         var blit = Blit();
         SendCopyTextureToTexture(blit, MetalSelectors.CopyFromTextureToTexture,
-            s.Handle, 0, 0, new MTLOrigin(sourceRect.X, sourceRect.Y), new MTLSize(sourceRect.Width, sourceRect.Height),
-            d.Handle, 0, 0, new MTLOrigin(destinationX, destinationY));
+            srcHandle, 0, 0, new MTLOrigin(sourceRect.X, sourceRect.Y), new MTLSize(sourceRect.Width, sourceRect.Height),
+            dstHandle, 0, 0, new MTLOrigin(destinationX, destinationY));
     }
 
     public override GpuReadback ReadTexture(GpuTexture texture, PixelRect rect)
@@ -193,10 +196,11 @@ internal sealed unsafe partial class MetalCommandList : GpuCommandList, ISolidFr
         rect = rect.Intersect(new PixelRect(0, 0, t.Width, t.Height));
         var readback = new MetalReadback(_device, rect.Size, t.Format);
         if (rect.IsEmpty) return readback;
+        var srcHandle = t.RequireHandle();
         RecordGpuTextureUse(t);
         var blit = Blit();
         SendCopyTextureToBuffer(blit, MetalSelectors.CopyFromTextureToBuffer,
-            t.Handle, 0, 0, new MTLOrigin(rect.X, rect.Y), new MTLSize(rect.Width, rect.Height),
+            srcHandle, 0, 0, new MTLOrigin(rect.X, rect.Y), new MTLSize(rect.Width, rect.Height),
             readback.Buffer, 0, (ulong)readback.RowBytes, (ulong)(readback.RowBytes * rect.Height));
         _hasReadback = true;
         readback.Attach(this);
@@ -212,6 +216,7 @@ internal sealed unsafe partial class MetalCommandList : GpuCommandList, ISolidFr
         EndBlit();
         var target = (MetalTexture)desc.Target;
         if ((target.Usage & GpuTextureUsage.RenderTarget) == 0) throw new ArgumentException("The texture is not a render target.", nameof(desc));
+        var targetHandle = target.RequireHandle();
         RecordGpuTextureUse(target);
         IntPtr encoder;
         using (AutoreleasePool.Push())
@@ -227,7 +232,7 @@ internal sealed unsafe partial class MetalCommandList : GpuCommandList, ISolidFr
                 _renderPassColor0 = Send(Send(_renderPassDesc, MetalSelectors.ColorAttachments), MetalSelectors.ObjectAtIndexedSubscript, 0UL);
             }
             var a0 = _renderPassColor0;
-            SendVoid(a0, MetalSelectors.SetTexture, target.Handle);
+            SendVoid(a0, MetalSelectors.SetTexture, targetHandle);
             SendVoid(a0, MetalSelectors.SetLoadAction, desc.Load switch
             {
                 GpuLoadAction.Clear => Mtl.LoadActionClear,
@@ -488,8 +493,9 @@ internal sealed unsafe class MetalRenderPass : GpuRenderPass
     {
         // 所有 Metal 着色器均使用 constexpr sampler（无 [[sampler(N)]] 绑定），省去多余的 ObjC 采样器分发调用
         var t = (MetalTexture)texture;
+        var handle = t.RequireHandle();
         _owner.RecordGpuTextureUse(t);
-        SendVoid(Encoder, MetalSelectors.SetFragmentTextureAtIndex, t.Handle, (ulong)slot);
+        SendVoid(Encoder, MetalSelectors.SetFragmentTextureAtIndex, handle, (ulong)slot);
     }
 
     public override void SetBuffer(int slot, in GpuBufferRange range)
@@ -547,6 +553,9 @@ internal sealed class MetalSubmission : GpuSubmission
         _singleChunk = singleChunk;
         _extraChunks = extraChunks;
     }
+
+    internal static MetalSubmission CreateFailedForTest(ulong serial, string errorMessage) =>
+        new(IntPtr.Zero, serial, null, null) { ErrorMessage = errorMessage };
 
     public ulong Serial { get; }
 

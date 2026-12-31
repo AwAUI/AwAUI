@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Threading;
 using AwAUI.Graphics;
@@ -44,7 +45,7 @@ public sealed class MetalDevice : GpuDevice
 
     /// <summary>
     /// 通用 macOS（Intel / 非 Apple4 GPU）内嵌 <c>.metallib</c> 裁剪开关（默认 <c>true</c>）。
-    /// 仅面向 Apple Silicon 的发布可设为 <c>false</c> 以额外裁剪约 78 KiB 字节码。
+    /// 仅面向 Apple Silicon 的发布可设为 <c>false</c> 以裁剪通用着色器差量及其解包逻辑。
     /// </summary>
     [FeatureSwitchDefinition(GenericMetallibSwitchName)]
     public static bool IsGenericMetallibEnabled { get; } =
@@ -341,22 +342,16 @@ public sealed class MetalDevice : GpuDevice
         return IntPtr.Zero;
     }
 
-    static IntPtr TryOpenMacEmbeddedMetallib(IntPtr device, bool hwFbFetch, out uint shaderFingerprint)
+    internal static IntPtr TryOpenMacEmbeddedMetallib(IntPtr device, bool hwFbFetch, out uint shaderFingerprint)
     {
         shaderFingerprint = 2166136261u;
-        ReadOnlySpan<byte> embedded = hwFbFetch
-            ? MetalShaders.AppleMetallib
-            : (IsGenericMetallibEnabled ? MetalShaders.GenericMetallib : default);
-        if (!embedded.IsEmpty)
-        {
-            var candidate = TryOpenEmbeddedMetallib(device, embedded);
-            if (candidate != IntPtr.Zero)
-            {
-                shaderFingerprint = Fnv1a(embedded);
-                return candidate;
-            }
-        }
-        return IntPtr.Zero;
+        if (!hwFbFetch && !IsGenericMetallibEnabled) return IntPtr.Zero;
+        var raw = hwFbFetch ? MetalShaders.UnpackApple() : MetalShaders.UnpackGeneric();
+        if (raw is null) return IntPtr.Zero;
+        var candidate = CreateMetalLibraryFromBytes(device, raw);
+        if (candidate != IntPtr.Zero)
+            shaderFingerprint = hwFbFetch ? MetalShaders.AppleFingerprint : MetalShaders.GenericFingerprint;
+        return candidate;
     }
 
     static bool IsIosSimulator()
@@ -416,6 +411,38 @@ public sealed class MetalDevice : GpuDevice
     static unsafe IntPtr TryOpenEmbeddedMetallib(IntPtr device, ReadOnlySpan<byte> bytecode)
     {
         if (bytecode.IsEmpty) return IntPtr.Zero;
+        // 兼容未压缩的原始 MTLB 与带 4 字节小端原始长度前缀的 raw DEFLATE 字节码
+        if (bytecode.Length >= 4 && bytecode[0] == 0x4D && bytecode[1] == 0x54 && bytecode[2] == 0x4C && bytecode[3] == 0x42)
+            return CreateMetalLibraryFromBytes(device, bytecode);
+
+        byte[]? inflated = TryDecompressMetallib(bytecode);
+        return inflated is not null ? CreateMetalLibraryFromBytes(device, inflated) : IntPtr.Zero;
+    }
+
+    static unsafe byte[]? TryDecompressMetallib(ReadOnlySpan<byte> packed)
+    {
+        if (packed.Length <= 4) return null;
+        int rawLength = packed[0] | (packed[1] << 8) | (packed[2] << 16) | (packed[3] << 24);
+        if (rawLength <= 0 || rawLength > 16 << 20) return null;
+
+        byte[] raw = new byte[rawLength];
+        fixed (byte* ptr = packed)
+        {
+            using var input = new UnmanagedMemoryStream(ptr + 4, packed.Length - 4);
+            using var deflate = new DeflateStream(input, CompressionMode.Decompress, leaveOpen: true);
+            int offset = 0;
+            while (offset < rawLength)
+            {
+                int read = deflate.Read(raw, offset, rawLength - offset);
+                if (read <= 0) return null;
+                offset += read;
+            }
+        }
+        return raw;
+    }
+
+    static unsafe IntPtr CreateMetalLibraryFromBytes(IntPtr device, ReadOnlySpan<byte> bytecode)
+    {
         fixed (byte* ptr = bytecode)
         {
             var data = dispatch_data_create(ptr, (UIntPtr)bytecode.Length, IntPtr.Zero, IntPtr.Zero);
@@ -836,6 +863,12 @@ public sealed class MetalDevice : GpuDevice
     /// 设备本身仍可用，只是订阅方会按丢失处理。
     /// </summary>
     internal void SimulateDeviceLoss() => OnDeviceLost();
+
+    /// <summary>
+    /// 测试用：向在途提交队列压入一条已完成且报错的提交，使下一次 <see cref="BeginCommands"/> 回收时同步触发 <see cref="GpuDevice.DeviceLost"/>。
+    /// </summary>
+    internal void EnqueueFailedSubmissionForTest(string errorMessage = "Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory)") =>
+        _inFlight.Enqueue(MetalSubmission.CreateFailedForTest(_nextSubmissionSerial++, errorMessage));
 
     /// <summary>
     /// 租用至少 <paramref name="minSize"/> 字节的上传块：复用能装下的最小空闲块，没有时新建
@@ -1285,18 +1318,27 @@ internal sealed class MetalBuffer : GpuBuffer
 internal sealed class MetalTexture : GpuTexture
 {
     readonly bool _owned;
-    readonly IntPtr _ownedIoSurface;
+    IntPtr _handle;
+    IntPtr _ownedIoSurface;
 
     public MetalTexture(IntPtr handle, int width, int height, GpuTextureFormat format, GpuTextureUsage usage, bool owned, IntPtr ownedIoSurface = default, bool directCpuUpload = false)
         : base(width, height, format, usage)
     {
-        Handle = handle;
+        _handle = handle;
         _owned = owned;
         _ownedIoSurface = ownedIoSurface;
         DirectCpuUpload = directCpuUpload;
     }
 
-    public IntPtr Handle { get; }
+    public IntPtr Handle => Volatile.Read(ref _handle);
+
+    internal IntPtr RequireHandle()
+    {
+        var handle = Volatile.Read(ref _handle);
+        if (IsDisposed || handle == IntPtr.Zero)
+            throw new GpuException("Attempted to use a disposed Metal texture.");
+        return handle;
+    }
 
     /// <summary>统一内存上用共享存储、由 replaceRegion 立即从 CPU 写入。</summary>
     public bool DirectCpuUpload { get; }
@@ -1307,7 +1349,9 @@ internal sealed class MetalTexture : GpuTexture
 
     protected override void Release()
     {
-        if (_owned) ObjC.Release(Handle);
-        if (_ownedIoSurface != IntPtr.Zero) ObjC.CFRelease(_ownedIoSurface);
+        var handle = Interlocked.Exchange(ref _handle, IntPtr.Zero);
+        if (_owned && handle != IntPtr.Zero) ObjC.Release(handle);
+        var ioSurface = Interlocked.Exchange(ref _ownedIoSurface, IntPtr.Zero);
+        if (ioSurface != IntPtr.Zero) ObjC.CFRelease(ioSurface);
     }
 }

@@ -65,6 +65,8 @@ internal sealed unsafe partial class MetalCommandList
         byte* dst = (byte*)chunk.Contents + offset;
         instances.CopyTo(new Span<GpuQuadInstance>(dst, instances.Length));
         _tiles.AsSpan(0, words).CopyTo(new Span<uint>(dst + quadBytes, words));
+        var maskHandle = mask.RequireHandle();
+        var drawableHandle = drawable.RequireHandle();
         using (AutoreleasePool.Push())
         {
             var encoder = Send(_commandBuffer, Sel("computeCommandEncoder"));
@@ -75,8 +77,8 @@ internal sealed unsafe partial class MetalCommandList
             SendVoid(encoder, Sel("setBuffer:offset:atIndex:"), chunk.Buffer, (ulong)offset, 0);
             SendVoid(encoder, Sel("setBuffer:offset:atIndex:"), chunk.Buffer, (ulong)(offset + quadBytes), 1);
             SendVoid(encoder, Sel("setBytes:length:atIndex:"), &background, 16, 2);
-            SendVoid(encoder, Sel("setTexture:atIndex:"), mask.Handle, 0UL);
-            SendVoid(encoder, Sel("setTexture:atIndex:"), drawable.Handle, 1UL);
+            SendVoid(encoder, Sel("setTexture:atIndex:"), maskHandle, 0UL);
+            SendVoid(encoder, Sel("setTexture:atIndex:"), drawableHandle, 1UL);
             SendDispatch(encoder, Sel("dispatchThreadgroups:threadsPerThreadgroup:"),
                 new MTLSize(columns, rows), new MTLSize(TileSide, TileSide));
             SendVoid(encoder, MetalSelectors.EndEncoding);

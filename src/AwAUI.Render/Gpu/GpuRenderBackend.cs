@@ -469,11 +469,14 @@ public sealed class GpuRenderBackend : RenderBackend
         if (expectedSize.IsEmpty)
         {
             // 例如 Vulkan 在首次 AcquireNextTexture 时惰性绑定表面并确定尺寸，沿用原路径
+            int immediateGeneration = DeviceGeneration;
             var immediateTexture = swapchain.AcquireNextTexture();
             if (immediateTexture is null) return false;
             commands = _device.BeginCommands();
             try
             {
+                if (!IsCurrentGeneration(immediateGeneration))
+                    throw new GpuException("GPU device resources were invalidated before encoding the frame.");
                 stats = RenderFrame(commands, list, immediateTexture, scale, new PixelRect(0, 0, immediateTexture.Width, immediateTexture.Height), clear, visualSlots, lcdGeometry);
                 return true;
             }
@@ -487,6 +490,7 @@ public sealed class GpuRenderBackend : RenderBackend
 
         _pendingConsumedFrames.Clear();
         DiscardUnsubmittedRetained();
+        int generation = DeviceGeneration;
         long recordStart = Stopwatch.GetTimestamp();
         var target = copy.Texture;
         bool partial = target is not null && !copy.Areas.IsEmpty;
@@ -507,6 +511,8 @@ public sealed class GpuRenderBackend : RenderBackend
                 && FrameEncoder.GetSingleSolidDraw(_graph, expectedSize) is not null && _graph.CanUseSolidQuads())
                 surface.EnableSolidFrames();
             var texture = swapchain.AcquireNextTexture();
+            if (!IsCurrentGeneration(generation))
+                throw new GpuException("GPU device resources were invalidated while acquiring the swapchain texture.");
             if (texture is null)
             {
                 // 未取得可绘制纹理（窗口不可见或超时）：仅回收本帧临时专用页；
@@ -530,6 +536,10 @@ public sealed class GpuRenderBackend : RenderBackend
             }
 
             commands = _device.BeginCommands();
+            // BeginCommands 可能在回收上一帧失败提交（如 Metal OOM）时同步触发 DeviceLost，
+            // 使本帧预录的渲染图纹理、常驻副本（target）及编码器全部失效；此时必须中止当前帧并交由上层回退，避免绑定已释放的原生纹理。
+            if (!IsCurrentGeneration(generation))
+                throw new GpuException("GPU device resources were invalidated while acquiring a command list.");
             long encodeStart = Stopwatch.GetTimestamp();
             if (partial && copy.Shift is { } shift) ShiftPixels(commands, target!, shift, swapchain.SupportsCopy ? texture : null);
             _retainedUnsubmitted = true;

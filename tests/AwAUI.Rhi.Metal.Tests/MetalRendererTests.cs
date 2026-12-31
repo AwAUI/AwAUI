@@ -2,6 +2,7 @@ using System.Numerics;
 using AwAUI.Graphics;
 using AwAUI.Render;
 using AwAUI.Render.Gpu;
+using AwAUI.Render.Rhi;
 using AwAUI.RenderTests;
 using AwAUI.Rhi.Metal.Interop;
 using AwAUI.Scene;
@@ -366,6 +367,68 @@ public class MetalRendererTests
         target.Render(displayList, new RenderOptions(Color.White));
         using var listAfter = Read(target);
         AssertIdentical(listBefore, listAfter);
+    }
+
+    [MetalFact]
+    public void Failed_submission_recycled_during_BeginCommands_aborts_encode_and_falls_back_to_software()
+    {
+        // 回归 #348：帧先完成录制并持有窗口常驻副本（SurfaceDamage），随后在 BeginCommands() 回收上一条 OOM 失败提交时
+        // 同步触发 DeviceLost 并释放副本纹理；此时应中止本帧 GPU 编码并无缝回退到软件渲染，而不是把已释放纹理传给 setTexture: 导致 SIGSEGV。
+        using var backend = MetalRenderer.TryCreate()!;
+        IntPtr layer;
+        using (AutoreleasePool.Push())
+            layer = ObjC.Retain(ObjC.Send(ObjC.Class("CAMetalLayer"), ObjC.Sel("layer")));
+        try
+        {
+            var surface = new DualSurface(layer, Device);
+            using var target = backend.CreateRenderTarget(surface);
+            var list = Demo();
+            var smallDamage = new PixelRect(0, 0, 64, 64);
+
+            // 连续渲染足够帧数使 GpuSurfaceRenderTarget 建立并复用窗口常驻副本（SteadyFrames = 3）
+            for (int i = 0; i < 5; i++)
+                target.Render(list, new RenderOptions(Color.White, damage: smallDamage));
+            Assert.False(backend.IsSoftwareFallback);
+
+            // 模拟上一条 GPU 提交发生 OOM 失败：它会在下一帧 Record 之后的 BeginCommands() 中被回收并同步触发 DeviceLost
+            // 先排空前面五帧的真实提交。非阻塞回收遇到未完成的队首会返回，测试不能依赖 GPU 已追上 CPU。
+            backend.Device.WaitIdle();
+            backend.Device.EnqueueFailedSubmissionForTest();
+
+            var list2 = Demo(0.8);
+            target.Render(list2, new RenderOptions(Color.White, damage: smallDamage));
+            Assert.True(backend.IsSoftwareFallback);
+            Assert.True(surface.Locks > 0);
+            using var expected2 = Software(list2);
+            AssertIdentical(expected2, surface.Framebuffer);
+
+            // 后续帧继续由软件后端正常渲染
+            var list3 = Demo(1.2);
+            target.Render(list3, new RenderOptions(Color.White));
+            using var expected3 = Software(list3);
+            AssertIdentical(expected3, surface.Framebuffer);
+        }
+        finally
+        {
+            ObjC.Release(layer);
+        }
+    }
+
+    [MetalFact]
+    public void Disposed_metal_texture_zeros_handle_and_throws_managed_GpuException()
+    {
+        using var device = MetalDevice.Create();
+        var tex = (MetalTexture)device.CreateTexture(new GpuTextureDesc(
+            32, 32, GpuTextureFormat.Bgra8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled, "disposed-guard"));
+        Assert.NotEqual(IntPtr.Zero, tex.Handle);
+        tex.Dispose();
+        Assert.Equal(IntPtr.Zero, tex.Handle);
+
+        using var live = device.CreateTexture(new GpuTextureDesc(
+            32, 32, GpuTextureFormat.Bgra8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled, "live"));
+        using var cmd = device.BeginCommands();
+        Assert.Throws<GpuException>(() => cmd.BeginRenderPass(new GpuRenderPassDesc(tex, GpuLoadAction.Clear, Color.Transparent)));
+        Assert.Throws<GpuException>(() => cmd.CopyTexture(tex, new PixelRect(0, 0, 8, 8), live, 0, 0));
     }
 
     /// <summary>同时提供 CAMetalLayer 与内存帧缓冲的表面（与 AwAUI.MacOS 的窗口表面相同的能力组合）。</summary>
