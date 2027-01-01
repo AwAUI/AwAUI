@@ -194,7 +194,7 @@ public unsafe class HarmonyOsHostCallbacksTests
             // 投递到调度器会经 Wakeup 唤醒主线程
             platform.Dispatcher.Post(() => { });
             Assert.True(s_wakeups > 0);
-            Assert.False(bridge.CompleteClipboardRead("没有挂起的读取"));
+            Assert.False(OhosHostCallbacksBridge.CompletePendingClipboardRead("没有挂起的读取"));
         }
         finally
         {
@@ -214,6 +214,7 @@ public unsafe class HarmonyOsHostCallbacksTests
         Assert.Null(await first);
         Assert.Null(await second);
         Assert.Single(s_calls, "clipboard-read"); // 并发读取合并为一次请求
+        Assert.False(OhosHostCallbacksBridge.CompletePendingClipboardRead("超时的无编号回调"));
     }
 
     [Fact]

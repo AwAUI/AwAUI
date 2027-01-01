@@ -236,6 +236,15 @@ uint8_t awaui_ohos_notification_dismissed(int32_t nativeId, int32_t reason);
 // AwAUI.HarmonyOS 原生消息框结果导出 (OhosDialogExports.cs)：buttonIndex 为按钮下标，-1 表示被关闭
 uint8_t awaui_ohos_message_box_result(int32_t requestId, int32_t buttonIndex);
 
+// 独立登记异步服务，原有回调表的布局不变。
+using HostRequest = uint8_t (*)(int32_t, const char*, int32_t, const char*, int32_t);
+void awaui_ohos_register_host_requests(const OhosHostCallbacks* table, HostRequest dispatch);
+uint8_t awaui_ohos_host_request_result(int32_t id, const char* utf8, int32_t length, uint8_t success);
+
+// 选择器沿用原有回调表，宿主同步领取请求号，异步返回路径数组和错误码。
+int32_t awaui_ohos_begin_file_picker();
+uint8_t awaui_ohos_file_picker_result(int32_t requestId, const char* json, int32_t length, int32_t errorCode);
+
 // AwAUI.HarmonyOS 剪贴板读取结果导出 (OhosHostCallbacks.cs)：回应 RequestClipboardText，hasText 为 0 表示没有文本或读取失败
 uint8_t awaui_ohos_clipboard_text_result(const char* utf8, int32_t byteLength, uint8_t hasText);
 }
@@ -720,10 +729,11 @@ bool HasJsHandler(napi_env env, napi_value handlers, const char* name) {
     return has;
 }
 
-void CallJsHandler(const char* name, size_t argc, napi_value* argv) {
-    if (!g_mainEnv || !g_handlersRef) return;
+bool CallJsHandler(const char* name, size_t argc, napi_value* argv) {
+    if (!g_mainEnv || !g_handlersRef) return false;
     napi_handle_scope scope = nullptr;
-    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return false;
+    bool called = false;
     napi_value handlers = nullptr;
     if (napi_get_reference_value(g_mainEnv, g_handlersRef, &handlers) == napi_ok && handlers) {
         napi_value fn = nullptr;
@@ -731,9 +741,10 @@ void CallJsHandler(const char* name, size_t argc, napi_value* argv) {
             napi_valuetype type = napi_undefined;
             if (napi_typeof(g_mainEnv, fn, &type) == napi_ok && type == napi_function) {
                 napi_value ignored = nullptr;
-                napi_call_function(g_mainEnv, handlers, fn, argc, argv, &ignored);
+                called = napi_call_function(g_mainEnv, handlers, fn, argc, argv, &ignored) == napi_ok;
                 bool pending = false;
                 if (napi_is_exception_pending(g_mainEnv, &pending) == napi_ok && pending) {
+                    called = false;
                     napi_value err = nullptr;
                     napi_get_and_clear_last_exception(g_mainEnv, &err);
                 }
@@ -741,6 +752,7 @@ void CallJsHandler(const char* name, size_t argc, napi_value* argv) {
         }
     }
     napi_close_handle_scope(g_mainEnv, scope);
+    return called;
 }
 
 void CallJsInt1(const char* name, int32_t value) {
@@ -1761,6 +1773,19 @@ napi_value SetSurfaceScreenOrigin(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
+uint8_t DispatchHostRequest(int32_t id, const char* op, int32_t opLen, const char* value, int32_t len) {
+    if (!g_mainEnv) return 0;
+    napi_handle_scope scope = nullptr;
+    if (napi_open_handle_scope(g_mainEnv, &scope) != napi_ok) return 0;
+    napi_value args[3] = {};
+    napi_create_int32(g_mainEnv, id, &args[0]);
+    args[1] = CreateOptionalJsString(g_mainEnv, op, opLen);
+    args[2] = CreateOptionalJsString(g_mainEnv, value, len);
+    bool started = args[0] && args[1] && args[2] && CallJsHandler("hostRequest", 3, args);
+    napi_close_handle_scope(g_mainEnv, scope);
+    return started ? 1 : 0;
+}
+
 napi_value RegisterHostHandlers(napi_env env, napi_callback_info info) {
     EnsureWakeupInitialized(env);
     size_t argc = 1;
@@ -1772,6 +1797,11 @@ napi_value RegisterHostHandlers(napi_env env, napi_callback_info info) {
             g_handlersRef = nullptr;
         }
         napi_create_reference(env, args[0], 1, &g_handlersRef);
+        awaui_ohos_register_host_requests(&g_callbacks,
+            HasJsHandler(env, args[0], "hostRequest") ? DispatchHostRequest : nullptr);
+        g_callbacks.OpenFiles = HasJsHandler(env, args[0], "openFiles") ? HostOpenFiles : nullptr;
+        g_callbacks.SaveFile = HasJsHandler(env, args[0], "saveFile") ? HostSaveFile : nullptr;
+        g_callbacks.OpenFolder = HasJsHandler(env, args[0], "openFolder") ? HostOpenFolder : nullptr;
         // share 依赖 HMS @hms.collaboration.systemShare，纯 OpenHarmony 宿主可省略；
         // 未注册 share 时将回调指针置空，使 C# 侧 IShareService.IsSupported 与 ShareAsync 准确返回 false。
         g_callbacks.Share = HasJsHandler(env, args[0], "share") ? HostShare : nullptr;
@@ -2364,6 +2394,50 @@ napi_value OnTrayMenuItemClicked(napi_env env, napi_callback_info info) {
     return result;
 }
 
+// null 表示读取失败或操作被拒绝。空字符串是有效的文本或成功回执。
+napi_value OnHostRequestResult(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t id = 0;
+    uint8_t handled = 0;
+    if (argc == 2 && napi_get_value_int32(env, args[0], &id) == napi_ok) {
+        size_t length = 0;
+        // 与托管 Clipboard.MaxTextLength 保持一致，在分配跨语言缓冲区前检查上限。
+        napi_valuetype type = napi_undefined;
+        bool ok = napi_typeof(env, args[1], &type) == napi_ok && type == napi_string &&
+            napi_get_value_string_utf8(env, args[1], nullptr, 0, &length) == napi_ok &&
+            length <= 4u * (1u << 24);
+        std::string text = ok ? ReadUtf8(env, args[1]) : std::string();
+        handled = awaui_ohos_host_request_result(id, text.data(), static_cast<int32_t>(text.size()), ok ? 1 : 0);
+    }
+    napi_value result = nullptr;
+    napi_get_boolean(env, handled != 0, &result);
+    return result;
+}
+
+napi_value BeginFilePicker(napi_env env, napi_callback_info info) {
+    napi_value result = nullptr;
+    napi_create_int32(env, awaui_ohos_begin_file_picker(), &result);
+    return result;
+}
+
+napi_value OnFilePickerResult(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value args[3];
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t requestId = 0, errorCode = 0;
+    uint8_t handled = 0;
+    if (argc == 3 && napi_get_value_int32(env, args[0], &requestId) == napi_ok &&
+        napi_get_value_int32(env, args[2], &errorCode) == napi_ok) {
+        std::string paths = ReadUtf8(env, args[1]);
+        handled = awaui_ohos_file_picker_result(requestId, paths.data(), static_cast<int32_t>(paths.size()), errorCode);
+    }
+    napi_value result = nullptr;
+    napi_get_boolean(env, handled != 0, &result);
+    return result;
+}
+
 // onClipboardText(text: string | null): boolean —— 回应 getClipboard；非字符串（null / undefined）表示没有文本
 napi_value OnClipboardText(napi_env env, napi_callback_info info) {
     size_t argc = 1;
@@ -2471,6 +2545,9 @@ napi_value Init(napi_env env, napi_value exports) {
         { "onNotificationActivated", nullptr, OnNotificationActivated, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "onNotificationDismissed", nullptr, OnNotificationDismissed, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "onMessageBoxResult", nullptr, OnMessageBoxResult, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onHostRequestResult", nullptr, OnHostRequestResult, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "beginFilePicker", nullptr, BeginFilePicker, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "onFilePickerResult", nullptr, OnFilePickerResult, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "onClipboardText", nullptr, OnClipboardText, nullptr, nullptr, nullptr, napi_default, nullptr },
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);

@@ -3,6 +3,7 @@ import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import Want from '@ohos.app.ability.Want';
+import wantConstant from '@ohos.app.ability.wantConstant';
 import window from '@ohos.window';
 import display from '@ohos.display';
 import deviceInfo from '@ohos.deviceInfo';
@@ -11,6 +12,10 @@ import pasteboard from '@ohos.pasteboard';
 import vibrator from '@ohos.vibrator';
 import pointer from '@ohos.multimodalInput.pointer';
 import picker from '@ohos.file.picker';
+import fileUri from '@ohos.file.fileuri';
+import fileShare from '@ohos.fileshare';
+import abilityAccessCtrl, { Permissions } from '@ohos.abilityAccessCtrl';
+import type { BusinessError } from '@ohos.base';
 import systemShare from '@hms.collaboration.systemShare';
 import uniformTypeDescriptor from '@ohos.data.uniformTypeDescriptor';
 import unifiedDataChannel from '@ohos.data.unifiedDataChannel';
@@ -302,6 +307,10 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    if (this.pickerRequest !== 0) {
+      awaui.onFilePickerResult(this.pickerRequest, '[]', 0);
+      this.pickerRequest = 0;
+    }
     if (this.dismissSubscriber) {
       try {
         commonEventManager.unsubscribe(this.dismissSubscriber);
@@ -595,6 +604,131 @@ export default class EntryAbility extends UIAbility {
     awaui.notifyConfigChanged(prefersDark, fontScale, false, false);
   }
 
+  // 开鸿 PC 会从 Want 中移除无权转授的 URI，但 startAbility 仍会成功。
+  // 仅检查已有权限，不能因打开文件而把选择器的临时授权变为持久授权。
+  /** @throws { BusinessError } 权限检查失败时，由 hostRequest 的拒绝回调通知 C#。 */
+  private async canForwardDocument(path: string, uri: string): Promise<boolean> {
+    let permission: Permissions;
+    if (path.startsWith('/storage/Users/currentUser/Download/')) {
+      if (path.startsWith('/storage/Users/currentUser/Download/' + this.context.abilityInfo.bundleName + '/')) {
+        return true;
+      }
+      permission = 'ohos.permission.READ_WRITE_DOWNLOAD_DIRECTORY';
+    } else if (path.startsWith('/storage/Users/currentUser/Documents/')) {
+      permission = 'ohos.permission.READ_WRITE_DOCUMENTS_DIRECTORY';
+    } else if (path.startsWith('/storage/Users/currentUser/Desktop/')) {
+      permission = 'ohos.permission.READ_WRITE_DESKTOP_DIRECTORY';
+    } else {
+      return true;
+    }
+    const manager = abilityAccessCtrl.createAtManager();
+    const token = this.context.applicationInfo.accessTokenId;
+    if (manager.checkAccessTokenSync(token, permission) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED ||
+        manager.checkAccessTokenSync(token, 'ohos.permission.FILE_ACCESS_MANAGER') === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED ||
+        manager.checkAccessTokenSync(token, 'ohos.permission.PROXY_AUTHORIZATION_URI') === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+      return true;
+    }
+    const allowed = await fileShare.checkPersistentPermission([{ uri, operationMode: fileShare.OperationMode.READ_MODE }]);
+    return allowed[0] === true;
+  }
+
+  /** @throws { BusinessError } 无法解析路径或系统拒绝启动时，由 hostRequest 的拒绝回调通知 C#。 */
+  private async launchPath(path: string, folder: boolean): Promise<string | null> {
+    const kaihongPC = deviceInfo.deviceType === 'pc' && deviceInfo.displayVersion.startsWith('KaihongOS ');
+    const uri = fileUri.getUriFromPath(path);
+    const want: Want = {
+      action: 'ohos.want.action.viewData',
+      uri: uri
+    };
+    if (folder) {
+      // 目录不附带读授权。开鸿 PC 的文件管理器接收目录 URI，但未注册目录类型的隐式 Want。
+      want.type = 'inode/directory';
+      if (kaihongPC) {
+        want.bundleName = 'com.kaihong.filemanager';
+        want.moduleName = 'entry';
+        want.abilityName = 'EntryAbility';
+      }
+    } else {
+      if (kaihongPC && deviceInfo.sdkApiVersion >= 17 && uri.startsWith('file://docs/') &&
+          !(await this.canForwardDocument(path, uri))) {
+        return null;
+      }
+      want.flags = wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION;
+      const dot = path.lastIndexOf('.');
+      if (dot > path.lastIndexOf('/') + 1 && dot < path.length - 1) {
+        const typeId = uniformTypeDescriptor.getUniformDataTypeByFilenameExtension(path.slice(dot).toLowerCase());
+        const mimeTypes = uniformTypeDescriptor.getTypeDescriptor(typeId).mimeTypes;
+        if (mimeTypes.length > 0) { want.type = mimeTypes[0]; }
+      }
+    }
+    await this.context.startAbility(want);
+    return '';
+  }
+
+  /** @throws { BusinessError } 系统拒绝访问或内容转换失败时，由 hostRequest 的拒绝回调通知 C#。 */
+  private async clipboardRequest(operation: string, value: string): Promise<string | null> {
+    const board = pasteboard.getSystemPasteboard();
+    if (operation === 'readText' || operation === 'readHtml') {
+      const data = await board.getData();
+      const html = operation === 'readHtml';
+      if (!data.hasType(html ? pasteboard.MIMETYPE_TEXT_HTML : pasteboard.MIMETYPE_TEXT_PLAIN)) {
+        return null;
+      }
+      const text = html ? data.getPrimaryHtml() : data.getPrimaryText();
+      // 截断时不能切开 UTF-16 代理对。
+      const limit = 1 << 24;
+      if (text.length <= limit) { return text; }
+      const last = text.charCodeAt(limit - 1);
+      return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+    }
+    if (operation === 'clear') {
+      await board.clearData();
+    } else if (operation === 'writeText') {
+      await board.setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value));
+    } else if (operation === 'writeHtml') {
+      const record = pasteboard.createRecord(pasteboard.MIMETYPE_TEXT_HTML, value);
+      const plain = (await StyledString.fromHtml(value)).getString();
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, plain);
+      data.addRecord(record);
+      await board.setData(data);
+    } else {
+      return null;
+    }
+    return '';
+  }
+
+  private pickerRequest: number = 0;
+
+  private async pickDocuments(kind: string, filters: string, multiple: boolean, suggestedName: string = ''): Promise<void> {
+    const id = awaui.beginFilePicker();
+    if (id === 0) { return; }
+    this.pickerRequest = id;
+    try {
+      const dialog = new picker.DocumentViewPicker(this.context);
+      let uris: string[];
+      if (kind === 'save') {
+        const options = new picker.DocumentSaveOptions();
+        if (suggestedName) { options.newFileNames = [suggestedName]; }
+        if (filters) { options.fileSuffixChoices = filters.split(';'); }
+        uris = await dialog.save(options);
+      } else {
+        const options = new picker.DocumentSelectOptions();
+        options.maxSelectNumber = multiple ? 100 : 1;
+        if (kind === 'folder') { options.selectMode = picker.DocumentSelectMode.FOLDER; }
+        if (filters) { options.fileSuffixFilters = filters.split(';'); }
+        uris = await dialog.select(options);
+      }
+      // 系统返回文件 URI。托管文件流和目录枚举需要本次授权对应的本地路径。
+      const paths = uris.map((uri: string) => new fileUri.FileUri(uri).path);
+      awaui.onFilePickerResult(id, JSON.stringify(paths), 0);
+    } catch (error) {
+      const code = (error as BusinessError).code;
+      awaui.onFilePickerResult(id, '[]', code || -1);
+    } finally {
+      if (this.pickerRequest === id) { this.pickerRequest = 0; }
+    }
+  }
+
   private registerHostCallbacks(): void {
     awaui.registerHostHandlers({
       showKeyboard: (keyboardType: number, enterKeyType: number, x: number, y: number, w: number, h: number) => {
@@ -786,6 +920,16 @@ export default class EntryAbility extends UIAbility {
         } catch {
         }
       },
+      hostRequest: (id: number, operation: string, value: string) => {
+        const task: Promise<string | null> = operation === 'launchFile' || operation === 'launchFolder'
+          ? this.launchPath(value, operation === 'launchFolder')
+          : this.clipboardRequest(operation, value);
+        task.then((result: string | null) => {
+          awaui.onHostRequestResult(id, result);
+        }, () => {
+          awaui.onHostRequestResult(id, null);
+        });
+      },
       setClipboard: (text: string) => {
         try {
           const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
@@ -819,49 +963,13 @@ export default class EntryAbility extends UIAbility {
         }
       },
       openFiles: (_title: string, filters: string, allowMultiple: boolean) => {
-        try {
-          const documentPicker = new picker.DocumentViewPicker(this.context);
-          const selectOptions = new picker.DocumentSelectOptions();
-          selectOptions.maxSelectNumber = allowMultiple ? 100 : 1;
-          if (filters && filters.length > 0) {
-            selectOptions.fileSuffixFilters = filters.split(';').filter((item: string) => item.length > 0);
-          }
-          documentPicker.select(selectOptions).then((uris: Array<string>) => {
-            AppStorage.setOrCreate('awaui_lastPickedFiles', uris);
-          }).catch(() => {
-          });
-        } catch {
-        }
+        this.pickDocuments('open', filters, allowMultiple);
       },
       saveFile: (_title: string, suggestedName: string, filters: string) => {
-        try {
-          const documentPicker = new picker.DocumentViewPicker(this.context);
-          const saveOptions = new picker.DocumentSaveOptions();
-          if (suggestedName && suggestedName.length > 0) {
-            saveOptions.newFileNames = [suggestedName];
-          }
-          if (filters && filters.length > 0) {
-            saveOptions.fileSuffixChoices = filters.split(';').filter((item: string) => item.length > 0);
-          }
-          documentPicker.save(saveOptions).then((uris: Array<string>) => {
-            AppStorage.setOrCreate('awaui_lastSavedFiles', uris);
-          }).catch(() => {
-          });
-        } catch {
-        }
+        this.pickDocuments('save', filters, false, suggestedName);
       },
       openFolder: (_title: string) => {
-        try {
-          const documentPicker = new picker.DocumentViewPicker(this.context);
-          const selectOptions = new picker.DocumentSelectOptions();
-          selectOptions.selectMode = picker.DocumentSelectMode.FOLDER;
-          selectOptions.maxSelectNumber = 1;
-          documentPicker.select(selectOptions).then((uris: Array<string>) => {
-            AppStorage.setOrCreate('awaui_lastPickedFolder', uris.length > 0 ? uris[0] : '');
-          }).catch(() => {
-          });
-        } catch {
-        }
+        this.pickDocuments('folder', '', false);
       },
       share: (title: string, text: string, uri: string, filePath: string) => {
         try {

@@ -60,11 +60,14 @@ export interface HostHandlers {
   activateWindow: () => void;
   applySystemBars: (statusStyle: number, navStyle: number, statusVisible: boolean, navVisible: boolean) => void;
   performHaptics: (kind: number) => void;
+  /** 使用请求号匹配异步操作，结果经 onHostRequestResult 回传。 */
+  hostRequest?: (requestId: number, operation: string, value: string) => void;
   setClipboard: (text: string) => void;
   /** 读取系统剪贴板后必须调用 onClipboardText 回传（读取失败或没有文本时传 null）。 */
   getClipboard: () => void;
   launchUri: (uri: string) => void;
   exitApplication: () => void;
+  /** 三个选择器在返回前同步调用 beginFilePicker，完成时调用 onFilePickerResult。 */
   openFiles: (title: string, filters: string, allowMultiple: boolean) => void;
   saveFile: (title: string, suggestedName: string, filters: string) => void;
   openFolder: (title: string) => void;
@@ -135,4 +138,10 @@ export const onNotificationPermissionResult: (requestId: number, status: number)
 export const onNotificationActivated: (nativeId: number, id: string, action: string, payload: string) => boolean;
 export const onNotificationDismissed: (nativeId: number, reason: number) => boolean;
 export const onMessageBoxResult: (requestId: number, buttonIndex: number) => boolean;
+export const onHostRequestResult: (requestId: number, result: string | null) => boolean;
 export const onClipboardText: (text: string | null) => boolean;
+
+/** 同步领取当前选择请求的编号，无请求时为 0。 */
+export const beginFilePicker: () => number;
+/** 路径为 JSON 字符串数组，取消传空数组，失败传非零错误码。 */
+export const onFilePickerResult: (requestId: number, pathsJson: string, errorCode: number) => boolean;

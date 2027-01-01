@@ -103,19 +103,15 @@ public unsafe struct OhosNativeViewSlotLayoutNative
 /// 把 <see cref="OhosHostBridge"/> 映射到 HostShell 的 <see cref="OhosHostCallbacks"/> 函数指针表：
 /// 消息框、剪贴板、分享、链接拉起、触觉反馈、系统栏、软键盘、文本编辑菜单、窗口装饰、原生子视图、
 /// 跨应用拖放、菜单栏 / 托盘与系统通知。宿主没有提供的回调按「不支持」处理（返回 false / null / 空操作）。
-/// <para>
-/// 文件 / 目录选择器暂不经此桥：HostShell 的 <c>DocumentViewPicker</c> 只把结果写入 ArkTS <c>AppStorage</c>，
-/// 没有回传 C# 的通道，因此这里不调用 <see cref="OhosHostCallbacks.OpenFiles"/> 等字段，选择器返回空结果。
-/// </para>
+/// 文件和目录选择器通过 ArkTS 领取请求号并异步返回路径。
 /// </summary>
-public sealed unsafe class OhosHostCallbacksBridge : OhosHostBridge
+public sealed unsafe partial class OhosHostCallbacksBridge : OhosHostBridge
 {
-    // 最近一次发起剪贴板读取的桥：awaui_ohos_clipboard_text_result 不带请求 ID，结果交给它
-    static OhosHostCallbacksBridge? s_clipboardReader;
+    // 无请求号的原生回调只能有一个未返回的读取。超时后保留该请求的位置，迟到的回调不得完成后续读取。
+    static TaskCompletionSource<string?>? s_legacyRead;
 
     readonly OhosHostCallbacks _callbacks;
     readonly object _clipboardGate = new();
-    TaskCompletionSource<string?>? _pendingClipboardRead;
     OhosDispatcher? _dispatcher;
 
     /// <summary>复制 <paramref name="callbacks"/> 指向的函数指针表（宿主可随后释放该结构体）。</summary>
@@ -123,6 +119,7 @@ public sealed unsafe class OhosHostCallbacksBridge : OhosHostBridge
     {
         if (callbacks == null) throw new ArgumentNullException(nameof(callbacks));
         _callbacks = *callbacks;
+        _dispatch = OhosHostRequests.ForTable((nint)callbacks);
     }
 
     /// <summary>以函数指针表副本创建。</summary>
@@ -265,6 +262,7 @@ public sealed unsafe class OhosHostCallbacksBridge : OhosHostBridge
 
     public override Task<bool> SetClipboardTextAsync(string text)
     {
+        if (_dispatch != 0) return WriteClipboard("writeText", text);
         if (_callbacks.SetClipboardText == null) return Task.FromResult(false);
         byte[] utf8 = Utf8(text);
         RunOnMainThread(() =>
@@ -274,48 +272,24 @@ public sealed unsafe class OhosHostCallbacksBridge : OhosHostBridge
         return Task.FromResult(true);
     }
 
-    /// <summary>
-    /// 请求宿主读取系统剪贴板（ArkTS <c>pasteboard.getData</c>），结果经 <c>awaui_ohos_clipboard_text_result</c> 回传；
-    /// 并发读取合并为一次；宿主在 <see cref="ClipboardReadTimeout"/> 内没有回传时返回 null。
-    /// </summary>
     public override Task<string?> GetClipboardTextAsync()
     {
+        if (_dispatch != 0) return ReadClipboard(false);
         if (_callbacks.RequestClipboardText == null) return Task.FromResult<string?>(null);
-        TaskCompletionSource<string?> tcs;
-        lock (_clipboardGate)
-        {
-            if (_pendingClipboardRead is { } inFlight) return inFlight.Task;
-            tcs = _pendingClipboardRead = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        }
-        Volatile.Write(ref s_clipboardReader, this);
+        var tcs = new TaskCompletionSource<string?>(_clipboardGate, TaskCreationOptions.RunContinuationsAsynchronously);
+        if (Interlocked.CompareExchange(ref s_legacyRead, tcs, null) is { } pending)
+            return ReferenceEquals(pending.Task.AsyncState, _clipboardGate) ? pending.Task : Task.FromResult<string?>(null);
         _ = ExpireClipboardReadAsync(tcs);
         RunOnMainThread(() => _callbacks.RequestClipboardText());
         return tcs.Task;
     }
 
-    /// <summary>把宿主回传的剪贴板文本交给最近发起读取的桥；没有挂起的读取时返回 false。</summary>
     internal static bool CompletePendingClipboardRead(string? text) =>
-        Volatile.Read(ref s_clipboardReader)?.CompleteClipboardRead(text) == true;
-
-    /// <summary>宿主回传剪贴板读取结果（null 表示没有文本或读取失败）；没有挂起的读取时返回 false。</summary>
-    internal bool CompleteClipboardRead(string? text)
-    {
-        TaskCompletionSource<string?>? tcs;
-        lock (_clipboardGate)
-        {
-            tcs = _pendingClipboardRead;
-            _pendingClipboardRead = null;
-        }
-        return tcs is not null && tcs.TrySetResult(text);
-    }
+        Interlocked.Exchange(ref s_legacyRead, null)?.TrySetResult(text) == true;
 
     async Task ExpireClipboardReadAsync(TaskCompletionSource<string?> tcs)
     {
         await Task.Delay(ClipboardReadTimeout).ConfigureAwait(false);
-        lock (_clipboardGate)
-        {
-            if (ReferenceEquals(_pendingClipboardRead, tcs)) _pendingClipboardRead = null;
-        }
         tcs.TrySetResult(null);
     }
 

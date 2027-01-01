@@ -291,6 +291,9 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
             snapshot = _windowsOrder.ToArray();
         }
 
+        if (_hostBridge is Interop.OhosHostCallbacksBridge callbacks)
+            callbacks.DisposeFilePickers();
+
         for (int i = snapshot.Length - 1; i >= 0; i--)
         {
             if (snapshot[i].IsSubWindow)
@@ -513,7 +516,10 @@ internal sealed class OhosClipboard : Clipboard
 
     public OhosClipboard(OhosHostBridge hostBridge) => _hostBridge = hostBridge;
 
-    public override ClipboardFormats SupportedFormats => ClipboardFormats.Text | ClipboardFormats.Html;
+    public override ClipboardFormats SupportedFormats => _hostBridge is Interop.OhosHostCallbacksBridge callbacks
+        ? callbacks.ClipboardCapabilities : ClipboardFormats.Text | ClipboardFormats.Html;
+
+    public override bool IsSupported => SupportedFormats != ClipboardFormats.None;
 
     public override async Task<string?> GetTextAsync()
     {
@@ -549,6 +555,15 @@ internal sealed class OhosStorageProvider : StorageProvider
     readonly OhosHostBridge _hostBridge;
 
     public OhosStorageProvider(OhosHostBridge hostBridge) => _hostBridge = hostBridge;
+
+    public override FilePickerCapabilities Capabilities => _hostBridge switch
+    {
+        Interop.OhosHostCallbacksBridge callbacks => callbacks.PickerCapabilities,
+        DefaultOhosHostBridge => FilePickerCapabilities.None,
+        _ => base.Capabilities,
+    };
+
+    public override bool IsSupported => Capabilities != FilePickerCapabilities.None;
 
     public override Task<IReadOnlyList<StorageFile>> OpenFilesAsync(FilePickerOptions options) =>
         _hostBridge.OpenFilesAsync(options ?? new FilePickerOptions());
