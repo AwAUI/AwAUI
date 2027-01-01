@@ -14,6 +14,10 @@ namespace AwAUI.HarmonyOS.Interop;
 
 public sealed partial class OhosHostCallbacksBridge
 {
+    readonly object _pickerGate = new();
+    // 排队中的请求归当前宿主管理。销毁时置空，后续请求不能再入队。
+    HashSet<OhosFilePicker>? _queuedPickers = new();
+
     internal unsafe FilePickerCapabilities PickerCapabilities =>
         (_callbacks.OpenFiles != null ? FilePickerCapabilities.OpenFile | FilePickerCapabilities.OpenMultipleFiles : 0) |
         (_callbacks.SaveFile != null ? FilePickerCapabilities.SaveFile : 0) |
@@ -64,10 +68,8 @@ public sealed partial class OhosHostCallbacksBridge
             ? Utf8(MobileFileTypeMapping.ResolveSuggestedFileName(options.SuggestedFileName, options.DefaultExtension))
             : Array.Empty<byte>();
         byte multiple = Bool(options.AllowMultiple);
-        var request = new OhosFilePicker(this);
-        RunOnMainThread(() =>
+        return DispatchPicker(() =>
         {
-            if (!request.Start()) return;
             unsafe
             {
                 fixed (byte* t = title, f = filters, n = name)
@@ -80,9 +82,45 @@ public sealed partial class OhosHostCallbacksBridge
                     }
                 }
             }
-            request.CheckAccepted();
         });
+    }
+
+    Task<string[]> DispatchPicker(Action open)
+    {
+        var request = new OhosFilePicker(this);
+        lock (_pickerGate)
+        {
+            if (_queuedPickers is null)
+            {
+                request.Cancel();
+                return request.Completion;
+            }
+            _queuedPickers.Add(request);
+            RunOnMainThread(Dispatch);
+        }
         return request.Completion;
+
+        void Dispatch()
+        {
+            lock (_pickerGate)
+            {
+                // 取出请求、登记到原生回传槽和同步调用宿主期间不能穿插销毁。
+                if (_queuedPickers?.Remove(request) != true || !request.Start()) return;
+                open();
+                request.CheckAccepted();
+            }
+        }
+    }
+
+    internal void DisposeFilePickers()
+    {
+        lock (_pickerGate)
+        {
+            if (_queuedPickers is null) return;
+            foreach (var request in _queuedPickers) request.Cancel();
+            _queuedPickers = null;
+            OhosFilePicker.CancelActive(this);
+        }
     }
 }
 
@@ -111,11 +149,13 @@ internal sealed class OhosFilePicker(OhosHostCallbacksBridge owner)
             _source.SetException(new NotSupportedException("The host did not accept the document picker request."));
     }
 
-    internal static void Cancel(OhosHostCallbacksBridge owner)
+    internal void Cancel() => _source.SetCanceled();
+
+    internal static void CancelActive(OhosHostCallbacksBridge owner)
     {
         var request = Volatile.Read(ref s_pending);
         if (request?._owner == owner && Interlocked.CompareExchange(ref s_pending, null, request) == request)
-            request._source.SetCanceled();
+            request.Cancel();
     }
 
     [UnmanagedCallersOnly(EntryPoint = "awaui_ohos_begin_file_picker", CallConvs = new[] { typeof(CallConvCdecl) })]

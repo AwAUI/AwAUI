@@ -291,6 +291,9 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
             snapshot = _windowsOrder.ToArray();
         }
 
+        if (_hostBridge is Interop.OhosHostCallbacksBridge callbacks)
+            callbacks.DisposeFilePickers();
+
         for (int i = snapshot.Length - 1; i >= 0; i--)
         {
             if (snapshot[i].IsSubWindow)
@@ -304,8 +307,6 @@ public sealed class OhosPlatform : PlatformBackend, IDisposable
         _trayIconProvider.DisposeAll();
         _notifications.Dispose();
         _dialogs.CompleteAllAsDismissed();
-        if (_hostBridge is Interop.OhosHostCallbacksBridge callbacks)
-            Interop.OhosFilePicker.Cancel(callbacks);
     }
 }
 

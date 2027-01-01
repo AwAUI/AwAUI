@@ -11,6 +11,7 @@ namespace AwAUI.Mobile.UnitTests;
 public sealed class HarmonyOsFilePickerTests
 {
     static int s_id;
+    static bool s_folderCalled;
     static string? s_filters, s_suggestedName;
     static byte s_multiple;
 
@@ -43,7 +44,11 @@ public sealed class HarmonyOsFilePickerTests
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-    static unsafe void Folder(byte* title, int tl) => s_id = Begin();
+    static unsafe void Folder(byte* title, int tl)
+    {
+        s_folderCalled = true;
+        s_id = Begin();
+    }
 
     static unsafe bool Reply(int id, string json, int code = 0)
     {
@@ -134,5 +139,51 @@ public sealed class HarmonyOsFilePickerTests
         var missing = new OhosStorageProvider(new OhosHostCallbacksBridge(new OhosHostCallbacks()));
         Assert.False(missing.IsSupported);
         Assert.Equal(PickerStatus.Unsupported, (await missing.PickFilesAsync(new())).Status);
+    }
+
+    static Task<PickerResult<StorageFolder>> QueueFolderPicker(OhosPlatform platform)
+    {
+        s_id = 0;
+        s_folderCalled = false;
+        Task<PickerResult<StorageFolder>>? pending = null;
+        var worker = new Thread(() => pending = platform.StorageProvider!.PickFolderAsync(new()));
+        worker.Start();
+        worker.Join(); // 只等后台线程完成投递，主线程尚未排空队列。
+        Assert.False(s_folderCalled);
+        Assert.False(pending!.IsCompleted);
+        return pending;
+    }
+
+    [Fact]
+    public async Task Disposal_cancels_queued_picker_without_draining_dispatcher()
+    {
+        var platform = new OhosPlatform(Bridge());
+        var pending = QueueFolderPicker(platform);
+        platform.Dispose();
+
+        Assert.Equal(PickerStatus.Cancelled, (await pending.WaitAsync(TimeSpan.FromSeconds(1))).Status);
+    }
+
+    [Fact]
+    public async Task Draining_dispatcher_after_disposal_does_not_invoke_queued_picker()
+    {
+        var platform = new OhosPlatform(Bridge());
+        var pending = QueueFolderPicker(platform);
+        platform.Dispose();
+
+        try
+        {
+            platform.DrainDispatcher();
+            Assert.Equal(0, s_id);
+            Assert.False(s_folderCalled);
+            var afterDisposal = platform.StorageProvider!.PickFolderAsync(new());
+            Assert.False(s_folderCalled);
+            Assert.Equal(PickerStatus.Cancelled, (await afterDisposal.WaitAsync(TimeSpan.FromSeconds(1))).Status);
+            Assert.Equal(PickerStatus.Cancelled, (await pending.WaitAsync(TimeSpan.FromSeconds(1))).Status);
+        }
+        finally
+        {
+            if (s_id != 0) Reply(s_id, "[]");
+        }
     }
 }
