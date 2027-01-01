@@ -2,6 +2,30 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.4.3] - 2027-01-01
+
+### 新特性
+
+- **Android TV 支持（#361）**：
+  - `PlatformSettings` 新增 `DeviceFormFactor`（`Tv` / `Phone` / `Tablet` / `Desktop` 等），Android 端结合 `UiModeManager` 与 Leanback 特性检测 TV 形态，在无触屏/无鼠标的 TV 上上报 `PointerCapability.None`（匹配 `@media (pointer: none)`），并在根元素同步 `data-aw-form-factor`。
+  - 跨平台 `FocusManager` 新增 2D 方向键空间焦点导航（默认 `Auto` 在 TV 与无指针设备上自动激活，可通过 `AppBuilder.UseDirectionalFocusNavigation` 显式开关），支持初始焦点、`data-aw-focus-group` 容器焦点记忆、同滚动容器未入屏项优先步进与 `FocusScope` 陷阱隔离；Android 映射 `DPAD_CENTER` / `BUTTON_A` 确认键与 `BUTTON_B` / `Back` 弹层优先关闭，并优化 TV IME 显式唤出。
+  - `awaui-android-app`、`awaui-cross` 模板及 `awaui new` CLI 新增 `--android-tv` / `--AndroidTv` 选项（`LEANBACK_LAUNCHER`、矢量 TV Banner 与非必需触屏声明），配套新增 `docs/android-tv.md`。
+- **HarmonyOS 平台服务增强（#314、#349）**：系统文件与目录选择器结果完整回传 C# 并区分选中、取消、不支持与失败；支持通过系统应用打开本地文件与目录（含开鸿 PC 目录适配）；接通剪贴板 HTML 读写与清空，按请求号隔离读写回调并在平台销毁时取消排队中的文件选择请求。
+- **DevTools 截图胶片灯箱**：Performance 面板截图时间轴支持灯箱放大查看、原始尺寸切换与键盘方向键逐帧步进。
+
+### 修复
+
+- **热重载、实时预览、Android 无障碍与 Win32 媒体路径（#353、#355、#356、#357、#358）**：稳定热重载友元程序集标识、恢复嵌套类型查找并保留属性更新语义；私有类型阻碍补丁时回退重挂预览；编辑器语法与打包校验覆盖 `@inject`；Android 无障碍桥暴露虚拟后代节点并支持子树文本搜索；Win32 两个 Media Foundation 后端正确传递原生 Unicode 文件路径。
+- **GPU 设备丢失保护（#348）**：在表面准备、延迟获取及 Metal `BeginCommands` 阶段检测并安全中止设备丢失帧，同时压缩嵌入的 Metal 着色器。
+- **缓存帧平移绘制（#352）**：复用缓存帧的命中遍历不再清空屏幕上仍在引用的平移槽位，修复过渡落稳后的 `translate` 回到未变换位置的问题。
+- **标记格式化与 Markdown（#360）**：修复 `.awaui` 嵌套 C# 集合的缩进计算；Markdown 上下文菜单使用不变区域设置格式化 CSS，选区快捷键改用物理键位。
+- **IDE 打包与 Open VSX 发布（#354、#355）**：隔离 Open VSX 发布流程并校验最终 VSIX 身份、内置 LSP 版本与 `@inject` 诊断。
+
+### 性能与体积优化
+
+- 优化增量 CSS / Tailwind 解析与工具类索引、CSS 过渡/动画路径、行级 GPU 录制及 Metal / GLES 绘制，改进移动端帧调度与高刷基准测试。
+- 压缩 Unicode 查找表与 CSS / 主题元数据，进一步缩减 NativeAOT 产物体积。
+
 ## [0.4.2] - 2026-12-31
 
 ### 修复
