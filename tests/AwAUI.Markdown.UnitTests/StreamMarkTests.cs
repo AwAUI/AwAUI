@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using AwAUI;
 using AwAUI.Platform;
@@ -698,5 +700,157 @@ public sealed class StreamMarkTests
         host.AdvanceClock(20);
         Assert.Equal(beforeAdaptive + 1, ticksA);
         Assert.Equal(beforeAdaptive + 1, ticksB);
+    }
+
+    private sealed class RecordingClipboard : Clipboard
+    {
+        public string? Text { get; set; }
+
+        public override Task<string?> GetTextAsync() => Task.FromResult(Text);
+
+        public override Task<bool> SetTextAsync(string text)
+        {
+            Text = text;
+            return Task.FromResult(true);
+        }
+    }
+
+    [Fact]
+    public void MarkdownView_SelectionShortcuts_WorkOnNonLatinAndRemappedLayouts()
+    {
+        using var host = new MarkdownTestHost(width: 800f, height: 600f);
+        var clipboard = new RecordingClipboard();
+        host.Root.Input.Clipboard = clipboard;
+
+        MarkdownView? view = null;
+        host.Mount(new MarkdownView
+        {
+            Markdown = "# Heading\n\nHello **world**",
+            OnReady = v => view = v,
+        });
+
+        Assert.NotNull(view);
+        var hostEl = ((ISelectionHost)view!).HostElement;
+        Assert.NotNull(hostEl);
+        hostEl!.Focus();
+
+        var primary = Shortcuts.PrimaryModifier;
+
+        // Russian layout: physical KeyA reports "ф" (U+0444), physical KeyC reports "с" (U+0441).
+        host.Root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyA, primary, false, 0, TimeSpan.Zero, "ф"));
+        Assert.False(view.Selection.IsEmpty);
+        Assert.Contains("Hello world", view.SelectionController.GetSelectedText());
+
+        host.Root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyC, primary, false, 0, TimeSpan.Zero, "с"));
+        Assert.NotNull(clipboard.Text);
+        Assert.Contains("Hello world", clipboard.Text);
+        Assert.DoesNotContain("**world**", clipboard.Text);
+
+        host.Root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyC, primary | KeyModifiers.Shift, false, 0, TimeSpan.Zero, "С"));
+        Assert.NotNull(clipboard.Text);
+        Assert.Contains("# Heading", clipboard.Text);
+        Assert.Contains("**world**", clipboard.Text);
+
+        // Alt / AltGraph combinations must not trigger copy or select-all.
+        clipboard.Text = null;
+        host.Root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyC, primary | KeyModifiers.Alt, false, 0, TimeSpan.Zero, "с"));
+        host.Root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyC, primary | KeyModifiers.AltGraph, false, 0, TimeSpan.Zero, "с"));
+        Assert.Null(clipboard.Text);
+
+        view.Selection.Clear();
+        host.Root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyA, primary | KeyModifiers.Alt, false, 0, TimeSpan.Zero, "ф"));
+        host.Root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyA, primary | KeyModifiers.AltGraph, false, 0, TimeSpan.Zero, "ф"));
+        Assert.True(view.Selection.IsEmpty);
+
+        // Latin remapped layout (e.g. French AZERTY): physical KeyQ with logical "a" still selects all.
+        host.Root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.KeyQ, primary, false, 0, TimeSpan.Zero, "a"));
+        Assert.False(view.Selection.IsEmpty);
+
+        // Mod+Shift+ArrowRight still falls through to word-wise selection extension.
+        var firstBlock = view.Snapshot![0];
+        var start = new TextPoint(0, firstBlock.Key, 0, 0);
+        view.Selection.Set(start, start);
+        host.Root.Input.DispatchKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.ArrowRight, KeyModifiers.Control | KeyModifiers.Shift, false, 0, TimeSpan.Zero, "ArrowRight"));
+        Assert.Equal("Heading", view.SelectionController.GetSelectedText());
+    }
+
+    [Fact]
+    public void MarkdownContextMenu_BuildOverlay_UsesInvariantCssUnderCommaDecimalCulture()
+    {
+        var previousCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ru-RU");
+            Assert.Equal("1,000", 1.0f.ToString("F3"));
+
+            var style = new MarkdownStyle
+            {
+                CodeBackgroundColor = Color.FromRgb(25, 25, 25),
+                CodeBorderColor = Color.FromRgba(240, 246, 252, 128),
+                ForegroundColor = Color.FromRgb(242, 242, 242),
+                SecondaryForegroundColor = Color.FromRgb(139, 148, 158),
+            };
+            var controller = new SelectionController(new StubSelectionHost());
+
+            var overlay = MarkdownContextMenu.BuildOverlay(
+                new Point(120.4f, 45.6f),
+                new MarkdownServices(),
+                style,
+                controller,
+                close: () => { },
+                onFind: null);
+
+            var styles = new List<string>();
+            CollectStyles(overlay, styles);
+
+            var menuStyle = Assert.Single(styles, s => s.Contains("min-width:168px;", StringComparison.Ordinal));
+            Assert.Contains("left:120px;top:46px;", menuStyle, StringComparison.Ordinal);
+            Assert.Contains("background:rgba(25,25,25,1.000);", menuStyle, StringComparison.Ordinal);
+            Assert.Contains("border:1px solid rgba(240,246,252,0.502);", menuStyle, StringComparison.Ordinal);
+
+            Assert.Contains(styles, s => s.Contains("color:rgba(242,242,242,1.000);", StringComparison.Ordinal));
+            Assert.Contains(styles, s => s.Contains("color:rgba(139,148,158,1.000);", StringComparison.Ordinal));
+            Assert.Contains(styles, s => s.Contains("background:rgba(240,246,252,0.502);", StringComparison.Ordinal));
+
+            var rgbaCount = 0;
+            foreach (var css in styles)
+            {
+                foreach (Match match in Regex.Matches(css, @"rgba\([^)]*\)"))
+                {
+                    rgbaCount++;
+                    Assert.Matches(@"^rgba\(\d+,\d+,\d+,\d+\.\d+\)$", match.Value);
+                }
+            }
+            Assert.True(rgbaCount >= 7);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previousCulture;
+        }
+    }
+
+    private static void CollectStyles(Node node, List<string> styles)
+    {
+        switch (node)
+        {
+            case Portal portal:
+                foreach (var child in portal.Children) CollectStyles(child, styles);
+                break;
+            case ElementNode element:
+                if (element.Style.Text is { Length: > 0 } css) styles.Add(css);
+                foreach (var child in element.Children) CollectStyles(child, styles);
+                break;
+        }
+    }
+
+    private sealed class StubSelectionHost : ISelectionHost
+    {
+        public Element? HostElement => null;
+        public UIRoot? Root => null;
+        public SelectionModel Selection { get; } = new();
+        public IEnumerable<ISelectableSegment> RealizedSegments() => [];
+        public int EntryCount => 0;
+        public DocumentSnapshot? GetSnapshot(int entry) => null;
+        public string GetSource(int entry, int start, int length) => string.Empty;
     }
 }

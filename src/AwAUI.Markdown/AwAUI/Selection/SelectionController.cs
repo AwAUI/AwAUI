@@ -171,19 +171,25 @@ public sealed class SelectionController
 
     public void HandleKeyDown(KeyEvent e)
     {
-        if (e.HasPrimaryModifier && string.Equals(e.Key, "c", StringComparison.OrdinalIgnoreCase) && !Selection.IsEmpty)
+        if (Shortcuts.IsPrimaryShortcut(e.Modifiers))
         {
-            e.PreventDefault();
-            e.StopPropagation();
-            _ = CopyAsync(asMarkdown: e.Modifiers.HasFlag(KeyModifiers.Shift));
+            var shortcutKey = Shortcuts.ShortcutKey(e.PhysicalKey, e.Key);
+            if (shortcutKey == PhysicalKey.KeyC && !Selection.IsEmpty)
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+                _ = CopyAsync(asMarkdown: e.Modifiers.HasFlag(KeyModifiers.Shift));
+                return;
+            }
+            if (shortcutKey == PhysicalKey.KeyA)
+            {
+                e.PreventDefault();
+                e.StopPropagation();
+                SelectAll();
+                return;
+            }
         }
-        else if (e.HasPrimaryModifier && string.Equals(e.Key, "a", StringComparison.OrdinalIgnoreCase))
-        {
-            e.PreventDefault();
-            e.StopPropagation();
-            SelectAll();
-        }
-        else if (e.Key == "Escape")
+        if (e.Key == "Escape")
         {
             Selection.Clear();
         }

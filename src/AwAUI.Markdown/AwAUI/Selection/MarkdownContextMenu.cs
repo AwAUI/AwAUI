@@ -35,10 +35,10 @@ public static class MarkdownContextMenu
     {
         var text = services.MenuText;
         var hasSelection = !controller.Selection.IsEmpty;
-        var bg = ToCss(style.CodeBackgroundColor);
-        var border = ToCss(style.CodeBorderColor);
-        var fg = ToCss(style.ForegroundColor);
-        var muted = ToCss(style.SecondaryForegroundColor);
+        var bg = MarkdownStyle.ToCss(style.CodeBackgroundColor);
+        var border = MarkdownStyle.ToCss(style.CodeBorderColor);
+        var fg = MarkdownStyle.ToCss(style.ForegroundColor);
+        var muted = MarkdownStyle.ToCss(style.SecondaryForegroundColor);
 
         Node MenuItem(string label, bool enabled, Action action)
         {
@@ -71,7 +71,8 @@ public static class MarkdownContextMenu
                     [
                         new Div
                         {
-                            Style = $"position:fixed;left:{position.X:F0}px;top:{position.Y:F0}px;min-width:168px;padding:4px;border-radius:8px;background:{bg};border:1px solid {border};box-shadow:0 6px 20px rgba(0,0,0,0.28);",
+                            Style = FormattableString.Invariant(
+                                $"position:fixed;left:{position.X:F0}px;top:{position.Y:F0}px;min-width:168px;padding:4px;border-radius:8px;background:{bg};border:1px solid {border};box-shadow:0 6px 20px rgba(0,0,0,0.28);"),
                             OnPointerDown = e => e.StopPropagation(),
                             Children =
                             [
@@ -86,11 +87,5 @@ public static class MarkdownContextMenu
                 },
             ],
         };
-    }
-
-    private static string ToCss(Color c)
-    {
-        static int B(float v) => (int)Math.Clamp(Math.Round(v * 255), 0, 255);
-        return $"rgba({B(c.R)},{B(c.G)},{B(c.B)},{c.A:F3})";
     }
 }
