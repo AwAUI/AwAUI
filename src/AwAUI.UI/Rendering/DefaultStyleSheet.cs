@@ -86,7 +86,7 @@ public static class DefaultStyleSheet
         }
         textarea:focus-visible { outline: 2px solid #4f8cf7; outline-offset: 0; border-color: #4f8cf7; }
         textarea:disabled { opacity: 0.6; }
-        [tabindex]:focus-visible { outline: 2px solid #4f8cf7; outline-offset: 2px; }
+        [tabindex]:focus-visible { outline: 2px solid #4f8cf7; }
         :root[data-aw-form-factor="tv"] {
           --aw-tv-overscan-x: 48px;
           --aw-tv-overscan-y: 27px;
