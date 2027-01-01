@@ -117,12 +117,12 @@ internal sealed unsafe partial class MetalCommandList : GpuCommandList, ISolidFr
         if (region.IsEmpty) return;
         ValidateTextureUpload(t, region, data, rowBytes, out int bpp, out int tight);
 
-        // replaceRegion 返回前已在 CPU 端复制完毕，但不与 GPU 读自动同步：同一命令列表已有使用时退化为保序 blit，
-        // 跨提交的在途使用必须先等待；行距不是像素大小的倍数时同样退化为保序 blit。
+        // replaceRegion 返回前已在 CPU 端复制完毕，但不与 GPU 读自动同步：
+        // 同一命令列表已有使用、或此前提交仍在 GPU 在途读取同一纹理时，退化为保序 blit（写入上传环由 GPU 按队列顺序拷贝），
+        // 避免调用 waitUntilCompleted 阻塞主线程破坏 120Hz 多帧流水线并行；行距不是像素大小的倍数时同样退化为保序 blit。
         if (t.DirectCpuUpload && rowBytes % bpp == 0 && rowBytes < 32767L * bpp
-            && !_gpuUsedTextures.Contains(t))
+            && !_gpuUsedTextures.Contains(t) && !_device.IsTextureInUse(t))
         {
-            if (_device.IsTextureInUse(t)) _device.WaitForTextureIdle(t);
             fixed (byte* source = data)
                 SendReplaceRegion(t.RequireHandle(), MetalSelectors.ReplaceRegion,
                     new MTLRegion(region.X, region.Y, region.Width, region.Height), 0, source, (ulong)rowBytes);
@@ -556,13 +556,16 @@ internal sealed class MetalSubmission : GpuSubmission
         _extraChunks = extraChunks;
     }
 
-    internal static MetalSubmission CreateFailedForTest(ulong serial, string errorMessage) =>
-        new(IntPtr.Zero, serial, null, null) { ErrorMessage = errorMessage };
+    internal static MetalSubmission CreateFailedForTest(ulong serial, string errorMessage, bool transient = false) =>
+        new(IntPtr.Zero, serial, null, null) { ErrorMessage = errorMessage, IsTransientFailure = transient };
 
     public ulong Serial { get; }
 
     public string? ErrorMessage { get; private set; }
     public bool Failed => ErrorMessage is not null;
+
+    /// <summary>是否为可恢复的瞬时拒绝（例如 iOS 切后台时触发的 <c>MTLCommandBufferErrorNotPermitted</c>），不应导致永久回退软件渲染。</summary>
+    public bool IsTransientFailure { get; private set; }
 
     public override bool IsCompleted
     {
@@ -597,7 +600,17 @@ internal sealed class MetalSubmission : GpuSubmission
         if (status == Mtl.CommandBufferStatusError)
         {
             using (AutoreleasePool.Push())
-                ErrorMessage = ErrorDescription(Send(_commandBuffer, MetalSelectors.Error)) ?? "unknown error";
+            {
+                IntPtr error = Send(_commandBuffer, MetalSelectors.Error);
+                if (error != IntPtr.Zero)
+                {
+                    long code = SendLong(error, MetalSelectors.Code);
+                    string? domain = GetString(Send(error, MetalSelectors.Domain));
+                    IsTransientFailure = code == Mtl.CommandBufferErrorNotPermitted
+                        && string.Equals(domain, "MTLCommandBufferErrorDomain", StringComparison.Ordinal);
+                }
+                ErrorMessage = ErrorDescription(error) ?? "unknown error";
+            }
         }
         else
         {

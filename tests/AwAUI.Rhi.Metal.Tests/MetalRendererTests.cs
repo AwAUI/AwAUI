@@ -415,6 +415,38 @@ public class MetalRendererTests
     }
 
     [MetalFact]
+    public void Transient_background_failure_does_not_fall_back_to_software()
+    {
+        using var backend = MetalRenderer.TryCreate()!;
+        using var target = backend.CreateOffscreenTarget(new PixelSize(64, 64), 1.0);
+        var list = Demo();
+        target.Render(list, new RenderOptions(Color.White));
+        backend.Device.WaitIdle();
+
+        // 模拟 iOS 进入后台瞬间的 MTLCommandBufferErrorNotPermitted：不应触发永久回退软件渲染
+        backend.Device.EnqueueFailedSubmissionForTest("Execution of the command buffer was aborted due to an error during execution. (Background)", transient: true);
+
+        target.Render(list, new RenderOptions(Color.White));
+        Assert.False(backend.IsSoftwareFallback);
+    }
+
+    [MetalFact]
+    public void TrimMemory_non_aggressive_drains_in_flight_metal_submissions()
+    {
+        using var backend = MetalRenderer.TryCreate()!;
+        using var target = backend.CreateOffscreenTarget(new PixelSize(256, 256), 1.0);
+        using var tex = backend.Device.CreateTexture(new GpuTextureDesc(16, 16, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.Sampled));
+        using (var cl = backend.Device.BeginCommands())
+        {
+            cl.UploadTexture(tex, new PixelRect(0, 0, 16, 16), new byte[16 * 16 * 4], 16 * 4);
+            cl.Submit();
+        }
+        // 进入后台时 UIHost 调用 TrimMemory(aggressive: false)，必须排空所有在途 Metal 命令缓冲
+        backend.TrimMemory(aggressive: false);
+        Assert.False(backend.Device.IsTextureInUse(tex));
+    }
+
+    [MetalFact]
     public void Disposed_metal_texture_zeros_handle_and_throws_managed_GpuException()
     {
         using var device = MetalDevice.Create();

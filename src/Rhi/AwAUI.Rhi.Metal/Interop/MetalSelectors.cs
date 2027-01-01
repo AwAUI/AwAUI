@@ -27,6 +27,8 @@ internal static class MetalSelectors
     public static readonly IntPtr Present = ObjC.Sel("present");
     public static readonly IntPtr Status = ObjC.Sel("status");
     public static readonly IntPtr Error = ObjC.Sel("error");
+    public static readonly IntPtr Code = ObjC.Sel("code");
+    public static readonly IntPtr Domain = ObjC.Sel("domain");
     public static readonly IntPtr GpuStartTime = ObjC.Sel("GPUStartTime");
     public static readonly IntPtr GpuEndTime = ObjC.Sel("GPUEndTime");
     public static readonly IntPtr Contents = ObjC.Sel("contents");

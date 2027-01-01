@@ -425,7 +425,8 @@ public class MetalSharedTextureUploadTests
         Assert.Equal(0, firstRow);
         for (int i = 1; i < GradientLuts.RowsPerPage; i++)
         {
-            float v = i / 255f;
+            // 用 RowsPerPage 作分母确保 i=255 不与 red (1, 0, 0, 1) 碰撞，256 行全部填满以真正触发第 2 帧行复用
+            float v = i / (float)GradientLuts.RowsPerPage;
             Assert.True(luts.TryGet(SolidGradient(new Color(v, 0, 1 - v, 1)), out _, out _));
         }
         RenderLutRow(device, firstPage, firstRow, firstTarget, dummy, ref uploadBlitEncoderConfigurations);
@@ -433,6 +434,7 @@ public class MetalSharedTextureUploadTests
         luts.BeginFrame(2);
         var green = SolidGradient(new Color(0, 1, 0, 1));
         Assert.True(luts.TryGet(green, out var secondPage, out int secondRow));
+        Assert.Equal(0, secondRow);
         RenderLutRow(device, secondPage, secondRow, secondTarget, dummy, ref uploadBlitEncoderConfigurations);
 
         AssertTargetRgba(device, firstTarget, 255, 0, 0, 255);
@@ -502,6 +504,59 @@ public class MetalSharedTextureUploadTests
         using (var second = (MetalCommandList)device.BeginCommands())
         {
             second.UploadTextureImmediate(texture, new PixelRect(0, 0, 4, 1), green, 16);
+            EncodeLayerDraw(second, texture, secondTarget, dummy);
+            secondReadback = second.ReadTexture(secondTarget, new PixelRect(0, 0, 4, 1));
+            second.Submit();
+        }
+
+        var firstPixels = CopyReadback(firstReadback);
+        var secondPixels = CopyReadback(secondReadback);
+        AssertPixelRgba(firstPixels, 255, 0, 0, 255);
+        AssertPixelRgba(secondPixels, 0, 255, 0, 255);
+    }
+
+    [MetalFact]
+    public void Immediate_upload_to_in_flight_shared_texture_stages_blit_without_stalling_cpu()
+    {
+        using var device = MetalDevice.Create();
+        if (!HasUnifiedMemory(device)) return;
+
+        using var texture = device.CreateTexture(new GpuTextureDesc(4, 1, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.Sampled));
+        using var heavyTarget = CreateTarget(device, 1024, 1024);
+        using var firstTarget = CreateTarget(device, 4, 1);
+        using var secondTarget = CreateTarget(device, 4, 1);
+        using var dummy = device.CreateTexture(new GpuTextureDesc(1, 1, GpuTextureFormat.Rgba8Unorm, GpuTextureUsage.Sampled));
+        byte[] red = { 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255 };
+        byte[] green = { 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255 };
+
+        using (var initial = device.BeginCommands())
+        {
+            initial.UploadTexture(texture, new PixelRect(0, 0, 4, 1), red, 16);
+            initial.Submit().Wait();
+        }
+
+        GpuSubmission firstSub;
+        GpuReadback firstReadback;
+        GpuReadback secondReadback;
+        int secondBlits = 0;
+        using (var first = (MetalCommandList)device.BeginCommands())
+        {
+            DrawInstances(first, heavyTarget, dummy, dummy, HeavyFullscreenInstances(heavyTarget, 4096));
+            EncodeLayerDraw(first, texture, firstTarget, dummy);
+            firstReadback = first.ReadTexture(firstTarget, new PixelRect(0, 0, 4, 1));
+            firstSub = first.Submit();
+        }
+        bool inFlightBeforeSecond = device.IsTextureInUse(texture);
+        using (var second = (MetalCommandList)device.BeginCommands())
+        {
+            second.ConfigurePassSampling = (_, render) => { if (!render) secondBlits++; };
+            second.UploadTextureImmediate(texture, new PixelRect(0, 0, 4, 1), green, 16);
+            // 纹理仍在途时应编码保序 blit 而非同步 waitUntilCompleted 阻塞 CPU
+            if (inFlightBeforeSecond)
+            {
+                Assert.True(secondBlits >= 1);
+                Assert.False(firstSub.IsCompleted);
+            }
             EncodeLayerDraw(second, texture, secondTarget, dummy);
             secondReadback = second.ReadTexture(secondTarget, new PixelRect(0, 0, 4, 1));
             second.Submit();

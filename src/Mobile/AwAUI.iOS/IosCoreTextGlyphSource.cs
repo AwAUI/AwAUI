@@ -18,9 +18,37 @@ namespace AwAUI.iOS;
 internal sealed unsafe class IosCoreTextGlyphSource : PlatformGlyphSource
 {
     const string CoreTextLibrary = "/System/Library/Frameworks/CoreText.framework/CoreText";
+    const string CoreGraphicsLibrary = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics";
+    const string CoreFoundationLibrary = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
     const uint WeightAxisTag = 0x77676874; // 'wght'
     const uint HorizontalOrientation = 1;  // kCTFontOrientationHorizontal
     const int MaxCachedImages = 256;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RawPoint { public double X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RawPathElement
+    {
+        public int Type;
+        public RawPoint* Points;
+    }
+
+    sealed class OutlineContext
+    {
+        public readonly GCHandle Handle;
+        public PathBuilder? Sink;
+        public Matrix3x2 Transform;
+
+        public OutlineContext() => Handle = GCHandle.Alloc(this);
+        ~OutlineContext()
+        {
+            if (Handle.IsAllocated) Handle.Free();
+        }
+    }
+
+    [ThreadStatic]
+    static OutlineContext? t_outlineContext;
 
     // 彩色位图按固定的几档字号绘制，其余字号由渲染器缩放；最大一档与系统 emoji 的位图尺寸相同
     static readonly int[] s_imageSizes = { 20, 32, 48, 64, 96, 160 };
@@ -41,6 +69,15 @@ internal sealed unsafe class IosCoreTextGlyphSource : PlatformGlyphSource
 
     [DllImport(CoreTextLibrary)]
     static extern CGRect CTFontGetBoundingRectsForGlyphs(IntPtr font, uint orientation, ushort* glyphs, CGRect* rects, nint count);
+
+    [DllImport(CoreTextLibrary)]
+    static extern IntPtr CTFontCreatePathForGlyph(IntPtr font, ushort glyph, IntPtr matrix);
+
+    [DllImport(CoreGraphicsLibrary)]
+    static extern void CGPathApply(IntPtr path, void* info, delegate* unmanaged<void*, RawPathElement*, void> function);
+
+    [DllImport(CoreFoundationLibrary)]
+    static extern void CFRelease(IntPtr cf);
 
     IosCoreTextGlyphSource(CTFontDescriptor descriptor, CTFont font, int glyphCount, int weight)
     {
@@ -109,25 +146,44 @@ internal sealed unsafe class IosCoreTextGlyphSource : PlatformGlyphSource
     public override bool GetOutline(ushort glyph, PathBuilder sink, in Matrix3x2 transform)
     {
         if (glyph >= _glyphCount) return false;
-        using var pool = new NSAutoreleasePool();
-        using var path = _font.GetPathForGlyph(glyph);
-        if (path is null) return true;   // 空格等没有轮廓的字形
+        // 直接经裸 C CoreText/CoreGraphics 提取字形路径并使用 [UnmanagedCallersOnly] 回调，
+        // 避免每字形新建 NSAutoreleasePool、托管 CGPath 包装与闭包 Block 跳板（iOS 18+ 苹方 'hvgl' 热路径）。
+        IntPtr path = CTFontCreatePathForGlyph(_font.Handle, glyph, IntPtr.Zero);
+        GC.KeepAlive(_font);
+        if (path == IntPtr.Zero) return true;   // 空格等没有轮廓的字形
+        var ctx = t_outlineContext ??= new OutlineContext();
+        ctx.Sink = sink;
         // CoreText 的 y 轴向上
-        var m = Matrix3x2.CreateScale(1, -1) * transform;
-        path.Apply(element =>
+        ctx.Transform = Matrix3x2.CreateScale(1, -1) * transform;
+        try
         {
-            switch (element.Type)
-            {
-                case CGPathElementType.MoveToPoint: sink.MoveTo(Map(element.Point1, m)); break;
-                case CGPathElementType.AddLineToPoint: sink.LineTo(Map(element.Point1, m)); break;
-                case CGPathElementType.AddQuadCurveToPoint: sink.QuadTo(Map(element.Point1, m), Map(element.Point2, m)); break;
-                case CGPathElementType.AddCurveToPoint: sink.CubicTo(Map(element.Point1, m), Map(element.Point2, m), Map(element.Point3, m)); break;
-                case CGPathElementType.CloseSubpath: sink.Close(); break;
-            }
-        });
+            CGPathApply(path, (void*)GCHandle.ToIntPtr(ctx.Handle), &ApplyElement);
+        }
+        finally
+        {
+            ctx.Sink = null;
+            CFRelease(path);
+        }
         return true;
+    }
 
-        static Point Map(CGPoint p, in Matrix3x2 m)
+    [UnmanagedCallersOnly]
+    static void ApplyElement(void* info, RawPathElement* element)
+    {
+        var ctx = (OutlineContext)GCHandle.FromIntPtr((IntPtr)info).Target!;
+        var sink = ctx.Sink!;
+        var p = element->Points;
+        var m = ctx.Transform;
+        switch (element->Type)
+        {
+            case 0: sink.MoveTo(Map(p[0], m)); break;
+            case 1: sink.LineTo(Map(p[0], m)); break;
+            case 2: sink.QuadTo(Map(p[0], m), Map(p[1], m)); break;
+            case 3: sink.CubicTo(Map(p[0], m), Map(p[1], m), Map(p[2], m)); break;
+            case 4: sink.Close(); break;
+        }
+
+        static Point Map(RawPoint p, in Matrix3x2 m)
         {
             var v = Vector2.Transform(new Vector2((float)p.X, (float)p.Y), m);
             return new Point(v.X, v.Y);

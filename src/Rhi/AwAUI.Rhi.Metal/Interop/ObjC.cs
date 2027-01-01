@@ -71,6 +71,7 @@ internal static unsafe class ObjC
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, IntPtr b);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, IntPtr b, IntPtr c);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, IntPtr b, ulong c);
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, IntPtr a, ulong b, IntPtr c, IntPtr d);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, ulong a);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, ulong a, ulong b);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern IntPtr Send(IntPtr self, IntPtr sel, ulong a, ulong b, ulong c, byte d);
@@ -87,6 +88,7 @@ internal static unsafe class ObjC
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendClearColor(IntPtr self, IntPtr sel, MTLClearColor a);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern void SendScissor(IntPtr self, IntPtr sel, MTLScissorRect a);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern ulong SendULong(IntPtr self, IntPtr sel);
+    [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern long SendLong(IntPtr self, IntPtr sel);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern double SendDouble(IntPtr self, IntPtr sel);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern byte SendByte(IntPtr self, IntPtr sel, ulong a);
     [DllImport(Lib, EntryPoint = "objc_msgSend")] public static extern byte SendByte(IntPtr self, IntPtr sel, IntPtr a, IntPtr b);
@@ -237,6 +239,10 @@ internal static class Mtl
     public const ulong SamplerAddressClampToEdge = 0;
 
     public const ulong CommandBufferStatusCompleted = 4, CommandBufferStatusError = 5;
+    /// <summary>MTLPipelineOptionFailOnBinaryArchiveMiss（macOS 11+ / iOS 14+）。</summary>
+    public const ulong PipelineOptionFailOnBinaryArchiveMiss = 4;
+    /// <summary>MTLCommandBufferErrorNotPermitted（iOS 进入后台时未排空的 GPU 命令缓冲被系统拒绝，设备本身仍健康）。</summary>
+    public const long CommandBufferErrorNotPermitted = 7;
 
     public static ulong PixelFormat(GpuTextureFormat f) => f switch
     {

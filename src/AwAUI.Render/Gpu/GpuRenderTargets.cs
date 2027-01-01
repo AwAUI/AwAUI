@@ -365,6 +365,14 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
             _copyRetry--;
             return default;
         }
+        // 交换链不支持直接纹理拷贝（例如开启 framebufferOnly 的 Metal CAMetalLayer）时，
+        // 把整帧画进常驻副本再全屏 DrawTexture 会付出双倍整帧渲染通道与 3× 带宽；
+        // 仅在真正的小范围重画时维护常驻副本，大面积更新或滚动帧直接画进交换链图像。
+        if (!small && !_swapchain.SupportsCopy)
+        {
+            if (_copyCredit > 0) _copyCredit--;
+            return default;
+        }
         if (_copyCredit == 0 || (_copy is null && (!small || _steadyFrames < SteadyFrames))) return default;
         if (!small) _copyCredit--;
         _copy ??= Backend.Device.CreateTexture(new GpuTextureDesc(full.Width, full.Height, _swapchain.Format,

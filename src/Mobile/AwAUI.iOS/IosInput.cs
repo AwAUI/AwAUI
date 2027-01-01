@@ -76,73 +76,87 @@ internal static class IosInput
     public static void DispatchTouches(IosWindow window, UIView view, IosTouchState state, NSSet touches, UIEvent? evt)
     {
         var events = window.Events;
-        if (events is null) return;
+        if (events is null || touches.Count == 0) return;
+
+        // 单指触摸（点击、滚动、拖拽，占移动端 99% 场景）直接走 AnyObject，避免 NSSet.GetEnumerator() 的每帧托管枚举器分配。
+        if (touches.Count == 1)
+        {
+            if (touches.AnyObject is UITouch singleTouch)
+                DispatchSingleTouch(events, view, state, singleTouch, evt);
+            return;
+        }
 
         foreach (NSObject obj in touches)
         {
-            if (obj is not UITouch touch) continue;
-            long pointerId = state.GetOrCreateId(touch);
-            int phase = (int)touch.Phase;
-            int touchType = (int)touch.Type;
+            if (obj is UITouch touch)
+                DispatchSingleTouch(events, view, state, touch, evt);
+        }
+    }
 
-            UITouch[]? coalesced = phase == IosInputMapping.TouchPhaseMoved
-                ? evt?.GetCoalescedTouches(touch)
-                : null;
-            if (coalesced is { Length: > 0 })
+    static void DispatchSingleTouch(IWindowEvents events, UIView view, IosTouchState state, UITouch touch, UIEvent? evt)
+    {
+        long pointerId = state.GetOrCreateId(touch);
+        int phase = (int)touch.Phase;
+        int touchType = (int)touch.Type;
+
+        // Apple Pencil 笔迹需要 240Hz 合并/预测采样保持书写平滑；
+        // 普通手指直接触摸在 iOS 上已按 VSync 频率（60/120Hz）派发，直接消费主采样点即可，
+        // 避免每帧分配 UITouch[] 托管数组并把单帧命中测试/手势派发放大 2–4 倍。
+        UITouch[]? coalesced = phase == IosInputMapping.TouchPhaseMoved && touchType == IosInputMapping.TouchTypePencil
+            ? evt?.GetCoalescedTouches(touch)
+            : null;
+        if (coalesced is { Length: > 0 })
+        {
+            for (int i = 0; i < coalesced.Length; i++)
             {
-                for (int i = 0; i < coalesced.Length; i++)
-                {
-                    var sample = coalesced[i];
-                    var loc = touchType == IosInputMapping.TouchTypePencil
-                        ? sample.GetPreciseLocation(view)
-                        : sample.LocationInView(view);
-                    if (IosInputMapping.TryCreateTouchEvent(
-                        phase, touchType, pointerId,
-                        (double)loc.X, (double)loc.Y,
-                        (double)sample.Force, (double)sample.MaximumPossibleForce,
-                        sample.Timestamp, isPredicted: false, out var pe))
-                    {
-                        events.OnPointer(pe);
-                    }
-                }
-            }
-            else
-            {
-                var loc = touchType == IosInputMapping.TouchTypePencil
-                    ? touch.GetPreciseLocation(view)
-                    : touch.LocationInView(view);
+                var sample = coalesced[i];
+                var loc = sample.GetPreciseLocation(view);
                 if (IosInputMapping.TryCreateTouchEvent(
                     phase, touchType, pointerId,
                     (double)loc.X, (double)loc.Y,
-                    (double)touch.Force, (double)touch.MaximumPossibleForce,
-                    touch.Timestamp, isPredicted: false, out var pe))
+                    (double)sample.Force, (double)sample.MaximumPossibleForce,
+                    sample.Timestamp, isPredicted: false, out var pe))
                 {
                     events.OnPointer(pe);
                 }
             }
-
-            if (phase == IosInputMapping.TouchPhaseMoved
-                && touchType == IosInputMapping.TouchTypePencil
-                && evt?.GetPredictedTouches(touch) is { Length: > 0 } predicted)
+        }
+        else
+        {
+            var loc = touchType == IosInputMapping.TouchTypePencil
+                ? touch.GetPreciseLocation(view)
+                : touch.LocationInView(view);
+            if (IosInputMapping.TryCreateTouchEvent(
+                phase, touchType, pointerId,
+                (double)loc.X, (double)loc.Y,
+                (double)touch.Force, (double)touch.MaximumPossibleForce,
+                touch.Timestamp, isPredicted: false, out var pe))
             {
-                for (int i = 0; i < predicted.Length; i++)
+                events.OnPointer(pe);
+            }
+        }
+
+        if (phase == IosInputMapping.TouchPhaseMoved
+            && touchType == IosInputMapping.TouchTypePencil
+            && evt?.GetPredictedTouches(touch) is { Length: > 0 } predicted)
+        {
+            for (int i = 0; i < predicted.Length; i++)
+            {
+                var sample = predicted[i];
+                var loc = sample.LocationInView(view);
+                if (IosInputMapping.TryCreateTouchEvent(
+                    phase, touchType, pointerId,
+                    (double)loc.X, (double)loc.Y,
+                    (double)sample.Force, (double)sample.MaximumPossibleForce,
+                    sample.Timestamp, isPredicted: true, out var pe))
                 {
-                    var sample = predicted[i];
-                    var loc = sample.LocationInView(view);
-                    if (IosInputMapping.TryCreateTouchEvent(
-                        phase, touchType, pointerId,
-                        (double)loc.X, (double)loc.Y,
-                        (double)sample.Force, (double)sample.MaximumPossibleForce,
-                        sample.Timestamp, isPredicted: true, out var pe))
-                    {
-                        events.OnPointer(pe);
-                    }
+                    events.OnPointer(pe);
                 }
             }
-
-            if (phase is IosInputMapping.TouchPhaseEnded or IosInputMapping.TouchPhaseCancelled)
-                state.Remove(touch);
         }
+
+        if (phase is IosInputMapping.TouchPhaseEnded or IosInputMapping.TouchPhaseCancelled)
+            state.Remove(touch);
     }
 
     public static bool DispatchPresses(IosWindow window, NSSet<UIPress> presses, bool isDown)

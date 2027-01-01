@@ -30,14 +30,18 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
     AccessibilitySnapshot? _snapshot;
     View? _host;
     AccessibilityManager? _manager;
+    TouchExplorationListener? _touchExplorationListener;
+    bool _touchExplorationEnabled;
 
     internal AccessibilitySnapshot? Snapshot => _snapshot;
     internal IReadOnlyDictionary<string, AccessibilityNodeSnapshot> NodesById => _nodesById;
     internal int AccessibilityFocusedVirtualId => _accessibilityFocusedVirtualId;
 
-    internal AccessibilitySnapshot? EnsureSnapshot()
+    internal AccessibilitySnapshot? EnsureSnapshot(bool refreshWhenPaused = false)
     {
-        if (_snapshot is not null) return _snapshot;
+        // 非读屏态（NeedsUpdates == false）暂停了逐帧主动推送；
+        // 当长截屏 / UIAutomator / 外部辅助工具按需查询根节点或搜索时，实时拉取最新快照而不开启高频推送。
+        if (_snapshot is not null && (!refreshWhenPaused || NeedsUpdates)) return _snapshot;
         var built = SnapshotFactory?.Invoke();
         if (built is not null) Update(built);
         return _snapshot;
@@ -48,11 +52,52 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
 
     internal void AttachHost(View host)
     {
+        DetachHost();
         _host = host;
         _manager = host.Context?.GetSystemService(Context.AccessibilityService) as AccessibilityManager;
+        if (_manager is not null)
+        {
+            _touchExplorationEnabled = _manager.IsTouchExplorationEnabled;
+            _touchExplorationListener = new TouchExplorationListener(this);
+            _manager.AddTouchExplorationStateChangeListener(_touchExplorationListener);
+        }
+        else
+        {
+            _touchExplorationEnabled = false;
+        }
     }
 
-    public override bool NeedsUpdates => _manager is null || _manager.IsEnabled;
+    internal void DetachHost()
+    {
+        if (_manager is not null && _touchExplorationListener is not null)
+        {
+            try { _manager.RemoveTouchExplorationStateChangeListener(_touchExplorationListener); }
+            catch { }
+        }
+        _touchExplorationListener?.Dispose();
+        _touchExplorationListener = null;
+        _touchExplorationEnabled = false;
+        _host = null;
+        _manager = null;
+    }
+
+    void OnTouchExplorationStateChanged(bool enabled)
+    {
+        _touchExplorationEnabled = enabled;
+        if (!enabled)
+        {
+            _accessibilityFocusedVirtualId = AccessibilityNodeProvider.HostViewId;
+            _hoveredVirtualId = AccessibilityNodeProvider.HostViewId;
+        }
+    }
+
+    /// <summary>
+    /// 仅在 TalkBack / 触摸浏览真正开启时主动跟随渲染帧推送语义树更新（与 iOS VoiceOver 语义一致）：
+    /// 国产 ROM（如小米长截屏、密码填充等）会令 <c>AccessibilityManager.IsEnabled</c> 常驻为 true，
+    /// 若据此推送会导致滚动每 50ms 重建整棵语义树并向系统发送 Binder 事件造成严重掉帧；
+    /// 非读屏辅助工具实际拉取节点时仍可通过 <see cref="EnsureSnapshot"/> 按需获取最新快照。
+    /// </summary>
+    public override bool NeedsUpdates => _touchExplorationEnabled;
 
     public override void Update(AccessibilitySnapshot snapshot)
     {
@@ -110,7 +155,7 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
         }
         _seenIds.Clear();
 
-        if (versionChanged && _host is not null && (_manager?.IsEnabled ?? false))
+        if (versionChanged && _host is not null && _touchExplorationEnabled)
             SendHostEvent(EventTypes.WindowContentChanged);
     }
 
@@ -146,7 +191,7 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
 
     internal bool DispatchExploreByTouchHover(MotionEvent e, double density)
     {
-        if (_manager is null || !_manager.IsEnabled || !_manager.IsTouchExplorationEnabled)
+        if (!_touchExplorationEnabled)
             return false;
 
         var snapshot = EnsureSnapshot();
@@ -239,6 +284,13 @@ public sealed class AndroidAccessibilityBridge : AccessibilityBridge
         ev.SetSource(_host, virtualViewId);
         parent.RequestSendAccessibilityEvent(_host, ev);
     }
+
+    sealed class TouchExplorationListener : Java.Lang.Object, AccessibilityManager.ITouchExplorationStateChangeListener
+    {
+        readonly AndroidAccessibilityBridge _owner;
+        public TouchExplorationListener(AndroidAccessibilityBridge owner) => _owner = owner;
+        public void OnTouchExplorationStateChanged(bool enabled) => _owner.OnTouchExplorationStateChanged(enabled);
+    }
 }
 
 /// <summary>把 <see cref="AndroidAccessibilityBridge"/> 暴露给 Android TalkBack 的 <see cref="AccessibilityNodeProvider"/>。</summary>
@@ -258,7 +310,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
 
     public override AccessibilityNodeInfo? CreateAccessibilityNodeInfo(int virtualViewId)
     {
-        var snapshot = _bridge.EnsureSnapshot();
+        var snapshot = _bridge.EnsureSnapshot(refreshWhenPaused: virtualViewId == HostViewId);
         if (snapshot is null) return null;
 
         if (virtualViewId == HostViewId)
@@ -409,7 +461,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
     public override IList<AccessibilityNodeInfo> FindAccessibilityNodeInfosByText(string? text, int virtualViewId)
     {
         var results = new List<AccessibilityNodeInfo>();
-        var snapshot = _bridge.EnsureSnapshot();
+        var snapshot = _bridge.EnsureSnapshot(refreshWhenPaused: true);
         if (snapshot is null) return results;
         string? root = snapshot.RootId;
         if (virtualViewId != HostViewId && !_bridge.TryGetNodeId(virtualViewId, out root)) return results;
@@ -423,7 +475,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
 
     public override AccessibilityNodeInfo? FindFocus(NodeFocus focus)
     {
-        var snapshot = _bridge.EnsureSnapshot();
+        var snapshot = _bridge.EnsureSnapshot(refreshWhenPaused: true);
         if (snapshot is null) return null;
 
         if (focus == NodeFocus.Accessibility)

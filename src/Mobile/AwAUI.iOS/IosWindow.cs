@@ -4,6 +4,7 @@ using AwAUI.Graphics;
 using AwAUI.Mobile;
 using AwAUI.Platform;
 using CoreAnimation;
+using CoreFoundation;
 using CoreGraphics;
 using Foundation;
 using ObjCRuntime;
@@ -207,6 +208,9 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
     [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
     static extern void ObjCMsgSendVoid(IntPtr receiver, IntPtr selector);
 
+    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]
+    internal static extern void ObjCMsgSendVoidPtr(IntPtr receiver, IntPtr selector, IntPtr arg);
+
     static UIVisualEffect? TryCreateVisualEffect(WindowBackdrop backdrop, int blurStyle)
     {
         if (IosInputMapping.PrefersLiquidGlass(backdrop))
@@ -357,6 +361,17 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
         }
     }
 
+    internal int MaxScreenFramesPerSecond
+    {
+        get
+        {
+#pragma warning disable CA1422
+            var screen = _uiWindow.WindowScene?.Screen ?? _uiWindow.Screen ?? UIScreen.MainScreen;
+#pragma warning restore CA1422
+            return screen is not null ? (int)Math.Clamp((long)screen.MaximumFramesPerSecond, 60, 240) : 60;
+        }
+    }
+
     internal void DispatchFrame(double timestampSeconds) =>
         Events?.OnFrame(TimeSpan.FromSeconds(timestampSeconds));
 
@@ -385,13 +400,14 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
     readonly IosWindow _owner;
     readonly UIView _view;
     readonly CAMetalLayer _metalLayer;
+    CGColorSpace? _srgbColorSpace;
     Bitmap? _framebuffer;
-    CGColorSpace? _deviceRgb;
 
     public IosSurface(IosWindow owner, UIView view)
     {
         _owner = owner;
         _view = view;
+        _srgbColorSpace = CGColorSpace.CreateSrgb();
         _metalLayer = new CAMetalLayer
         {
             Frame = view.Bounds,
@@ -399,6 +415,9 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
             Opaque = !owner.TransparentBackground,
             AllowsNextDrawableTimeout = true,
         };
+        // 与 macOS / 软件路径一致声明 sRGB，避免 Display P3 屏幕将 sRGB 内容过饱和解释
+        if (_srgbColorSpace is not null)
+            IosWindow.ObjCMsgSendVoidPtr(_metalLayer.Handle, Selector.GetHandle("setColorspace:"), _srgbColorSpace.Handle);
         view.Layer.AddSublayer(_metalLayer);
     }
 
@@ -442,7 +461,7 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
         int byteCount = bitmap.RowBytes * bitmap.Size.Height;
         using var data = NSData.FromBytes(bitmap.Address, (nuint)byteCount);
         using var provider = new CGDataProvider(data);
-        var colorSpace = _deviceRgb ??= CGColorSpace.CreateDeviceRGB();
+        var colorSpace = _srgbColorSpace ??= CGColorSpace.CreateSrgb() ?? CGColorSpace.CreateDeviceRGB();
         using var image = new CGImage(
             bitmap.Size.Width,
             bitmap.Size.Height,
@@ -467,8 +486,8 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
         _metalLayer.Dispose();
         _framebuffer?.Dispose();
         _framebuffer = null;
-        _deviceRgb?.Dispose();
-        _deviceRgb = null;
+        _srgbColorSpace?.Dispose();
+        _srgbColorSpace = null;
     }
 
     sealed class LockedFramebuffer : ILockedFramebuffer
@@ -829,15 +848,24 @@ internal sealed partial class AwAUIView : UIView, IUIKeyInput, IUIAccessibilityC
     }
 }
 
-/// <summary>基于 <see cref="CADisplayLink"/> 的 iOS 帧钟（支持 ProMotion 120Hz 连续帧节拍与跨线程安全调用）。</summary>
+/// <summary>
+/// 基于 <see cref="CADisplayLink"/> 的 iOS 帧钟：支持 ProMotion 120Hz 动态帧率投票（<see cref="FrameRateVote"/>）、
+/// 目标呈现时间戳（<see cref="CADisplayLink.TargetTimestamp"/>）、静止期 GC 晋升（<see cref="IdleCollection"/>）与跨线程安全调用。
+/// </summary>
 internal sealed class IosFrameClock : NSObject
 {
     readonly IosWindow _owner;
     readonly Action _requestAction;
     readonly Action _pauseAction;
     readonly Action _stopAction;
-    CADisplayLink? _displayLink;
+    readonly Action _idleCheckAction;
     readonly AwAUI.Mobile.MobileFrameDemand _demand = new();
+    readonly AwAUI.Mobile.FrameRateVote _frameRate = new();
+    readonly AwAUI.Mobile.IdleCollection _idleCollection = new();
+    CADisplayLink? _displayLink;
+    long _lastFrameNanos;
+    double _minNextTargetTimestamp;
+    bool _idleCheckPending;
     bool _running;
     volatile bool _stopped;
     int _idleFrames;
@@ -848,6 +876,7 @@ internal sealed class IosFrameClock : NSObject
         _requestAction = RequestOnMain;
         _pauseAction = PauseOnMain;
         _stopAction = StopOnMain;
+        _idleCheckAction = CheckIdleOnMain;
     }
 
     public void Request()
@@ -866,19 +895,23 @@ internal sealed class IosFrameClock : NSObject
         if (_displayLink is null)
         {
             _displayLink = CADisplayLink.Create(OnDisplayLink);
-            if (OperatingSystem.IsIOSVersionAtLeast(15))
-            {
-                _displayLink.PreferredFrameRateRange = new CAFrameRateRange
-                {
-                    Minimum = 60,
-                    Maximum = 120,
-                    Preferred = 120,
-                };
-            }
+            ApplyFrameRateRange(_displayLink, highRefresh: _frameRate.Raised);
             _displayLink.AddToRunLoop(NSRunLoop.Main, NSRunLoopMode.Common);
         }
         else _displayLink.Paused = false;
         _running = true;
+    }
+
+    void ApplyFrameRateRange(CADisplayLink link, bool highRefresh)
+    {
+        if (!OperatingSystem.IsIOSVersionAtLeast(15)) return;
+        var (min, max, preferred) = IosInputMapping.ResolvePreferredFrameRateRange(highRefresh, _owner.MaxScreenFramesPerSecond);
+        link.PreferredFrameRateRange = new CAFrameRateRange
+        {
+            Minimum = min,
+            Maximum = max,
+            Preferred = preferred,
+        };
     }
 
     public void Resume() => _demand.Resume();
@@ -896,6 +929,7 @@ internal sealed class IosFrameClock : NSObject
     {
         if (_demand.Requested) return;
         _idleFrames = 0;
+        _minNextTargetTimestamp = 0;
         if (_running && _displayLink is not null) _displayLink.Paused = true;
         _running = false;
     }
@@ -914,6 +948,8 @@ internal sealed class IosFrameClock : NSObject
     {
         _running = false;
         _idleFrames = 0;
+        _minNextTargetTimestamp = 0;
+        _frameRate.Reset();
         _displayLink?.Invalidate();
         _displayLink?.Dispose();
         _displayLink = null;
@@ -923,14 +959,63 @@ internal sealed class IosFrameClock : NSObject
     {
         var link = _displayLink;
         if (link is null || _stopped) return;
+        if (!_demand.Requested)
+        {
+            if (++_idleFrames >= 2) PauseOnMain();
+            return;
+        }
+        double targetTs = link.TargetTimestamp;
+        if (IosInputMapping.ShouldCoalesceDisplayLinkTick(targetTs, _minNextTargetTimestamp))
+        {
+            _idleFrames = 0;
+            return;
+        }
         if (_demand.TryConsume())
         {
             _idleFrames = 0;
+            // 使用 TargetTimestamp（下一拍预计上屏时刻，与 macOS 一致），不可用时回退 Timestamp
+            double ts = targetTs > 0 ? targetTs : link.Timestamp;
+            long nowNanos = (long)(ts * 1_000_000_000.0);
+            _lastFrameNanos = nowNanos;
+            if (_frameRate.OnFrame(nowNanos))
+                ApplyFrameRateRange(link, highRefresh: true);
+            ScheduleIdleCheck();
             using var pool = new NSAutoreleasePool();
-            _owner.DispatchFrame(link.Timestamp);
+            _owner.DispatchFrame(ts);
+            if (targetTs > 0)
+                _minNextTargetTimestamp = IosInputMapping.ComputeMinNextTargetTimestamp(targetTs, link.Timestamp, CACurrentMediaTime());
             return;
         }
         if (++_idleFrames >= 2) PauseOnMain();
+    }
+
+    // 有帧时每秒至多检查一次，静止后撤销高刷投票并趁机晋升存活对象，避免滚动中途触发 Gen1/Gen2 GC 停顿；静止后无定时唤醒。
+    void ScheduleIdleCheck()
+    {
+        if (_idleCheckPending || _stopped) return;
+        _idleCheckPending = true;
+        DispatchQueue.MainQueue.DispatchAfter(
+            new DispatchTime(DispatchTime.Now, AwAUI.Mobile.FrameRateVote.IdleNanos),
+            _idleCheckAction);
+    }
+
+    [DllImport("/System/Library/Frameworks/QuartzCore.framework/QuartzCore")]
+    static extern double CACurrentMediaTime();
+
+    void CheckIdleOnMain()
+    {
+        _idleCheckPending = false;
+        if (_stopped) return;
+        long nowNanos = (long)(CACurrentMediaTime() * 1_000_000_000.0);
+        if (_frameRate.OnIdleCheck(nowNanos) && _displayLink is not null)
+            ApplyFrameRateRange(_displayLink, highRefresh: false);
+        if (nowNanos - _lastFrameNanos < AwAUI.Mobile.FrameRateVote.IdleNanos)
+        {
+            ScheduleIdleCheck();
+            return;
+        }
+        for (int i = _idleCollection.OnIdle(GC.GetTotalAllocatedBytes(precise: false)); i > 0; i--)
+            GC.Collect(1, GCCollectionMode.Forced, blocking: true);
     }
 
     protected override void Dispose(bool disposing)

@@ -978,7 +978,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     /// 立即执行一帧：Build → Style → Layout → Paint，若有新内容则光栅化到窗口。平台帧时钟经 <see cref="IWindowEvents.OnFrame"/> 调用它；
     /// 测试与无窗口渲染也可以直接调用。启用 DevTools 渲染慢放或暂停时，遵循当前帧节流/步进配置。
     /// </summary>
-    public void RunFrame() => RunPacedFrame(CurrentTimestamp());
+    public void RunFrame() => RunPacedFrame(CurrentTimestamp(), fromVSync: false);
 
     // ------------------------------------------------------------ DevTools 渲染慢放与单帧步进（#347）
 
@@ -1056,12 +1056,12 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         RequestFrame();
     }
 
-    void RunPacedFrame(TimeSpan timestamp)
+    void RunPacedFrame(TimeSpan timestamp, bool fromVSync = true)
     {
         if (_disposed) return;
         if (!_framePacingPaused && _slowMotionFps is null)
         {
-            RunFrameCore(timestamp);
+            RunFrameCore(timestamp, fromVSync: fromVSync);
             return;
         }
 
@@ -1076,7 +1076,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         }
         else if (_framePacingPaused)
         {
-            if (redrawPanel) RunFrameCore(timestamp, internalRedrawOnly: true);
+            if (redrawPanel) RunFrameCore(timestamp, internalRedrawOnly: true, fromVSync: false);
             return;
         }
         else if (_slowMotionFps is { } fps && _lastPacedFrameTicks >= 0)
@@ -1086,14 +1086,14 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
             if (remaining > 0)
             {
                 SchedulePacedFrameWake(remaining);
-                if (redrawPanel) RunFrameCore(timestamp, internalRedrawOnly: true);
+                if (redrawPanel) RunFrameCore(timestamp, internalRedrawOnly: true, fromVSync: false);
                 return;
             }
         }
 
         _lastPacedFrameTicks = now;
         CancelPacedFrameTimer();
-        RunFrameCore(timestamp);
+        RunFrameCore(timestamp, fromVSync: fromVSync);
         if (_pendingStepFrames > 0) RequestFrame();
     }
 
@@ -1102,7 +1102,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     internal void PresentDebugFrame()
     {
         _needsPresent = true;
-        RunFrameCore(CurrentTimestamp());
+        RunFrameCore(CurrentTimestamp(), fromVSync: false);
     }
 
     internal string CurrentDebugTheme
@@ -1163,7 +1163,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         return elapsedSeconds > 0 ? TimeSpan.FromSeconds(elapsedSeconds) : TimeSpan.Zero;
     }
 
-    void RunFrameCore(TimeSpan timestamp, bool internalRedrawOnly = false)
+    void RunFrameCore(TimeSpan timestamp, bool internalRedrawOnly = false, bool fromVSync = false)
     {
         if (_disposed) return;
         if (_inRunFrame || _targetBusy)
@@ -1175,6 +1175,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         }
         _inRunFrame = true;
         bool ranRootFrame = false;
+        if (fromVSync && !internalRedrawOnly) Root.BeginVSyncFrame(timestamp);
         try
         {
             long sw = Stopwatch.GetTimestamp();
@@ -1335,6 +1336,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         }
         finally
         {
+            if (fromVSync && !internalRedrawOnly) Root.EndVSyncFrame();
             _inRunFrame = false;
             bool needFollowUp = _pendingTargetSize.HasValue || _reentrantFrameRequested || (!ranRootFrame && _frameRequestSuppressed);
             _reentrantFrameRequested = false;
@@ -1721,7 +1723,7 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
     // 未挂载时也会录制窗口底色。挂载后是否留白由应用决定，实际提交仍由 PreparePresent / OnPresented 确认。
     bool IWindowEvents.CanPresentInitialFrameEarly => Root.RootNode is not null;
 
-    void IWindowEvents.OnFrame(TimeSpan timestamp) => RunPacedFrame(timestamp);
+    void IWindowEvents.OnFrame(TimeSpan timestamp) => RunPacedFrame(timestamp, fromVSync: true);
 
     void IWindowEvents.OnResized(Size clientSize, double scale)
     {

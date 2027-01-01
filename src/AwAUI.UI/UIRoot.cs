@@ -284,6 +284,10 @@ public sealed class UIRoot
     /// <summary>帧开始：执行 <see cref="UIClock.ScheduleFrame"/> 登记的回调。</summary>
     internal void RunFrameCallbacks() => (_clock as FrameUIClock)?.RunFrameCallbacks();
 
+    internal void BeginVSyncFrame(TimeSpan platformTimestamp) => (_clock as FrameUIClock)?.BeginVSyncFrame(platformTimestamp);
+
+    internal void EndVSyncFrame() => (_clock as FrameUIClock)?.EndVSyncFrame();
+
     internal bool HasPendingFrameCallbacks => _clock is FrameUIClock { HasPending: true };
 
     internal MotionEngine Motion => _motion ??= new MotionEngine(this);

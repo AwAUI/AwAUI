@@ -408,6 +408,56 @@ public static class IosInputMapping
     public static bool PrefersLiquidGlass(WindowBackdrop backdrop) =>
         backdrop is WindowBackdrop.Glass or WindowBackdrop.Auto;
 
+    // ------------------------------------------------------------ ProMotion 动态帧率档位映射
+
+    /// <summary>
+    /// 根据是否处于连续出帧状态及屏幕最高刷新率计算 <c>CADisplayLink.PreferredFrameRateRange</c>：
+    /// 连续滚动/动画时请求高刷（ProMotion 屏 80–120Hz，期望 120Hz）；
+    /// 零星单帧（如光标闪烁、低频状态刷新）维持 30–60Hz 档位，降低 ProMotion 频繁拉升带来的功耗与热降频。
+    /// </summary>
+    public static (float Minimum, float Maximum, float Preferred) ResolvePreferredFrameRateRange(bool highRefresh, int maxScreenHz)
+    {
+        int cap = maxScreenHz > 0 ? Math.Clamp(maxScreenHz, 60, 240) : 60;
+        if (!highRefresh)
+            return (30f, Math.Min(60f, cap), Math.Min(60f, cap));
+        if (cap >= 90)
+            return (80f, cap, cap);
+        return (60f, cap, cap);
+    }
+
+    /// <summary>
+    /// 判断本次 <c>CADisplayLink</c> 回调的目标上屏时刻是否已被上一帧占用而应跳过渲染：
+    /// 1) 60Hz→120Hz 切换瞬间可能以相同 <c>TargetTimestamp</c> 连续触发两次，重复提交会把 <c>CAMetalLayer</c> 三缓冲塞满；
+    /// 2) 若上一帧因偶发长帧或 <c>nextDrawable</c> 阻塞错过自身目标上屏窗口，跳过紧接着的 1 个冗余 tick 即可排空多余排队深度，
+    ///    防止主线程永久锁死在每帧 ~8ms 的 <c>nextDrawable</c> 阻塞态。
+    /// </summary>
+    public static bool ShouldCoalesceDisplayLinkTick(double targetTimestamp, double minNextTargetTimestamp) =>
+        targetTimestamp > 0 && minNextTargetTimestamp > 0 && targetTimestamp <= minNextTargetTimestamp;
+
+    /// <summary>
+    /// 计算下一次允许渲染的最小 <c>CADisplayLink.TargetTimestamp</c>。
+    /// 正常按时提交的帧只阻止相同目标拍（+0.5ms 容差）；若提交完成时刻距离目标上屏时刻不足 1.5ms（或已超期），
+    /// 说明该 drawable 将落到下一拍，顺延 1 拍以排空 <c>CAMetalLayer</c> 队列深度。
+    /// </summary>
+    public static double ComputeMinNextTargetTimestamp(
+        double targetTimestamp,
+        double frameStartTimestamp,
+        double frameEndNow)
+    {
+        if (targetTimestamp <= 0) return 0;
+        double minNext = targetTimestamp + 0.0005;
+        double period = targetTimestamp - frameStartTimestamp;
+        if (period is <= 0.001 or > 0.1) return minNext;
+        if (Math.Abs(frameEndNow - targetTimestamp) >= 0.25) return minNext;
+        double lateThreshold = Math.Min(0.0015, period * 0.2);
+        if (frameEndNow >= targetTimestamp - lateThreshold)
+        {
+            double settled = Math.Max(targetTimestamp, frameEndNow);
+            minNext = Math.Max(minNext, settled + period * 1.1);
+        }
+        return minNext;
+    }
+
     // ------------------------------------------------------------ UITextInput 状态同步与坐标换算
 
     /// <summary>

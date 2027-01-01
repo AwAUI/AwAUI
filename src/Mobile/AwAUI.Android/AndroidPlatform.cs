@@ -176,11 +176,16 @@ public sealed class AndroidDispatcher : IDispatcher
 {
     readonly Looper _mainLooper;
     readonly Handler _handler;
+    readonly System.Collections.Concurrent.ConcurrentQueue<Action> _queue = new();
+    readonly Java.Lang.Runnable _drainRunnable;
+    int _scheduled;
 
     public AndroidDispatcher()
     {
         _mainLooper = Looper.MainLooper ?? throw new InvalidOperationException("Main looper is unavailable.");
         _handler = new Handler(_mainLooper);
+        // 复用单一 Java.Lang.Runnable 排空托管队列，避免每次 Post(Action) 创建短命 RunnableImplementor GREF 触发 ART GC Bridge。
+        _drainRunnable = new Java.Lang.Runnable(Drain);
     }
 
     public bool CheckAccess() => Looper.MyLooper() == _mainLooper;
@@ -188,7 +193,18 @@ public sealed class AndroidDispatcher : IDispatcher
     public void Post(Action action)
     {
         if (action is null) throw new ArgumentNullException(nameof(action));
-        _handler.Post(action);
+        _queue.Enqueue(action);
+        if (System.Threading.Interlocked.Exchange(ref _scheduled, 1) == 0)
+            _handler.Post(_drainRunnable);
+    }
+
+    void Drain()
+    {
+        System.Threading.Interlocked.Exchange(ref _scheduled, 0);
+        while (_queue.TryDequeue(out var action))
+            action();
+        if (!_queue.IsEmpty && System.Threading.Interlocked.Exchange(ref _scheduled, 1) == 0)
+            _handler.Post(_drainRunnable);
     }
 }
 
@@ -553,7 +569,7 @@ public sealed class AndroidPlatformSettings : PlatformSettings
             if (ids is null) return false;
             for (int i = 0; i < ids.Length; i++)
             {
-                var device = InputDevice.GetDevice(ids[i]);
+                using var device = InputDevice.GetDevice(ids[i]);
                 if (device is null || device.IsVirtual) continue;
                 var sources = device.Sources;
                 if ((sources & InputSourceType.Mouse) == InputSourceType.Mouse

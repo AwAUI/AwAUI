@@ -260,6 +260,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         _platform.Appearance.PrefersDarkChanged -= OnPrefersDarkChanged;
         _platform.ReducedMotion.PrefersReducedMotionChanged -= OnPrefersReducedMotionChanged;
         _frameClock.Cancel();
+        _accessibility.DetachHost();
         _nativeViewHost.DisposeAll();
         Events?.OnClosed();
         _textMenu.Dispose();
@@ -507,11 +508,13 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         if (raise)
         {
             var display = _view.Display;
-            var current = display?.GetMode();
+            using var current = display?.GetMode();
             if (display?.GetSupportedModes() is not { } modes || current is null) return;
-            foreach (var mode in modes)
+            int w = current.PhysicalWidth, h = current.PhysicalHeight;
+            for (int i = 0; i < modes.Length; i++)
             {
-                if (mode.PhysicalWidth == current.PhysicalWidth && mode.PhysicalHeight == current.PhysicalHeight)
+                using var mode = modes[i];
+                if (mode.PhysicalWidth == w && mode.PhysicalHeight == h)
                     rate = Math.Max(rate, mode.RefreshRate);
             }
         }
@@ -895,9 +898,9 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     readonly int _mainThreadId;
     readonly AwAUI.Mobile.MobileFrameDemand _demand = new();
     readonly Handler? _mainHandler;
-    readonly System.Action _requestAction;
-    readonly System.Action _cancelAction;
-    readonly System.Action _idleCheckAction;
+    readonly Java.Lang.Runnable _requestRunnable;
+    readonly Java.Lang.Runnable _cancelRunnable;
+    readonly Java.Lang.Runnable _idleCheckRunnable;
     readonly AwAUI.Mobile.FrameRateVote _frameRate = new();
     readonly AwAUI.Mobile.IdleCollection _idleCollection = new();
     Choreographer? _choreographer;
@@ -913,16 +916,18 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
         if (Looper.MyLooper() == mainLooper) _mainThreadId = System.Environment.CurrentManagedThreadId;
         _mainHandler = mainLooper is not null ? new Handler(mainLooper) : null;
         _demand.Pause(); // 在首次 SurfaceCreated 之前不能提交。
-        _requestAction = RequestOnMain;
-        _cancelAction = CancelOnMain;
-        _idleCheckAction = CheckIdle;
+        // 复用持久化 Java.Lang.Runnable：Handler.Post(Action) 每次会新建短命 RunnableImplementor GREF，
+        // 在消息队列等待期间若触发 .NET GC 会连带触发 ART Explicit concurrent copying GC（15-22ms 停顿）。
+        _requestRunnable = new Java.Lang.Runnable(RequestOnMain);
+        _cancelRunnable = new Java.Lang.Runnable(CancelOnMain);
+        _idleCheckRunnable = new Java.Lang.Runnable(CheckIdle);
     }
 
     public void Request()
     {
         if (_disposed || !_demand.TryRequest()) return;
         if (System.Environment.CurrentManagedThreadId == _mainThreadId) RequestOnMain();
-        else if (_mainHandler?.Post(_requestAction) != true) _demand.TryConsume();
+        else if (_mainHandler?.Post(_requestRunnable) != true) _demand.TryConsume();
     }
 
     void RequestOnMain()
@@ -957,7 +962,7 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     {
         _demand.Pause();
         if (System.Environment.CurrentManagedThreadId == _mainThreadId) CancelOnMain();
-        else _mainHandler?.Post(_cancelAction);
+        else _mainHandler?.Post(_cancelRunnable);
     }
 
     void CancelOnMain()
@@ -981,7 +986,7 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     void ScheduleIdleCheck()
     {
         if (_idleCheckPending || _mainHandler is null) return;
-        _idleCheckPending = _mainHandler.PostDelayed(_idleCheckAction, AwAUI.Mobile.FrameRateVote.IdleNanos / 1_000_000);
+        _idleCheckPending = _mainHandler.PostDelayed(_idleCheckRunnable, AwAUI.Mobile.FrameRateVote.IdleNanos / 1_000_000);
     }
 
     void CheckIdle()
@@ -1006,8 +1011,14 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
         _disposed = true;
         if (disposing)
         {
+            _mainHandler?.RemoveCallbacks(_requestRunnable);
+            _mainHandler?.RemoveCallbacks(_cancelRunnable);
+            _mainHandler?.RemoveCallbacks(_idleCheckRunnable);
             _choreographer = null;
             _mainHandler?.Dispose();
+            _requestRunnable.Dispose();
+            _cancelRunnable.Dispose();
+            _idleCheckRunnable.Dispose();
         }
         base.Dispose(disposing);
     }

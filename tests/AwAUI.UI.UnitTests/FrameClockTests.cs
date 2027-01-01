@@ -160,4 +160,47 @@ public partial class FrameClockTests
         platform.RunFrame();
         Assert.Equal(["fired"], log);
     }
+
+    [Fact]
+    public void FrameUIClock_anchors_to_continuous_vsync_cadence_and_absorbs_wakeup_jitter()
+    {
+        var root = new UIRoot();
+        var backing = new ManualUIClock();
+        var clock = new FrameUIClock(root, backing);
+
+        // 模拟 120Hz (8.333ms) 连续 VSync，但主线程唤醒墙钟存在 ±2ms 抖动
+        var step = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 120);
+        var vsync = TimeSpan.FromSeconds(1000);
+        backing.Advance(TimeSpan.FromMilliseconds(10));
+
+        clock.BeginVSyncFrame(vsync);
+        var t0 = clock.Now;
+        clock.EndVSyncFrame();
+
+        // 第 2 帧墙钟晚唤醒 2ms，但 VSync 严格前进 1/120s
+        backing.Advance(step + TimeSpan.FromMilliseconds(2));
+        vsync += step;
+        clock.BeginVSyncFrame(vsync);
+        var t1 = clock.Now;
+        clock.EndVSyncFrame();
+        Assert.Equal(step, t1 - t0);
+
+        // 第 3 帧墙钟提前追回 2ms，VSync 仍严格前进 1/120s
+        backing.Advance(step - TimeSpan.FromMilliseconds(2));
+        vsync += step;
+        clock.BeginVSyncFrame(vsync);
+        var t2 = clock.Now;
+        clock.EndVSyncFrame();
+        Assert.Equal(step, t2 - t1);
+
+        // 帧外读取仍保持单调不减，停顿 200ms 后自动重锚定到系统时钟
+        backing.Advance(TimeSpan.FromMilliseconds(200));
+        var outside = clock.Now;
+        Assert.True(outside >= t2);
+        vsync += TimeSpan.FromMilliseconds(200);
+        clock.BeginVSyncFrame(vsync);
+        var reanchored = clock.Now;
+        clock.EndVSyncFrame();
+        Assert.True(reanchored >= outside);
+    }
 }

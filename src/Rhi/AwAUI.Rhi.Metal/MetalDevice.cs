@@ -228,7 +228,31 @@ public sealed class MetalDevice : GpuDevice
             try
             {
                 if (!ComputeSolidEnabled || GetComputeSolidPipeline() == IntPtr.Zero)
+                {
                     _ = Pipeline(primaryKind, GpuBlendState.PremultipliedOver, GpuTextureFormat.Bgra8Unorm);
+                    // iOS 120Hz 滚动与切页对首次 PSO 编译停顿（5–30ms）极其敏感：
+                    // 在首帧主管线之后于后台线程预热常用 2D / 离屏层 / 滤镜 / 片上混合管线。
+#if NET8_0_OR_GREATER
+                    bool warmCommonIos = OperatingSystem.IsIOS();
+#else
+                    bool warmCommonIos = RuntimeInformation.IsOSPlatform(OSPlatform.Create("IOS"));
+#endif
+                    if (warmCommonIos)
+                    {
+                        if (hasSpecialized && primaryKind != GpuPipelineKind.QuadFast)
+                            _ = Pipeline(GpuPipelineKind.QuadFast, GpuBlendState.PremultipliedOver, GpuTextureFormat.Bgra8Unorm);
+                        if (hasSpecialized)
+                        {
+                            _ = Pipeline(GpuPipelineKind.QuadFast, GpuBlendState.Replace, GpuTextureFormat.Bgra8Unorm);
+                            _ = Pipeline(GpuPipelineKind.QuadFast, GpuBlendState.PremultipliedOver, GpuTextureFormat.Rgba8Unorm);
+                            _ = Pipeline(GpuPipelineKind.QuadFilter, GpuBlendState.Replace, GpuTextureFormat.Rgba8Unorm);
+                        }
+                        if (primaryKind != GpuPipelineKind.Quad)
+                            _ = Pipeline(GpuPipelineKind.Quad, GpuBlendState.PremultipliedOver, GpuTextureFormat.Bgra8Unorm);
+                        if (_fragmentFbFetchFunction != IntPtr.Zero)
+                            _ = Pipeline(GpuPipelineKind.QuadFramebufferFetch, GpuBlendState.Replace, GpuTextureFormat.Bgra8Unorm);
+                    }
+                }
             }
             catch { }
         });
@@ -831,7 +855,8 @@ public sealed class MetalDevice : GpuDevice
     public override void TrimMemory(bool aggressive = false)
     {
         if (_disposed) return;
-        DrainCompletedFrames(waitForAll: aggressive);
+        // 进入后台或显式裁剪内存时总是排空在途 GPU 命令缓冲，防止 iOS 挂起期间在途命令被系统以 NotPermitted 终止。
+        DrainCompletedFrames(waitForAll: true);
         if (aggressive)
         {
             if (_freeChunks.Count > 0)
@@ -871,8 +896,9 @@ public sealed class MetalDevice : GpuDevice
 
     void OnDeviceLostIfNeeded(MetalSubmission s)
     {
-        // 命令缓冲出错多半意味着 GPU 重置或设备移除：通知上层重建资源
-        if (s.ErrorMessage is not null) OnDeviceLost();
+        // 命令缓冲出错多半意味着 GPU 重置或设备移除：通知上层重建资源。
+        // 但 iOS 切后台瞬间被系统拒绝的 MTLCommandBufferErrorNotPermitted 属于瞬时失败，GPU 设备本身仍健康，不应永久退回软件渲染。
+        if (s.ErrorMessage is not null && !s.IsTransientFailure) OnDeviceLost();
     }
 
     internal void Track(MetalSubmission submission) => _inFlight.Enqueue(submission);
@@ -884,10 +910,10 @@ public sealed class MetalDevice : GpuDevice
     internal void SimulateDeviceLoss() => OnDeviceLost();
 
     /// <summary>
-    /// 测试用：向在途提交队列压入一条已完成且报错的提交，使下一次 <see cref="BeginCommands"/> 回收时同步触发 <see cref="GpuDevice.DeviceLost"/>。
+    /// 测试用：向在途提交队列压入一条已完成且报错的提交，使下一次 <see cref="BeginCommands"/> 回收时同步触发 <see cref="GpuDevice.DeviceLost"/>（非瞬时失败）。
     /// </summary>
-    internal void EnqueueFailedSubmissionForTest(string errorMessage = "Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory)") =>
-        _inFlight.Enqueue(MetalSubmission.CreateFailedForTest(_nextSubmissionSerial++, errorMessage));
+    internal void EnqueueFailedSubmissionForTest(string errorMessage = "Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory)", bool transient = false) =>
+        _inFlight.Enqueue(MetalSubmission.CreateFailedForTest(_nextSubmissionSerial++, errorMessage, transient));
 
     /// <summary>
     /// 租用至少 <paramref name="minSize"/> 字节的上传块：复用能装下的最小空闲块，没有时新建
@@ -1088,11 +1114,26 @@ public sealed class MetalDevice : GpuDevice
                     SendVoid(a0, Sel("setDestinationAlphaBlendFactor:"), Mtl.BlendFactorOneMinusSource1Alpha);
                 }
                 IntPtr error = IntPtr.Zero;
+                bool archiveHit = false;
                 using (AutoreleasePool.Push())
                 {
                     if (_binaryArchiveArray != IntPtr.Zero)
+                    {
                         SendVoid(desc, Sel("setBinaryArchives:"), _binaryArchiveArray);
-                    p = Send(_device, Sel("newRenderPipelineStateWithDescriptor:error:"), desc, (IntPtr)(&error));
+                        if (_binaryArchiveLoadedFromDisk)
+                        {
+                            // 先以 FailOnBinaryArchiveMiss 查盘上归档：命中时跳过后续归档追加与磁盘重写；
+                            // 未命中则说明是后续版本/新页面首次遇到的 PSO，正常编译后后台增量写入归档，避免每次重启重复编译掉帧。
+                            p = Send(_device, Sel("newRenderPipelineStateWithDescriptor:options:reflection:error:"),
+                                desc, Mtl.PipelineOptionFailOnBinaryArchiveMiss, IntPtr.Zero, (IntPtr)(&error));
+                            archiveHit = p != IntPtr.Zero;
+                        }
+                    }
+                    if (p == IntPtr.Zero)
+                    {
+                        error = IntPtr.Zero;
+                        p = Send(_device, Sel("newRenderPipelineStateWithDescriptor:error:"), desc, (IntPtr)(&error));
+                    }
                     if (p == IntPtr.Zero && _binaryArchiveArray != IntPtr.Zero)
                     {
                         // 归档与驱动版本不兼容时回退无归档编译
@@ -1102,7 +1143,7 @@ public sealed class MetalDevice : GpuDevice
                     }
                     if (p == IntPtr.Zero)
                         throw new GpuException($"Could not create the {kind} pipeline: " + (ErrorDescription(error) ?? "unknown error"));
-                    if (_binaryArchive != IntPtr.Zero && _binaryArchivePath is not null && !_binaryArchiveLoadedFromDisk)
+                    if (!archiveHit && _binaryArchive != IntPtr.Zero && _binaryArchivePath is not null)
                     {
                         TryPersistPipelineToArchive(desc);
                     }
@@ -1120,50 +1161,63 @@ public sealed class MetalDevice : GpuDevice
 
     void TryPersistPipelineToArchive(IntPtr desc)
     {
-        IntPtr retainedArchive = IntPtr.Zero;
         string? archivePath = _binaryArchivePath;
-        if (archivePath is null) return;
+        if (archivePath is null || _binaryArchive == IntPtr.Zero) return;
 
-        lock (s_binaryArchiveLock)
+        // 复制描述符并在后台线程池完成 addRenderPipelineFunctionsWithDescriptor + serializeToURL，
+        // 避免在主线程渲染通道内同步提取归档函数导致 120Hz 掉帧。
+        IntPtr descCopy = Send(desc, Sel("copy"));
+        if (descCopy == IntPtr.Zero) return;
+        SendVoid(descCopy, Sel("setBinaryArchives:"), IntPtr.Zero);
+        IntPtr retainedArchive = Retain(_binaryArchive);
+
+        ThreadPool.UnsafeQueueUserWorkItem(static state =>
         {
+            var (dev, archive, copy, path) = ((MetalDevice, IntPtr, IntPtr, string))state!;
             try
             {
-                SendVoid(desc, Sel("setBinaryArchives:"), IntPtr.Zero);
-                IntPtr err = IntPtr.Zero;
-                unsafe
-                {
-                    if (SendByte(_binaryArchive, Sel("addRenderPipelineFunctionsWithDescriptor:error:"), desc, (IntPtr)(&err)) == 0)
-                        return;
-                }
-                _binaryArchiveDirty = true;
-                if (!_binaryArchiveFlushQueued)
-                {
-                    _binaryArchiveFlushQueued = true;
-                    retainedArchive = Retain(_binaryArchive);
-                }
+                dev.AddAndFlushBinaryArchiveCore(archive, copy, path);
             }
-            catch
+            finally
             {
-                return;
+                using (AutoreleasePool.Push())
+                {
+                    Release(copy);
+                    Release(archive);
+                }
             }
-        }
+        }, (this, retainedArchive, descCopy, archivePath));
+    }
 
-        if (retainedArchive != IntPtr.Zero)
+    void AddAndFlushBinaryArchiveCore(IntPtr archive, IntPtr descCopy, string archivePath)
+    {
+        bool shouldFlush = false;
+        lock (s_binaryArchiveLock)
         {
-            ThreadPool.UnsafeQueueUserWorkItem(static state =>
+            using (AutoreleasePool.Push())
             {
-                var (dev, archive, path) = ((MetalDevice, IntPtr, string))state!;
                 try
                 {
-                    dev.FlushBinaryArchiveCore(archive, path);
+                    IntPtr err = IntPtr.Zero;
+                    unsafe
+                    {
+                        if (SendByte(archive, Sel("addRenderPipelineFunctionsWithDescriptor:error:"), descCopy, (IntPtr)(&err)) == 0)
+                            return;
+                    }
+                    _binaryArchiveDirty = true;
+                    if (!_binaryArchiveFlushQueued)
+                    {
+                        _binaryArchiveFlushQueued = true;
+                        shouldFlush = true;
+                    }
                 }
-                finally
+                catch
                 {
-                    using (AutoreleasePool.Push())
-                        Release(archive);
+                    return;
                 }
-            }, (this, retainedArchive, archivePath));
+            }
         }
+        if (shouldFlush) FlushBinaryArchiveCore(archive, archivePath);
     }
 
     void FlushBinaryArchiveCore(IntPtr archive, string archivePath)

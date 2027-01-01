@@ -190,7 +190,7 @@ internal sealed class FrameEncoder : IDisposable
             RenderPasses++;
             pass.SetBuffer(GpuQuadUniforms.InstanceSlot, instance);
             pass.SetBuffer(GpuQuadUniforms.ClipShapeSlot, instance);
-            pass.SetPipeline(GpuPipelineKind.Quad, GpuBlendState.Replace);
+            pass.SetPipeline(_device.Capabilities.SupportsSpecializedPipelines ? GpuPipelineKind.QuadFast : GpuPipelineKind.Quad, GpuBlendState.Replace);
             pass.SetTexture(GpuQuadUniforms.CoverageTextureSlot, source);
             pass.SetTexture(GpuQuadUniforms.GradientTextureSlot, placeholder);
             pass.SetTexture(GpuQuadUniforms.ClipTextureSlot, placeholder);

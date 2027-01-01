@@ -9,12 +9,64 @@ namespace AwAUI.UI;
 /// </summary>
 internal sealed class FrameUIClock(UIRoot root, UIClock system) : UIClock
 {
+    static readonly TimeSpan MaxContinuousVSyncGap = TimeSpan.FromMilliseconds(50);
+    static readonly TimeSpan MaxVSyncDrift = TimeSpan.FromMilliseconds(50);
+
     readonly UIRoot _root = root;
     readonly UIClock _system = system;
     List<Entry> _pending = new();
     List<Entry> _running = new();
+    bool _hasFrameNow;
+    TimeSpan _frameNow;
+    bool _hasLastVSync;
+    TimeSpan _lastVSync;
+    TimeSpan _lastReportedNow;
 
-    public override TimeSpan Now => _system.Now;
+    public override TimeSpan Now
+    {
+        get
+        {
+            TimeSpan raw = _hasFrameNow ? _frameNow : _system.Now;
+            if (raw < _lastReportedNow) raw = _lastReportedNow;
+            else _lastReportedNow = raw;
+            return raw;
+        }
+    }
+
+    /// <summary>
+    /// 在平台 VSync 驱动的一帧开始时锚定本帧时间：连续节拍（≤50ms）按平台 VSync 间隔推进，
+    /// 消除主线程 RunLoop 唤醒抖动在 120Hz 滚动/动画中造成的步长不均（Judder），同时保持与系统时钟同原点且单调不减。
+    /// </summary>
+    internal void BeginVSyncFrame(TimeSpan platformTimestamp)
+    {
+        TimeSpan sysNow = _system.Now;
+        if (platformTimestamp > TimeSpan.Zero && _hasLastVSync)
+        {
+            TimeSpan dt = platformTimestamp - _lastVSync;
+            if (dt > TimeSpan.Zero && dt <= MaxContinuousVSyncGap)
+            {
+                TimeSpan candidate = _frameNow + dt;
+                TimeSpan drift = candidate - sysNow;
+                if (drift < TimeSpan.Zero) drift = -drift;
+                if (drift <= MaxVSyncDrift)
+                {
+                    _frameNow = candidate < _lastReportedNow ? _lastReportedNow : candidate;
+                    _lastReportedNow = _frameNow;
+                    _lastVSync = platformTimestamp;
+                    _hasFrameNow = true;
+                    return;
+                }
+            }
+        }
+        _frameNow = sysNow < _lastReportedNow ? _lastReportedNow : sysNow;
+        _lastReportedNow = _frameNow;
+        _lastVSync = platformTimestamp;
+        _hasLastVSync = platformTimestamp > TimeSpan.Zero;
+        _hasFrameNow = true;
+    }
+
+    /// <summary>帧结束：恢复为实时读取系统单调时钟。</summary>
+    internal void EndVSyncFrame() => _hasFrameNow = false;
 
     public override IDisposable Schedule(TimeSpan delay, Action callback) => _system.Schedule(delay, callback);
 

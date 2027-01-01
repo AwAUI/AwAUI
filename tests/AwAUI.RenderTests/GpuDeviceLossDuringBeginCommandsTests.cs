@@ -20,6 +20,7 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
         using var device = new LossOnBeginCommandsDevice();
         using var backend = new GpuRenderBackend(device);
         using var swapchain = new FakeSwapchain(new PixelSize(200, 120));
+        device.SwapchainTexture = swapchain.CurrentTexture;
         using var target = backend.CreateRenderTarget(swapchain, 1.0);
 
         var list = MakeDisplayList();
@@ -61,6 +62,7 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
         using var device = new LossOnBeginCommandsDevice();
         using var backend = new GpuRenderBackend(device);
         using var swapchain = new FakeSwapchain(new PixelSize(200, 120));
+        device.SwapchainTexture = swapchain.CurrentTexture;
         using var target = backend.CreateRenderTarget(swapchain, 1.0);
         var list = MakeDisplayList();
         var options = new RenderOptions(Color.White, damage: new PixelRect(0, 0, 32, 32));
@@ -85,6 +87,30 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
         Assert.False(device.SawDisposedTexture);
     }
 
+    [Fact]
+    public void Full_frame_after_small_damage_skips_surface_copy_on_non_copyable_swapchain()
+    {
+        using var device = new LossOnBeginCommandsDevice(supportsSpecialized: true);
+        using var backend = new GpuRenderBackend(device);
+        using var swapchain = new FakeSwapchain(new PixelSize(200, 120));
+        device.SwapchainTexture = swapchain.CurrentTexture;
+        using var target = backend.CreateRenderTarget(swapchain, 1.0);
+        var list = MakeDisplayList();
+        var smallDamage = new PixelRect(0, 0, 32, 32);
+
+        // 先连续小范围刷新建立 _copy（非 SupportsCopy 交换链每小帧为 2 个 RenderPass：_copy + DrawTexture）
+        for (int i = 0; i < 5; i++)
+            target.Render(list, new RenderOptions(Color.White, damage: smallDamage));
+        Assert.NotEmpty(device.SwapchainReplacePipelines);
+        Assert.All(device.SwapchainReplacePipelines, kind => Assert.Equal(GpuPipelineKind.QuadFast, kind));
+
+        // 紧接着发生全屏滚动/整帧重绘（damage = null）：在非 SupportsCopy 的 Metal 交换链上应直接 1 个 RenderPass 画进交换链，
+        // 不再经过 _copy + 全屏 DrawTexture 的双 Pass。
+        int passesBefore = device.RenderPassCount;
+        target.Render(list, new RenderOptions(Color.White));
+        Assert.Equal(passesBefore + 1, device.RenderPassCount);
+    }
+
     static DisplayList MakeDisplayList()
     {
         using var dc = new DrawingContext();
@@ -93,7 +119,7 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
         return dc.Finish();
     }
 
-    sealed class LossOnBeginCommandsDevice : GpuDevice
+    sealed class LossOnBeginCommandsDevice(bool supportsSpecialized = false) : GpuDevice
     {
         public void LoseDevice() => OnDeviceLost();
         public int BeginCount { get; private set; }
@@ -103,11 +129,13 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
         public int SubmitCount { get; private set; }
         public bool SawDisposedTexture { get; private set; }
         public bool LastCommandListDisposed { get; private set; }
+        public System.Collections.Generic.List<GpuPipelineKind> SwapchainReplacePipelines { get; } = new();
+        public GpuTexture? SwapchainTexture { get; set; }
 
         public override string Name => "FakeMetal";
         // 使用 "Metal" 启用 SurfaceDamage 能力，使 GpuSurfaceRenderTarget 走常驻副本路径
         public override string Api => "Metal";
-        public override GpuCapabilities Capabilities { get; } = new(4096, false);
+        public override GpuCapabilities Capabilities { get; } = new(4096, false, supportsSpecializedPipelines: supportsSpecialized);
 
         public override GpuTexture CreateTexture(in GpuTextureDesc desc)
         {
@@ -180,6 +208,7 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
             LazySize = false;
             return NoDrawable ? null : _texture;
         }
+        public GpuTexture CurrentTexture => _texture;
         protected override void Release() => _texture.Dispose();
     }
 
@@ -220,7 +249,11 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
     sealed class FakeRenderPass(LossOnBeginCommandsDevice device, GpuTexture target) : GpuRenderPass
     {
         public override GpuTexture Target => target;
-        public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend) { }
+        public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend)
+        {
+            if (blend == GpuBlendState.Replace && ReferenceEquals(target, device.SwapchainTexture))
+                device.SwapchainReplacePipelines.Add(kind);
+        }
         public override void SetScissor(PixelRect rect) { }
         public override void SetTexture(int slot, GpuTexture texture, GpuSamplerFilter filter = GpuSamplerFilter.Nearest) =>
             device.CheckTexture(texture);
