@@ -502,7 +502,9 @@ public sealed class LayoutNode
         int count = _cacheCount;
         if (count < CacheSize)
         {
-            if (_cache is null) _cache = new CacheEntry[InitialCacheSize];
+            // 定宽测量叶子通常只缓存一次求高；遇到固有宽度、其他约束仍扩到完整容量。
+            if (_cache is null) _cache = new CacheEntry[_measure is not null && !float.IsNaN(input.KnownWidth)
+                && float.IsNaN(input.KnownHeight) && !input.WidthOnly ? 1 : InitialCacheSize];
             else if (count == _cache.Length) Array.Resize(ref _cache, CacheSize);
             slot = count;
             _cacheCount = count + 1;

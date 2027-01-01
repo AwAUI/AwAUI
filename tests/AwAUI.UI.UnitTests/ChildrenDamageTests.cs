@@ -19,6 +19,46 @@ public class ChildrenDamageTests
     }, Css, width: 400, height: 300);
 
     [Fact]
+    public void Dense_updates_match_full_ink_after_move_clip_and_scroll()
+    {
+        var size = new State<int>(10);
+        PipelineHarness Create(bool force)
+        {
+            var page = new Div { Id = "clip", Style = "height:120px;overflow:auto" };
+            for (int i = 0; i < 180; ++i)
+                page.Children.Add(new Div
+                {
+                    Children =
+                    [
+                        new Div { Class = "row", BindStyle = () => $"width:{size.Value}px;height:{size.Value}px" },
+                        new Div { Id = "static" + i, Class = "row", Children = [new Text("unchanged")] },
+                    ],
+                });
+            var h = new PipelineHarness(page, Css, scale: 1.5f);
+            h.Pipeline.ForceFullGeometryWalk = force;
+            h.Frame();
+            return h;
+        }
+        var incremental = Create(false);
+        var full = Create(true);
+        foreach (var width in new[] { 25, 60, 12, 10 })
+        {
+            size.Value = width;
+            foreach (var h in new[] { incremental, full })
+            {
+                h.Frame();
+                h.El("clip").ScrollController.JumpTo(0, width == 60 ? 4200 : 0);
+                h.Frame();
+            }
+            for (int i = 0; i < 180; ++i)
+                Assert.Equal(full.El("static" + i).Render!.Ink, incremental.El("static" + i).Render!.Ink);
+            using var a = incremental.Render();
+            using var b = full.Render();
+            Assert.True(a.ToRgbaUnpremultiplied().AsSpan().SequenceEqual(b.ToRgbaUnpremultiplied()));
+        }
+    }
+
+    [Fact]
     public void Appending_a_row_damages_only_the_new_row()
     {
         var count = new State<int>(5);

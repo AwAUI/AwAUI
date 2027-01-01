@@ -1,8 +1,26 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using AwAUI.Platform;
 
 namespace AwAUI.Mobile;
+
+/// <summary>
+/// 在进入平台消息队列前合并请求。帧开始即消费，帧内产生的请求属于下一帧；
+/// 后台或无表面时取消挂起请求，恢复后由窗口显式请求首帧。
+/// </summary>
+internal sealed class MobileFrameDemand
+{
+    const int Idle = 0, Pending = 1, Suspended = 2;
+    int _state;
+
+    public bool Requested => Volatile.Read(ref _state) == Pending;
+    public bool TryRequest() => Volatile.Read(ref _state) == Idle
+        && Interlocked.CompareExchange(ref _state, Pending, Idle) == Idle;
+    public bool TryConsume() => Interlocked.CompareExchange(ref _state, Idle, Pending) == Pending;
+    public void Pause() => Interlocked.Exchange(ref _state, Suspended);
+    public void Resume() => Interlocked.CompareExchange(ref _state, Idle, Suspended);
+}
 
 /// <summary>
 /// 移动端 Launcher 的 URI 安全校验（Android / iOS 共用，纯逻辑、可直接在 net10.0 单元测试）。

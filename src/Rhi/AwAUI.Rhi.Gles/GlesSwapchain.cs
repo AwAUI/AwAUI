@@ -268,6 +268,9 @@ public sealed class GlesSwapchain : GpuSwapchain
     /// <summary>交换链当前是否可用（原生窗口存在）。</summary>
     public bool IsValid => _eglSurface != IntPtr.Zero;
 
+    // 只为 Android 窗口的同步呈现限制在途提交；不改变原生 BufferQueue 或用户选择的交换间隔。
+    internal bool IsPacedAndroidWindow => _androidSurface is not null && _swapInterval == 1;
+
     /// <summary>是否与显示器同步呈现（<c>eglSwapInterval</c>，默认 1）。</summary>
     public int SwapInterval
     {
@@ -362,7 +365,7 @@ public sealed class GlesSwapchain : GpuSwapchain
                 || _texture.Height != _size.Height || _texture.EglSurface != _eglSurface)
             {
                 _texture?.Dispose();
-                _texture = GlesTexture.CreateDefaultFramebuffer(_device, _eglSurface, _size.Width, _size.Height, GpuTextureFormat.Rgba8Unorm);
+                _texture = GlesTexture.CreateDefaultFramebuffer(_device, _eglSurface, _size.Width, _size.Height, GpuTextureFormat.Rgba8Unorm, androidWindow: _androidSurface is not null);
             }
             return _texture;
         }

@@ -8,6 +8,7 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <RootNamespace>AwAUI.Markup.Generator</RootNamespace>
+    <DefineConstants>$(DefineConstants);AWAUI_TAILWIND_BUILD_ONLY</DefineConstants>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <!-- NuGet 包：只含分析器程序集与 MSBuild 文件，没有供引用的 lib -->
@@ -26,8 +27,12 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../AwAUI.Markup.Compiler/**/*.cs" Exclude="../AwAUI.Markup.Compiler/bin/**;../AwAUI.Markup.Compiler/obj/**" Link="Compiler/%(RecursiveDir)%(Filename)%(Extension)" />
-    <!-- Tailwind 工具类引擎（design/23 第 3 层）：构建期由 TailwindStyles 生成步骤调用，同样以源码链接编入（引擎只用 BCL，不访问文件系统） -->
-    <Compile Include="$(RepoRoot)src/AwAUI.Tailwind/**/*.cs" Exclude="$(RepoRoot)src/AwAUI.Tailwind/bin/**;$(RepoRoot)src/AwAUI.Tailwind/obj/**" Link="Tailwind/%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- 仅链接扫描与编译所需的源码。CreateRuntime() 是发射给应用的 C# 文本，不需要在分析器中加载运行时。 -->
+    <Compile Include="$(RepoRoot)src/AwAUI.Tailwind/**/*.cs"
+             Exclude="$(RepoRoot)src/AwAUI.Tailwind/bin/**;$(RepoRoot)src/AwAUI.Tailwind/obj/**;
+                      $(RepoRoot)src/AwAUI.Tailwind/Merge/**;$(RepoRoot)src/AwAUI.Tailwind/Runtime/**;
+                      $(RepoRoot)src/AwAUI.Tailwind/Introspection/**"
+             Link="Tailwind/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="$(RepoRoot)src/Shared/CodeGen/**/*.cs" Link="Shared/CodeGen/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="$(RepoRoot)src/Shared/Roslyn/**/*.cs" Link="Shared/Roslyn/%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="$(RepoRoot)src/Shared/Polyfills/**/*.cs" Link="Shared/Polyfills/%(RecursiveDir)%(Filename)%(Extension)" />

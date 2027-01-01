@@ -556,6 +556,12 @@
     @apply bg-background text-foreground;
     scrollbar-color: var(--border) transparent;
   }
+  /* AwAUI's UA stylesheet makes native buttons inline-flex with justify-content: center.
+     Reset justify-content in @layer base so flex/inline-flex buttons match browser defaults
+     (leading-edge alignment unless justify-center or justify-between is specified). */
+  button {
+    justify-content: normal;
+  }
 }
 
 /* Use the final Popper side, including when the popup flips at a viewport edge. */

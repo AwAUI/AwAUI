@@ -61,6 +61,7 @@ public sealed class CssList<T> : IReadOnlyList<T>, IEquatable<CssList<T>>
     }
 
     /// <summary>构造零额外数组分配的单元素列表。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static CssList<T> Single(T item, string separator = ", ") => new(item, separator);
 
     public int Count => _count;
@@ -76,7 +77,7 @@ public sealed class CssList<T> : IReadOnlyList<T>, IEquatable<CssList<T>>
     }
 
     /// <summary>按 CSS 的「列表重复」规则取第 <paramref name="index"/> 项（下标对长度取模，空列表抛出）。</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public T GetRepeated(int index)
     {
         if (_count == 1) return _first!;

@@ -114,6 +114,7 @@ public sealed partial class DrawingContext : IDisposable
 
     // ---------------------------------------------------------------- 状态
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public void Save()
     {
         _stack.Push(_state);
@@ -121,6 +122,7 @@ public sealed partial class DrawingContext : IDisposable
         WriteEmpty(DrawOp.Save);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public void Restore()
     {
         if (_stack.Count == 0) throw new InvalidOperationException("Restore without matching Save.");
@@ -162,6 +164,7 @@ public sealed partial class DrawingContext : IDisposable
         Write(DrawOp.Transform, DrawFlags.None, new TransformCmd { Matrix = matrix });
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public void ClipRect(Rect rect, bool antiAlias = true)
     {
         if (!rect.IsFinite) return;
@@ -185,6 +188,7 @@ public sealed partial class DrawingContext : IDisposable
 
     // ---------------------------------------------------------------- 图元
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public void FillRect(Rect rect, Paint paint)
     {
         if (rect.IsEmpty || !rect.IsFinite || IsInvisible(paint)) return;
@@ -196,6 +200,7 @@ public sealed partial class DrawingContext : IDisposable
     /// 纯色快速路径（与 <c>FillRect(rect, (Paint)color)</c> 的编码完全一致）：不构造 <see cref="Paint"/> 与
     /// <see cref="SolidColorBrush"/>，绘制热路径上的每条纯色命令因此零分配。混合模式固定为 SrcOver、抗锯齿开启。
     /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public void FillRect(Rect rect, Color color)
     {
         if (rect.IsEmpty || !rect.IsFinite || color.IsTransparent) return;

@@ -1,3 +1,5 @@
+using System.IO;
+using System.IO.Compression;
 using System.Text;
 
 namespace AwAUI.Markup.Generator.TailwindIntegration;
@@ -49,12 +51,15 @@ internal static class TailwindStylesEmitter
         sb.Append("        /// <summary>来源名（诊断与 DevTools 显示，也是 <c>AppStyleSheets</c> 的登记键）。</summary>\n");
         sb.Append("        public const string SourceName = ").Append(CSharpLiterals.String(sourceName)).Append(";\n\n");
         sb.Append("        /// <summary>生成的样式表。</summary>\n");
-        sb.Append("        /// <remarks>保持为属性而不是常量：CSS 文本变化才能作为方法体更新通过 .NET Hot Reload 应用。</remarks>\n");
-        sb.Append("        public static string Css\n");
-        sb.Append("        {\n");
-        sb.Append("            [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]\n");
-        sb.Append("            get => ").Append(CSharpLiterals.Verbatim(result.Css ?? "")).Append(";\n");
-        sb.Append("        }\n\n");
+        if (!info.CompressGeneratedCss || !TryEmitCompressedCss(sb, entry.ClassName, result.Css ?? ""))
+        {
+            sb.Append("        /// <remarks>保持为属性而不是常量：CSS 文本变化才能作为方法体更新通过 .NET Hot Reload 应用。</remarks>\n");
+            sb.Append("        public static string Css\n");
+            sb.Append("        {\n");
+            sb.Append("            [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]\n");
+            sb.Append("            get => ").Append(CSharpLiterals.Verbatim(result.Css ?? "")).Append(";\n");
+            sb.Append("        }\n\n");
+        }
         if (settings.Runtime)
         {
             sb.Append("        /// <summary>入口样式表原文：运行时补全用它重建编译器（<see cref=\"Css\"/> 是构建期按当前类名生成的输出）。</summary>\n");
@@ -96,6 +101,51 @@ internal static class TailwindStylesEmitter
         }
         sb.Append("    }\n}\n");
         return sb.ToString();
+    }
+
+    // 固定为 UTF-16LE 码元而不是 Encoding.Unicode：即使有孤立代理项也不发生替换，且跨端序可还原。
+    // 分块写入，避免为整份未压缩的 CSS 再分配一个大数组。
+    static bool TryEmitCompressedCss(StringBuilder sb, string className, string css)
+    {
+        if (css.Length <= 16 * 1024) return false;
+        using var buffer = new MemoryStream();
+        using (var compressor = new DeflateStream(buffer, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            var bytes = new byte[8192];
+            int pos = 0;
+            foreach (char c in css)
+            {
+                bytes[pos++] = unchecked((byte)c);
+                bytes[pos++] = (byte)(c >> 8);
+                if (pos != bytes.Length) continue;
+                compressor.Write(bytes, 0, pos);
+                pos = 0;
+            }
+            if (pos > 0) compressor.Write(bytes, 0, pos);
+        }
+        // 至少节约原 UTF-16 数据的四分之一，给解压代码留出余量。
+        if (buffer.Length * 4 >= css.Length * 6L) return false;
+
+        // 编译器将常量 byte[] 初始化器放入静态数据区。嵌套类只初始化一次，不长期持有压缩数组。
+        string cacheName = "__" + className + "Css";
+        sb.Append("        public static string Css => ").Append(cacheName).Append(".Value;\n\n");
+        sb.Append("        private static class ").Append(cacheName).Append("\n        {\n");
+        sb.Append("            internal static readonly string Value = string.Create(").Append(css.Length).Append(", new byte[]\n            {");
+        var data = buffer.GetBuffer();
+        int length = (int)buffer.Length;
+        for (int i = 0; i < length; i++)
+        {
+            if ((i & 31) == 0) sb.Append("\n                ");
+            sb.Append((int)data[i]).Append(',');
+        }
+        sb.Append("\n            }, static (chars, data) =>\n            {\n");
+        sb.Append("                using var input = new global::System.IO.MemoryStream(data, writable: false);\n");
+        sb.Append("                using var stream = new global::System.IO.Compression.DeflateStream(input, global::System.IO.Compression.CompressionMode.Decompress);\n");
+        sb.Append("                stream.ReadExactly(global::System.Runtime.InteropServices.MemoryMarshal.AsBytes(chars));\n");
+        sb.Append("                if (!global::System.BitConverter.IsLittleEndian)\n");
+        sb.Append("                    for (int i = 0; i < chars.Length; i++) chars[i] = unchecked((char)((chars[i] << 8) | (chars[i] >> 8)));\n");
+        sb.Append("            });\n        }\n\n");
+        return true;
     }
 
     static string Xml(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");

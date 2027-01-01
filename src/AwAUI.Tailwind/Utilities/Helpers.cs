@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
-using System.Text.RegularExpressions;
 using AwAUI.Tailwind.Ast;
 using AwAUI.Tailwind.Candidates;
 using AwAUI.Tailwind.Internal;
@@ -88,7 +87,14 @@ internal static class ShadowColors
         with(StringComparer.Ordinal),
         "color", "color-mix", "contrast-color", "device-cmyk", "hsl", "hsla", "hwb", "lab", "lch", "light-dark", "oklab", "oklch", "rgb", "rgba", "--alpha",
     ];
-    static readonly Regex s_length = new(@"^-?(\d+|\.\d+)(.*?)$", RegexOptions.CultureInvariant);
+
+    static bool StartsWithLength(string value)
+    {
+        var s = DataTypes.WithoutFinalLf(value);
+        int i = s.Length > 0 && s[0] == '-' ? 1 : 0;
+        if (i < s.Length && s[i] == '.') i++;
+        return i < s.Length && char.IsDigit(s[i]) && s.IndexOf('\n') < 0;
+    }
 
     public static string Replace(string input, Func<string, string> replacement)
     {
@@ -110,7 +116,7 @@ internal static class ShadowColors
                     {
                         string lower = node.Value.ToLowerInvariant();
                         if (s_keywords.Contains(lower)) return WalkAction<ValueNode>.Continue;
-                        if (s_length.IsMatch(lower))
+                        if (StartsWithLength(lower))
                         {
                             lengths++;
                             return WalkAction<ValueNode>.Continue;

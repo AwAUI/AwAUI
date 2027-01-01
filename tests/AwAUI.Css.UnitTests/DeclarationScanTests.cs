@@ -1,9 +1,46 @@
+using AwAUI.Css.Cascade;
 using AwAUI.Css.Syntax;
 
 namespace AwAUI.Css.UnitTests;
 
 public class DeclarationScanTests
 {
+    [Fact]
+    public void Inline_variants_require_the_same_base_and_exact_declaration()
+    {
+        var engine = new StyleEngine();
+        var basis = ComputedStyle.Initial;
+        var other = Cascade.CascadeTestHelper.One("x { height: 5px }", new El("x"));
+        using var batch = engine.BeginRecalcBatch();
+        for (int i = 0; i < 256; ++i)
+            Assert.True(engine.TryApplySimpleInlineFast(basis, "width:1px", out _));
+        Assert.True(engine.TryApplySimpleInlineFast(basis, "width:1px", out var first));
+        Assert.True(engine.TryApplySimpleInlineFast(basis, new string("width:1px".AsSpan()), out var again));
+        Assert.Same(first, again);
+        Assert.True(engine.TryApplySimpleInlineFast(other, "width:1px", out var second));
+        Assert.Equal(other.Height, second.Height);
+        Assert.True(engine.TryApplySimpleInlineFast(basis, "width:2px", out var third));
+        Assert.NotEqual(first.Width, third.Width);
+        Assert.False(engine.TryApplySimpleInlineFast(basis, "width:1px!important", out var fallback));
+        Assert.Same(basis, fallback);
+    }
+
+    [Fact]
+    public void Inline_variant_collisions_never_return_another_width()
+    {
+        var engine = new StyleEngine();
+        using var batch = engine.BeginRecalcBatch();
+        var basis = ComputedStyle.Initial;
+        var builder = new StyleBuilder();
+        for (int i = 1; i <= 9000; ++i)
+        {
+            string text = $"width:{i % 5003 + 1}px";
+            Assert.True(CssInlineStyle.TryApplySimpleFast(basis, text, builder, out var expected));
+            Assert.True(engine.TryApplySimpleInlineFast(basis, text, out var actual));
+            Assert.Equal(expected.Width, actual.Width);
+        }
+    }
+
     [Theory]
     [InlineData(".one .two", "\r\n  ")]
     [InlineData("a > #id", "")]

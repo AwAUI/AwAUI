@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using AwAUI.Render.Rhi;
 
 namespace AwAUI.Render.Gpu.Atlas;
@@ -422,6 +423,7 @@ internal sealed class MaskAtlas : IDisposable
         _transientPoolBytes = 0;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public void Dispose() => Clear();
 }
 
@@ -578,6 +580,7 @@ internal sealed class AtlasPage : IDisposable
         _dirtyRects[bestIdx] = bestUnion;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public void Invalidate()
     {
         Generation++;
@@ -613,6 +616,7 @@ internal sealed class AtlasPage : IDisposable
         _dirtyRects.Clear();
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public void Dispose()
     {
         _texture?.Dispose();

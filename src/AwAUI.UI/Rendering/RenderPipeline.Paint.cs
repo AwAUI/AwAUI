@@ -551,15 +551,18 @@ public sealed partial class RenderPipeline
         if (_escapeDirty) ComputeClipEscapes(rootEl);
 
         if (!_incremental || SuppressDamageTracking) _damageAll = true;
-        InvalidatePaintDirtyCaches(rootEl);
-        if (!_damageAll) CollectDamageBefore(rootEl, geometryChanged);
+        // 大批宽度叶子已在布局时登记旧墨迹。没有待合成的变化时，可以在墨迹后序遍历
+        // 的入栈阶段登记其余旧损伤并失效缓存，不必再从根单独遍历一次。
+        bool fuse = geometryChanged && _compositeChanged.Count == 0 && CanUseDenseInk()
+            && (rootEl.DirtyFlags & DirtyMasks.SelfPaint) == 0;
+        if (!fuse) InvalidatePaintDirtyCaches(rootEl, geometryChanged);
         // 合成变化会改写祖先的墨迹，因此要先收集旧墨迹。
         ApplyCompositeChanges();
         // 墨迹只取决于布局几何与（会标记绘制脏的）样式变化：没有布局几何变化时（例如 InvalidateAll /
         // 滚动条样式变化触发的整帧重绘）只沿绘制脏路径重算，不再遍历整棵树。合成属性的变化已由
         // ApplyCompositeChanges 就地更新。调用方在 _scrollInkMixed 时把 geometryChanged 置为 true。
         _outgrownLayerBoxes?.Clear();
-        ComputeInk(rootEl, dirtyOnly: !geometryChanged || !fullInk, allowMonotonicReuse: !geometryChanged);
+        ComputeInk(rootEl, dirtyOnly: !geometryChanged || !fullInk, allowMonotonicReuse: !geometryChanged, fuse: fuse);
         CollectNewDamage();
         try
         {
@@ -743,11 +746,19 @@ public sealed partial class RenderPipeline
     static List<Element> DirtyBoxBranches(Element e) =>
         e.Render?.Flow?.OwnBoxes ?? e.DirtyBranches ?? e._children;
 
-    void ComputeInk(Element rootEl, bool dirtyOnly, bool allowMonotonicReuse = true)
+    bool CanUseDenseInk() => !_damageAll && !_lastGeometryFullWalk && !_forceRepaint && !_scrollRepaint
+            && !_scrollInkMixed && !_effectsSeen && !ForceFullGeometryWalk && _damageBoxes.Count >= 128
+            && !_hasTableBoxes && _markers.Count == 0 && _generated.Count == 0 && _inlineFilterAtomics.Count == 0;
+
+    void ComputeInk(Element rootEl, bool dirtyOnly, bool allowMonotonicReuse = true, bool fuse = false)
     {
-        if (!dirtyOnly) _treeHasOverflowClip = false;
         bool textPairs = _denseTextPaintSerial == _paintSerial && !_hasTableBoxes
             && _generated.Count == 0 && _markers.Count == 0 && _inlineFilterAtomics.Count == 0;
+        // 密集的局部尺寸更新有时仍需从根验证布局。普通流子树的几何变化已由
+        // WalkGeometry 沿祖先链登记；保留上次的裁剪标志，避免跳过静态裁剪容器时漏报。
+        bool dense = !dirtyOnly && CanUseDenseInk();
+        if (!dirtyOnly && !dense) _treeHasOverflowClip = false;
+        var inkMask = dense ? DirtyMasks.Repaint | ElementDirtyFlags.Layout | ElementDirtyFlags.LiveText : DirtyMasks.Repaint;
         var stack = _inkStack;
         stack.Clear();
         stack.Push((rootEl, false));
@@ -758,6 +769,16 @@ public sealed partial class RenderPipeline
             if (b is null) continue;
             if (!exit)
             {
+                if (fuse && ((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0)
+                {
+                    if (!b.HasBox || b.Kind != BoxKind.Container && e.ChildCount != 0)
+                        InvalidatePaintDirtyCaches(e, true, subtree: true);
+                    else
+                    {
+                        b.DirtySerial = _paintSerial;
+                        DamageCoversSubtree(e, b, true);
+                    }
+                }
                 b.InkDirty = false;
                 if (!b.HasBox || b.Kind == BoxKind.Inline)
                 {
@@ -782,9 +803,10 @@ public sealed partial class RenderPipeline
                     for (int i = 0; i < ch.Length; i++)
                     {
                         var c = ch[i];
-                        if (dirtyOnly && ((c.DirtyFlags | c.DescendantDirtyFlags) & DirtyMasks.Repaint) == 0 && c.Render is not { InkDirty: true }) continue;
+                        if ((dirtyOnly || dense) && ((c.DirtyFlags | c.DescendantDirtyFlags) & inkMask) == 0
+                            && c.Render is not { InkDirty: true }) continue;
                         // 普通父子对不含裁剪、变换或其他盒，直接完成后序合并，免去整行压栈再倒序读取。
-                        if (textPairs && c.Render is { HasBox: true } cb && TryComputeTextPairInk(c, cb)) continue;
+                        if (!fuse && textPairs && c.Render is { HasBox: true } cb && TryComputeTextPairInk(c, cb)) continue;
                         stack.Push((c, false));
                     }
                     // 伪元素的布局与绘制变化由原始元素的脏标记表示。
@@ -1102,7 +1124,10 @@ public sealed partial class RenderPipeline
     {
         if (r.Width <= 0 || r.Height <= 0) return;
         _damage = Union(_damage, r);
-        AddDamageRect(r);
+        // 保留完整根空间包围盒（背景滤镜仍可能采样屏外内容）。分解只服务于视口，
+        // 视口改变会置 _damageAll；旧、新墨迹仍分别处理，不能跳过屏外元素的更新。
+        if (r.Right > 0 && r.Bottom > 0 && r.Left < _viewport.Width && r.Top < _viewport.Height)
+            AddDamageRect(r);
     }
 
     /// <summary>
@@ -1232,54 +1257,37 @@ public sealed partial class RenderPipeline
 
     internal int GroupedTextDamage { get; private set; }
 
-    /// <summary>沿绘制脏路径找出自身有变化的盒（段落连同其行内后代的变化），记录旧墨迹；其墨迹已覆盖后代，不再深入。</summary>
-    void CollectDamageBefore(Element rootEl, bool geometryChanged)
+    // 父盒的损伤覆盖子树，但不能跳过子树的持久缓存失效。
+    bool DamageCoversSubtree(Element e, RenderBox b, bool geometryChanged)
     {
-        if ((rootEl.DirtyFlags & DirtyMasks.SelfPaint) != 0)
+        // 只有子元素集合变化（Children）的容器不计入自身墨迹：插入的子元素自带绘制脏、移除与移动在观察者里各自计入损伤。
+        // 段落与替换元素自己绘制子内容，子元素的任何变化都按自身重绘
+        bool self = (e.DirtyFlags & DirtyMasks.SelfPaint) != 0
+                    || (b.Kind is BoxKind.Paragraph or BoxKind.Replaced && ((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0)
+                    // empty-cells: hide 的单元格：内容变化可能让它在「空 / 非空」之间切换，背景与边框随之出现或消失
+                    || (_tableLayout && b.Style is { Display: CssDisplay.TableCell, EmptyCells: CssEmptyCells.Hide }
+                        && ((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0);
+        // 无几何变化时父墨迹已包含所有行的旧、新墨迹。仍须逐行失效缓存，
+        // 但无需把每个屏外行加入两次损伤映射和矩形分解。
+        if (!self && ReferenceEquals(e, _unchangedTextInk) && !geometryChanged && !_scrollRepaint
+            && !_effectsSeen && !b.HasEffects && !b.HasVisualMatrix && b.HasBox && b.Ink.IsFinite
+            && b.MonotonicChildAxis != RenderBox.MonotonicNone && b.Flow?.OwnBoxes is null
+            && _inlineFilterAtomics.Count == 0 && (e.DirtyFlags & DirtyMasks.Repaint) == 0)
         {
-            // 根的背景铺满画布
-            _damageAll = true;
-            return;
+            GroupedTextDamage++;
+            DamageBox(b);
+            return true;
         }
-        var stack = _layoutStack;
-        stack.Clear();
-        stack.Push(rootEl);
-        while (stack.Count > 0)
+        if (self)
         {
-            var e = stack.Pop();
-            var b = e.Render;
-            if (b is null) continue;
-            // 只有子元素集合变化（Children）的容器不计入自身墨迹：插入的子元素自带绘制脏、移除与移动在观察者里各自计入损伤。
-            // 段落与替换元素自己绘制子内容，子元素的任何变化都按自身重绘
-            bool self = (e.DirtyFlags & DirtyMasks.SelfPaint) != 0
-                        || (b.Kind is BoxKind.Paragraph or BoxKind.Replaced && ((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0)
-                        // empty-cells: hide 的单元格：内容变化可能让它在「空 / 非空」之间切换，背景与边框随之出现或消失
-                        || (_tableLayout && b.Style is { Display: CssDisplay.TableCell, EmptyCells: CssEmptyCells.Hide }
-                            && ((e.DirtyFlags | e.DescendantDirtyFlags) & DirtyMasks.Repaint) != 0);
-            // 无几何变化时父墨迹已包含所有行的旧、新墨迹。仍须逐行失效缓存，
-            // 但无需把每个屏外行加入两次损伤映射和矩形分解。
-            if (!self && ReferenceEquals(e, _unchangedTextInk) && !geometryChanged && !_scrollRepaint
-                && !_effectsSeen && !b.HasEffects && !b.HasVisualMatrix && b.HasBox && b.Ink.IsFinite
-                && b.MonotonicChildAxis != RenderBox.MonotonicNone && b.Flow?.OwnBoxes is null
-                && _inlineFilterAtomics.Count == 0 && (e.DirtyFlags & DirtyMasks.Repaint) == 0)
-            {
-                GroupedTextDamage++;
-                DamageBox(b);
-                continue;
-            }
-            if (self && !ReferenceEquals(e, rootEl))
-            {
-                DamageBox(b, allowRecolor: !geometryChanged);
-                // 行内元素（开启行内格式化时）没有自己的盒与墨迹：它的像素在所在匿名段落里（段落自己计入损伤），
-                // 它的块中行内片段、原子盒与定位后代却是各自成盒、挂在别处的。元素变成别的角色（例如切换为绝对定位）时
-                // 这些盒的旧位置也必须计入损伤（design/27 §3.1）。样式阶段已经改了角色，所以按"上一帧没有墨迹"判断
-                if (_inlineFormatting && (b.Kind == BoxKind.Inline || (b.Ink.Width <= 0 && b.Ink.Height <= 0))) DamageInlineDescendants(e);
-                continue;
-            }
-            var ch = DirtyBoxBranches(e);
-            for (int i = 0; i < ch.Count; i++)
-                if (((ch[i].DirtyFlags | ch[i].DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) stack.Push(ch[i]);
+            DamageBox(b, allowRecolor: !geometryChanged);
+            // 行内元素（开启行内格式化时）没有自己的盒与墨迹：它的像素在所在匿名段落里（段落自己计入损伤），
+            // 它的块中行内片段、原子盒与定位后代却是各自成盒、挂在别处的。元素变成别的角色（例如切换为绝对定位）时
+            // 这些盒的旧位置也必须计入损伤（design/27 §3.1）。样式阶段已经改了角色，所以按"上一帧没有墨迹"判断
+            if (_inlineFormatting && (b.Kind == BoxKind.Inline || (b.Ink.Width <= 0 && b.Ink.Height <= 0))) DamageInlineDescendants(e);
+            return true;
         }
+        return false;
     }
 
     /// <summary>
@@ -1337,18 +1345,25 @@ public sealed partial class RenderPipeline
     /// （被剔除、位于 opacity:0 之下、所在上下文逃逸或嵌套超过 <see cref="MaxUnitDepth"/> 而直接录进外层单元）的旧缓存
     /// 必须在它下次被合成时仍然判定为失效。只沿绘制脏路径走。
     /// </summary>
-    void InvalidatePaintDirtyCaches(Element rootEl)
+    void InvalidatePaintDirtyCaches(Element rootEl, bool geometryChanged, bool subtree = false)
     {
         if (((rootEl.DirtyFlags | rootEl.DescendantDirtyFlags) & DirtyMasks.Repaint) == 0) return;
+        if (!subtree && (rootEl.DirtyFlags & DirtyMasks.SelfPaint) != 0) _damageAll = true;
         var stack = _layoutStack;
         stack.Clear();
         stack.Push(rootEl);
+        // 深度优先：栈回到进入已覆盖子树时的深度后，重新收集兄弟的损伤。
+        int coveredAt = -1;
         while (stack.Count > 0)
         {
+            if (stack.Count == coveredAt) coveredAt = -1;
             var e = stack.Pop();
-            if (e.Render is { } b) b.DirtySerial = _paintSerial;
+            var b = e.Render;
+            if (b is not null) b.DirtySerial = _paintSerial;
+            if (!_damageAll && coveredAt < 0 && (b is null || DamageCoversSubtree(e, b, geometryChanged)))
+                coveredAt = stack.Count;
             if ((e.DescendantDirtyFlags & DirtyMasks.Repaint) == 0) continue;
-            if (ReferenceEquals(e, _unchangedTextInk) && e.Render?.Flow?.OwnBoxes is null) continue;
+            if ((_damageAll || coveredAt >= 0) && ReferenceEquals(e, _unchangedTextInk) && b?.Flow?.OwnBoxes is null) continue;
             var ch = DirtyBoxBranches(e);
             for (int i = 0; i < ch.Count; i++)
                 if (((ch[i].DirtyFlags | ch[i].DescendantDirtyFlags) & DirtyMasks.Repaint) != 0) stack.Push(ch[i]);
@@ -3104,10 +3119,23 @@ public sealed partial class RenderPipeline
         var savedClip = (_hitClip, _hitClipShape, _hitSpace, _cull);
         _dc?.Save();
         ApplyClipChain(zero[firstVisible]);
+        // 虚拟列表只平移仍在视口内的完整录制单元。命中表也必须能按同一位移重放；
+        // 新进入、脏行、变换或独立合成层继续走 PaintElement，保留原来的叠放顺序。
+        bool translate = LastFrameScrolled && _denseTextPaintSerial != _paintSerial
+            && CurrentLayer is null && _transformDepth == 0 && CanBeUnit()
+            && StackGuard.HasSufficientStack();
         for (int k = firstVisible; k <= end; k++)
         {
             var b = zero[k];
-            if (!Culled(b)) PaintElement(b);
+            if (Culled(b)) continue;
+            if (translate && b.CacheComplete && b.CacheLocalOrigin && !b.CacheAbsoluteContent && !b.CacheFixedBackground
+                && CanReuse(b, isContext: false) && TryReplayHits(b))
+            {
+                b.PaintChurn = 0;
+                Compose(_dc!, b);
+                _reusedUnits++;
+            }
+            else PaintElement(b);
         }
         _dc?.Restore();
         (_hitClip, _hitClipShape, _hitSpace, _cull) = savedClip;

@@ -323,6 +323,7 @@ internal sealed partial class FrameRecorder
             _glyphRasterizer.UseNativeGlyphRasterization = value;
             // Different rasterizers can produce different mask offsets and dimensions.
             _horizontalRuns = null;
+            _textRows = null;
         }
     }
 
@@ -654,6 +655,7 @@ internal sealed partial class FrameRecorder
         PathMasksRasterized = 0;
         _curveIndex = 0;
         GlyphsRasterized = 0;
+        ReplayedTextRows = 0;
         for (int i = _nestedRoundClips.Count - 1; i >= 0; i--)
         {
             var e = _nestedRoundClips[i];
@@ -1147,6 +1149,8 @@ internal sealed partial class FrameRecorder
                         Degrade($"DisplayList nesting deeper than {MaxNestingDepth} (or than the remaining stack allows) ignored.");
                         break;
                     }
+                    if (_depth == 0 && child.CommandCount is >= 6 and <= 64 && !child.HasVisualSlot && !child.HasBackdrop
+                        && TryReplayTextRow(child, maxInstancePixels)) break;
                     var saved = _state;
                     int depth = _stack.Count;
                     int layers = _layers.Count;
@@ -3767,6 +3771,7 @@ internal sealed partial class FrameRecorder
         _backdropClips.Clear();
         _capsulePolylineCache.Clear();
         _horizontalRuns = null;
+        _textRows = null;
         _shadows.ClearCache();
         InvalidateTemplate();
         _curveMasks = null;

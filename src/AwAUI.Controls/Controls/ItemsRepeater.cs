@@ -85,6 +85,7 @@ public sealed partial class ItemsRepeater : Control
     /// <summary>
     /// Opt-in element recycling for fixed-size virtualized scrolling when <see cref="ItemKey"/> is not set (#295).
     /// Leaving items return their reconciler slot key to newly entering items so existing elements are updated in place.
+    /// With positive overscan a single-lane list may keep one outgoing row mounted until another row enters.
     /// </summary>
     public bool RecycleItems { get; set; }
 
@@ -266,7 +267,7 @@ public sealed partial class ItemsRepeater : Control
         var host = EnsureVirtualizerConfigured(
             out bool horizontal, out bool fixedSize, out double size, out _,
             out _, out int lanes, out int count);
-        var items = host.Begin(count);
+        var items = host.Begin(count, keepRecyclingSlot: RecycleItems && ItemKey is null && fixedSize);
 
         UseEffect(() =>
         {

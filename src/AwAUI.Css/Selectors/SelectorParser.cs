@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using AwAUI.Css.Syntax;
 
 namespace AwAUI.Css.Selectors;
@@ -58,6 +59,7 @@ public static class SelectorParser
         T[]? _many;
         int _count;
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public void Add(T value)
         {
             if (_count == 0) _first = value;
@@ -122,6 +124,7 @@ public static class SelectorParser
         public void ReportFailure(CssDiagnosticSeverity severity, string suffix)
             => _d.Add(new CssDiagnostic(_failCode, severity, _failMessage + suffix + "。", _failRange));
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         T? Fail<T>(string message, SourceRange range, string code = CssDiagnosticCodes.InvalidSelector) where T : class
         {
             _failCode = code;
@@ -130,6 +133,7 @@ public static class SelectorParser
             return null;
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
         bool Fail(string message, SourceRange range, string code = CssDiagnosticCodes.InvalidSelector)
         {
             Fail<object>(message, range, code);

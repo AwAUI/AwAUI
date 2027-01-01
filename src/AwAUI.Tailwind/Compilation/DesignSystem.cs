@@ -47,9 +47,6 @@ internal sealed class DesignSystem
     Dictionary<Variant, int>? _variantOrder;
     int _variantOrderCount = -1;
 
-    /// <summary>已解析变体数（用于判断 <see cref="GetVariantOrder"/> 排名是否可能变化）。</summary>
-    internal int VariantCacheCount => _variantCache.Count;
-
     /// <summary>缓存清空代次：每次 <see cref="TrimCaches"/> 实际清空时递增。</summary>
     internal int CacheEpoch { get; private set; }
 
@@ -87,6 +84,43 @@ internal sealed class DesignSystem
     public void TrimCaches()
     {
         if (_candidateCache.Count + _variantCache.Count + _astCache[0].Count + _astCache[1].Count < MaxCacheEntries && InvalidCandidates.Count < MaxCacheEntries) return;
+        ClearCaches();
+    }
+
+#if !AWAUI_TAILWIND_BUILD_ONLY
+    internal void ForgetRemovedCandidates(ICollection<string> removed, bool shrink)
+    {
+        // 普通动态尺寸等不影响变体排名，只删除对应的解析结果和 AST，保留活动候选的排序快路径。
+        foreach (string raw in removed)
+        {
+            if (!_candidateCache.Remove(raw, out var parsed)) continue;
+            foreach (var candidate in parsed)
+            {
+                if (candidate.Variants.Count != 0)
+                {
+                    // 复合变体及排序缓存共享对象身份，必须一起失效，下一次增量根据 CacheEpoch 重排。
+                    ClearCaches();
+                    break;
+                }
+                _astCache[0].Remove(candidate);
+                _astCache[1].Remove(candidate);
+            }
+            if (_candidateCache.Count == 0) break;
+        }
+        _trackedVariables.Clear();
+        if (shrink)
+        {
+            _candidateCache.TrimExcess();
+            _variantCache.TrimExcess();
+            _astCache[0].TrimExcess();
+            _astCache[1].TrimExcess();
+            _trackedVariables.TrimExcess();
+        }
+    }
+#endif
+
+    void ClearCaches()
+    {
         _candidateCache.Clear();
         _variantCache.Clear();
         _astCache[0].Clear();
@@ -121,6 +155,25 @@ internal sealed class DesignSystem
         return result;
     }
 
+#if AWAUI_TAILWIND_BUILD_ONLY
+    // 验证器还缓存了无效或已删除候选的变体。生成快照时仅按本批候选重新排名，防止
+    // 旧变体改变等价项的稳定排序，或让一个小增量也分配整个历史集合大小的位图。
+    internal Dictionary<Variant, int> SnapshotVariantOrder(List<KeyValuePair<string, List<Candidate>>> matches)
+    {
+        var seen = new HashSet<Variant>(ReferenceEqualityComparer<Variant>.Instance);
+        var variants = new List<Variant>();
+        foreach (var match in matches)
+        {
+            // 同一原始字符串的多种根解析共享同一条变体链。
+            foreach (var v in match.Value[0].Variants)
+                if (seen.Add(v)) variants.Add(v);
+        }
+        return RankVariants(variants);
+    }
+
+    internal void ResetTrackedVariables() => _trackedVariables.Clear();
+#endif
+
     /// <summary>所有已解析变体的排名（相等的变体同名次）。</summary>
     public Dictionary<Variant, int> GetVariantOrder()
     {
@@ -130,6 +183,13 @@ internal sealed class DesignSystem
         {
             if (v != null) variants.Add(v);
         }
+        _variantOrder = RankVariants(variants);
+        _variantOrderCount = _variantCache.Count;
+        return _variantOrder;
+    }
+
+    Dictionary<Variant, int> RankVariants(List<Variant> variants)
+    {
         Sorting.StableSort(variants, Variants.Compare);
         var order = new Dictionary<Variant, int>(ReferenceEqualityComparer<Variant>.Instance);
         Variant? prev = null;
@@ -140,8 +200,6 @@ internal sealed class DesignSystem
             order[v] = idx;
             prev = v;
         }
-        _variantOrder = order;
-        _variantOrderCount = _variantCache.Count;
         return order;
     }
 

@@ -194,9 +194,26 @@ internal sealed class FrameGraph
         return entry;
     }
 
+    SolidTextRow[]? _textRows;
+    int _textRowCount;
+    uint _occupiedRows;
+    internal ReadOnlySpan<SolidTextRow> TextRows => _textRows.AsSpan(0, _textRowCount);
+
+    internal void NoteTextRow(int slot, long version, int offsetY, int first, int count)
+    {
+        // 同一帧可能反复绘制同一子列表。每槽只保留第一个提示，后续实例仍按原顺序上传。
+        uint bit = 1u << slot;
+        if ((_occupiedRows & bit) != 0) return;
+        _occupiedRows |= bit;
+        _textRows ??= new SolidTextRow[32];
+        _textRows[_textRowCount++] = new SolidTextRow(version, slot, first, count, offsetY);
+    }
+
     public void Reset(PixelRect mainRect)
     {
         InstanceCount = 0;
+        _textRowCount = 0;
+        _occupiedRows = 0;
         _solidPrefix = 0;
         PerspectiveInstanceCount = 0;
         TriangleInstanceCount = 0;
@@ -400,6 +417,7 @@ internal sealed class FrameGraph
     public void FinalizeOrder()
     {
         if (!_needsReorder) return;
+        _textRowCount = 0; // 旧的连续下标不再可用。
         // 重排只会打散部分验证的前缀，已判定整帧兼容或不兼容时仍可沿用。
         if (_solidPrefix > 0 && _solidPrefix < InstanceCount) _solidPrefix = 0;
         if (_reorderedInstances.Length < _instances.Length)

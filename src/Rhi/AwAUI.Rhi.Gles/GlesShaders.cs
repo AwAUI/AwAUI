@@ -1220,11 +1220,7 @@ void main()
 }
 """;
 
-    /// <summary>
-    /// 轻量常规片元着色器（<see cref="GpuPipelineKind.QuadFast"/>）：
-    /// 不含解析高斯阴影循环、滤镜循环、液态玻璃与 W3C 高级混合分支，大幅降低移动端 Mali/Adreno 寄存器压力并提升着色器占用率。
-    /// </summary>
-    public const string QuadFastFragmentSource = """
+    const string QuadFastPrelude = """
 #version 300 es
 precision highp float;
 precision highp int;
@@ -1336,6 +1332,40 @@ float applyAliasing(float cov, uint paintBits)
 {
     return (paintBits & 256u) != 0u ? (cov >= 0.5 ? 1.0 : 0.0) : cov;
 }
+
+""";
+
+    // Android 窗口上的纯色批次。与 QuadFast 共享覆盖率与越界采样；裁剪、渐变、
+    // 位图、拉伸掩码等在 CPU 端排除，不让整屏片元承担这些分支的寄存器开销。
+    internal const string QuadSolidFragmentSource = QuadFastPrelude + """
+
+void main()
+{
+    vec2 p = vec2(gl_FragCoord.x + u.target.x, floor(vLogicalY) + 0.5);
+    if (vKinds.x == 0u) {
+        fragColor = vColor * rectCoverage(vShape, p);
+        return;
+    }
+    if (vKinds.x == 3u) {
+        fragColor = vColor * readTex(coverageTex, ivec2(floor(p)) + ivec2(vTex.xy)).r;
+        return;
+    }
+    float cov = roundRectCoverage(vShape, vRadiiX, vRadiiY, p);
+    if (vKinds.x == 2u) {
+        vec4 irx = max(vRadiiX - (vTex.x - vShape.x), vec4(0.0));
+        vec4 iry = max(vRadiiY - (vTex.y - vShape.y), vec4(0.0));
+        float inner = (vTex.z > vTex.x && vTex.w > vTex.y) ? roundRectCoverage(vTex, irx, iry, p) : 0.0;
+        cov = clamp(cov - inner, 0.0, 1.0);
+    }
+    fragColor = vColor * cov;
+}
+""";
+
+    /// <summary>
+    /// 轻量常规片元着色器（<see cref="GpuPipelineKind.QuadFast"/>）：
+    /// 不含解析高斯阴影循环、滤镜循环、液态玻璃与 W3C 高级混合分支，大幅降低移动端 Mali/Adreno 寄存器压力并提升着色器占用率。
+    /// </summary>
+    public const string QuadFastFragmentSource = QuadFastPrelude + """
 
 float applySpread(float t, uint spread)
 {
@@ -1923,6 +1953,10 @@ void main()
                 vertex = VertexSource;
                 fragment = FragmentSource;
                 return true;
+            case GpuPipelineKind.QuadSolid:
+                vertex = VertexSource;
+                fragment = QuadSolidFragmentSource;
+                return true;
             case GpuPipelineKind.QuadFast:
                 vertex = VertexSource;
                 fragment = QuadFastFragmentSource;
@@ -2090,6 +2124,7 @@ void main()
     {
         GpuPipelineKind.Quad,
         GpuPipelineKind.QuadFast,
+        GpuPipelineKind.QuadSolid,
         GpuPipelineKind.QuadFilter,
         GpuPipelineKind.QuadGlass,
         GpuPipelineKind.QuadFramebufferFetch,

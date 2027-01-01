@@ -37,7 +37,8 @@ internal sealed record TailwindCompilationInfo(
     bool HasAppStyleSheets,
     bool SupportsGeneratedStyleUpdates,
     bool ModuleInitializerAvailable,
-    bool LanguageSupportsModuleInitializer);
+    bool LanguageSupportsModuleInitializer,
+    bool CompressGeneratedCss = false);
 
 /// <summary>一个入口样式表及其编译所需的全部输入（导入池、设置、生成的类名）。</summary>
 /// <param name="Pool">可被 <c>@import</c> 的样式表（全部入口、导入项与 <c>.css</c> 附加文件）。</param>
@@ -58,7 +59,7 @@ internal sealed record SourcePattern(string Pattern, bool Negated);
 /// <summary>解析过的入口：扫描范围（<c>@source</c>、自动检测的根）或入口本身的错误。</summary>
 /// <param name="AutoRoot">自动检测的根目录（规范化）：<c>*.awaui</c> 与 C# 文件在其下时扫描；空串表示不限目录；null 表示关闭自动检测（<c>source(none)</c> 或 AwAUITailwindAutoSource=false）。</param>
 /// <param name="Error">入口样式表的错误（AW5001）；没有时为 null。</param>
-/// <param name="Validator">只用于判断候选是否有效的编译器（不调用 <c>Build</c>，不累积候选；其解析缓存在入口不变期间一直复用）。不参与相等比较：它由 <see cref="Entry"/> 决定。</param>
+/// <param name="Validator">用于验证候选和生成独立快照的编译器（不累积候选；解析缓存按入口复用）。不参与相等比较：它由 <see cref="Entry"/> 决定。</param>
 internal sealed record ParsedEntry(
     TailwindEntry Entry,
     EquatableArray<SourcePattern> Sources,
@@ -130,7 +131,10 @@ internal static class SortedStrings
 {
     public static EquatableArray<string> Of(IEnumerable<string> items)
     {
-        var set = new HashSet<string>(items, StringComparer.Ordinal);
+        var set = items as HashSet<string>;
+        if (set == null || !Equals(set.Comparer, StringComparer.Ordinal))
+            set = new HashSet<string>(items, StringComparer.Ordinal);
+        if (set.Count == 0) return EquatableArray<string>.Empty;
         var arr = new string[set.Count];
         set.CopyTo(arr);
         Array.Sort(arr, StringComparer.Ordinal);

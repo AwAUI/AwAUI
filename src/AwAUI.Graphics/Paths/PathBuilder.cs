@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.Graphics;
 
@@ -27,6 +28,7 @@ public sealed class PathBuilder
     /// <summary>Current control points. Consume before mutating the builder.</summary>
     public ReadOnlySpan<Point> WrittenPoints => _points.AsSpan(0, _pointCount);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public PathBuilder Clear()
     {
         _verbCount = 0;
@@ -49,9 +51,12 @@ public sealed class PathBuilder
         _points[_pointCount++] = p;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public PathBuilder MoveTo(float x, float y) => MoveTo(new Point(x, y));
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public PathBuilder LineTo(float x, float y) => LineTo(new Point(x, y));
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public PathBuilder MoveTo(Point p)
     {
         // 连续的 MoveTo 只保留最后一个
@@ -72,6 +77,7 @@ public sealed class PathBuilder
         if (!_hasSubpath) MoveTo(_current);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public PathBuilder LineTo(Point p)
     {
         EnsureSubpath();
@@ -248,6 +254,7 @@ public sealed class PathBuilder
         return this;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public VectorPath ToPath()
     {
         // 去掉末尾孤立的 MoveTo
@@ -268,6 +275,7 @@ public sealed class PathBuilder
     /// 返回共享当前缓冲的路径视图（不复制数组）。只在下次修改 / <see cref="Clear"/> 之前有效，
     /// 供逐命令复用同一个构建器的渲染循环使用。调用方不得保存该路径。
     /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public VectorPath ToPathShared()
     {
         // 去掉末尾孤立的 MoveTo（只缩短视图长度，不修改缓冲）

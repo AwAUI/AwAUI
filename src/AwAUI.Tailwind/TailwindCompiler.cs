@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using AwAUI.Tailwind.Ast;
+using AwAUI.Tailwind.Candidates;
 using AwAUI.Tailwind.Compilation;
 using AwAUI.Tailwind.Internal;
 using AwAUI.Tailwind.Theming;
@@ -96,9 +97,9 @@ public sealed class TailwindCompiler
     readonly HashSet<string> _emittedProperties = new(StringComparer.Ordinal);
     readonly HashSet<string> _emittedThemeVariables = new(StringComparer.Ordinal);
     readonly HashSet<string> _emittedKeyframes = new(StringComparer.Ordinal);
-    // AddCandidates 增量维护的已排序规则列表：变体集未变化时仅编译并二分插入新候选，避免每次全量 O(N log N) 重排
+    // AddCandidates 增量维护的已排序规则列表：旧排名保序时只编译新候选并稳定合并，避免每次全量 O(N log N) 重排
     List<SortedCandidateEntry>? _sortedEntries;
-    int _sortedVariantCount = -1;
+    Dictionary<Variant, int>? _sortedVariantOrder;
     int _sortedCacheEpoch = -1;
 
     TailwindCompiler(CompiledStylesheet sheet, TailwindOptions options)
@@ -106,9 +107,12 @@ public sealed class TailwindCompiler
         _sheet = sheet;
         _options = options;
         foreach (var c in sheet.InlineCandidates) AddCandidate(c);
+#if !AWAUI_TAILWIND_BUILD_ONLY
         Introspection = new TailwindIntrospection(this, sheet.DesignSystem);
+#endif
     }
 
+#if !AWAUI_TAILWIND_BUILD_ONLY
     /// <summary>
     /// IDE 语言服务用的内省门面：候选补全、生成 CSS 解释、冲突检测与规范化排序。
     /// 与编译器共享同一套已加载的样式表（含用户 <c>@theme</c> / <c>@utility</c> / <c>@custom-variant</c>）。
@@ -117,6 +121,45 @@ public sealed class TailwindCompiler
 
     /// <summary>内部同步对象：内省需要与编译共用同一把锁，保证主题/缓存视图一致。</summary>
     internal object SyncRoot => _gate;
+
+    // 仅 Runtime 在持有实例锁、独占其私有编译器时使用。无效 inline 候选仍应走诊断路径。
+    internal bool HasCompiledCandidate(string candidate) =>
+        _candidateSet.Contains(candidate) && !_sheet.DesignSystem.InvalidCandidates.Contains(candidate);
+
+    internal bool HasInlineCandidates => _sheet.InlineCandidates.Count != 0;
+
+    // @source inline 已输出在固定基线内，仍须去重，但不能计入可回收的增量规则下标。
+    // 历史版本把二者一起排序。只有显式启用有限历史的 Runtime 才切换，既有项目保持原层叠顺序。
+    internal void ExcludeInlineFromRuntimeSort()
+    {
+        lock (_gate)
+        {
+            var inline = new HashSet<string>(_sheet.InlineCandidates, StringComparer.Ordinal);
+            _candidates.RemoveAll(inline.Contains);
+            _sortedEntries?.RemoveAll(entry => inline.Contains(entry.Sorting.Candidate));
+        }
+    }
+
+    internal void ForgetRemovedCandidates(ICollection<string> removed)
+    {
+        lock (_gate)
+        {
+            _candidateSet.ExceptWith(removed);
+            _candidates.RemoveAll(removed.Contains);
+            _sortedEntries?.RemoveAll(entry => removed.Contains(entry.Sorting.Candidate));
+            bool shrink = removed.Count > 4096 && removed.Count > _candidateSet.Count;
+            if (shrink)
+            {
+                _candidateSet.TrimExcess();
+                _candidates.TrimExcess();
+                _sortedEntries?.TrimExcess();
+            }
+            // 不动 Theme 的 Used 标记及 _emitted*：已输出的共享块在撤销后仍然有效。
+            _sheet.DesignSystem.ForgetRemovedCandidates(removed, shrink);
+            if (_sortedCacheEpoch != _sheet.DesignSystem.CacheEpoch) _sortedVariantOrder = null;
+        }
+    }
+#endif
 
     /// <summary>编译输入样式表。输入错误抛出 <see cref="TailwindException"/>。</summary>
     public static TailwindCompiler Create(string css, TailwindOptions? options = null)
@@ -150,6 +193,47 @@ public sealed class TailwindCompiler
         }
     }
 
+#if AWAUI_TAILWIND_BUILD_ONLY
+    /// <summary>只供生成器：复用本入口的候选 / AST 缓存，但绝不累积本轮输入、主题引用或发射记录。</summary>
+    internal string BuildSnapshot(IEnumerable<string> candidates, System.Threading.CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var ds = _sheet.DesignSystem;
+            ds.TrimCaches();
+            var utilities = _sheet.UtilitiesNode;
+            var original = utilities?.Nodes;
+            var active = new List<string>(_candidates); // 入口的 @source inline
+            var uses = new List<ThemeEntry>();
+            ds.Theme.SnapshotUses = uses;
+            try
+            {
+                foreach (string c in candidates)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (ds.InvalidCandidates.Contains(c)) continue;
+                    if (c.StartsWith("--", StringComparison.Ordinal)) ds.Theme.MarkUsedVariable(c);
+                    else if (c.Length > 0 && c.Length <= Limits.MaxCandidateLength) active.Add(c);
+                }
+                var compiled = CandidateCompiler.CompileCandidates(active, ds);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (utilities != null) utilities.Nodes = compiled.AstNodes;
+                var optimized = Optimizer.Optimize(_sheet.Ast, ds, Polyfills.None);
+                cancellationToken.ThrowIfCancellationRequested();
+                return CssPrinter.Print(optimized, _options.Minify);
+            }
+            finally
+            {
+                if (utilities != null) utilities.Nodes = original!;
+                foreach (var entry in uses) entry.Options &= ~ThemeOptions.Used;
+                ds.Theme.SnapshotUses = null;
+                ds.ResetTrackedVariables();
+            }
+        }
+    }
+#endif
+
     /// <summary>把候选加入集合并生成完整样式表（与 Tailwind <c>compile().build()</c> 相同：候选在多次调用之间累积）。</summary>
     public string Build(IEnumerable<string> candidates)
     {
@@ -158,6 +242,7 @@ public sealed class TailwindCompiler
         {
             _sheet.DesignSystem.TrimCaches();
             _sortedEntries = null;
+            _sortedVariantOrder = null;
             foreach (var c in candidates) AddCandidate(c);
             var ds = _sheet.DesignSystem;
             var compiled = CandidateCompiler.CompileCandidates(_candidates, ds, c => ds.InvalidCandidates.Add(c));
@@ -217,11 +302,10 @@ public sealed class TailwindCompiler
             // animation 声明里直接写出的 keyframes 名（@theme inline 的 --animate-* 被内联时不会标记主题变量为已用）
             var animationNames = new HashSet<string>(StringComparer.Ordinal);
 
-            if (_sortedEntries != null && _sortedCacheEpoch == ds.CacheEpoch && _sortedVariantCount == ds.VariantCacheCount)
+            if (_sortedEntries != null && _sortedCacheEpoch == ds.CacheEpoch && TryRefreshRanks(ds, _sortedEntries))
             {
-                // 快路径：未引入新变体且缓存未重置，已有条目的变体位图与相对顺序全部有效，只需编译新候选并稳定插入
-                var variantOrder = ds.GetVariantOrder();
-                var freshEntries = CandidateCompiler.CompileEntries(fresh, ds, variantOrder);
+                // 旧排名的相对顺序仍然有效，只需编译并稳定插入新候选。
+                var freshEntries = CandidateCompiler.CompileEntries(fresh, ds, _sortedVariantOrder!);
                 if (freshEntries.Count > 1)
                     Sorting.StableSort(freshEntries, (a, z) => CandidateCompiler.Compare(a.Sorting, z.Sorting));
 
@@ -271,10 +355,10 @@ public sealed class TailwindCompiler
             }
             else
             {
-                // 首次调用、引入了新变体或缓存被清空：全量编译并建立排序列表，供后续增量调用走快路径
-                var all = CandidateCompiler.CompileSortedEntries(_candidates, ds);
+                // 首次调用、旧排名不再保序或缓存被清空：全量编译并建立排序列表，供后续增量调用走快路径
+                var all = CandidateCompiler.CompileSortedEntries(_candidates, ds, out var order);
                 _sortedEntries = all;
-                _sortedVariantCount = ds.VariantCacheCount;
+                _sortedVariantOrder = order;
                 _sortedCacheEpoch = ds.CacheEpoch;
                 var freshSet = new HashSet<string>(fresh, StringComparer.Ordinal);
                 for (int i = 0; i < all.Count; i++)
@@ -294,6 +378,32 @@ public sealed class TailwindCompiler
             }
             return new TailwindDelta(rules, themeCss, globals.Count == 0 ? "" : CssPrinter.Print(globals, _options.Minify));
         }
+    }
+
+    // 新变体可能插入任意位置，也可能由内省或未通过校验的类名引入。仍用注册表的稳定
+    // 排名；只有旧的同名次组不拆分且形成严格递增映射时，已有规则的 BigInt 顺序才不变。
+    bool TryRefreshRanks(DesignSystem ds, List<SortedCandidateEntry> entries)
+    {
+        var previous = _sortedVariantOrder;
+        if (previous == null) return false;
+        var current = ds.GetVariantOrder();
+        if (ReferenceEquals(previous, current)) return true;
+        Span<int> ranks = previous.Count <= 128 ? stackalloc int[previous.Count] : new int[previous.Count];
+        ranks.Fill(-1);
+        int last = -1;
+        foreach (var item in previous)
+        {
+            int old = item.Value;
+            if (!current.TryGetValue(item.Key, out int rank) || (ranks[old] >= 0 && ranks[old] != rank)) return false;
+            ranks[old] = rank;
+            if (old > last) last = old;
+        }
+        for (int i = 1; i <= last; i++) if (ranks[i] <= ranks[i - 1]) return false;
+        // 仅在所有检查通过后才改位图；末尾追加无需触碰任何旧规则。
+        if (last >= 0 && ranks[last] != last)
+            foreach (var entry in entries) entry.Sorting.Variants.Remap(ranks);
+        _sortedVariantOrder = current;
+        return true;
     }
 
     /// <summary>单个候选的 CSS（不含主题变量与 preflight；含它需要的 <c>@property</c>）；无效类名返回 null。对应 Tailwind 的 <c>candidatesToCss</c>。</summary>

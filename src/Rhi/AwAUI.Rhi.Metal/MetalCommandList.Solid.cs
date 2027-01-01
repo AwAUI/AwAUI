@@ -10,11 +10,22 @@ internal sealed unsafe partial class MetalCommandList
 {
     // 每个块头指向一条单向链，节点高 16 位为实例下标、低 16 位为下一节点下标。
     // 每条链只引用相交的实例。反序插入使消耗顺序与常规混合完全一致，0 为链尾。
-    const int TileSide = 16;
+    const int TileShift = 4;
+    const int TileSide = 1 << TileShift;
     const int TileLimit = 1 << 16;
     const int MaxChainLength = 64;
     internal const int MaxSolidInstances = MetalDevice.UploadChunkSize / GpuQuadInstance.SizeInBytes;
     uint[] _tiles = [];
+
+    static class ComputeSelectors
+    {
+        internal static readonly IntPtr ComputeCommandEncoder = Sel("computeCommandEncoder");
+        internal static readonly IntPtr SetComputePipelineState = Sel("setComputePipelineState:");
+        internal static readonly IntPtr SetBuffer = Sel("setBuffer:offset:atIndex:");
+        internal static readonly IntPtr SetBytes = Sel("setBytes:length:atIndex:");
+        internal static readonly IntPtr SetTexture = Sel("setTexture:atIndex:");
+        internal static readonly IntPtr Dispatch = Sel("dispatchThreadgroups:threadsPerThreadgroup:");
+    }
 
     internal static bool TryGetSolidGrid(int width, int height, out int columns, out int rows)
     {
@@ -24,7 +35,7 @@ internal sealed unsafe partial class MetalCommandList
     }
 
     bool ISolidFrameEncoder.TryEncodeSolidFrame(GpuTexture target, GpuTexture coverage, Color clear,
-        ReadOnlySpan<GpuQuadInstance> instances, out int uploadBytes)
+        ReadOnlySpan<GpuQuadInstance> instances, ReadOnlySpan<SolidTextRow> textRows, out int uploadBytes)
     {
         uploadBytes = 0;
         if (target is not MetalTexture { WritableDrawable: true, Format: GpuTextureFormat.Bgra8Unorm } drawable
@@ -57,29 +68,41 @@ internal sealed unsafe partial class MetalCommandList
         if (words == 0) return false;
 
         EndBlit();
-        int quadBytes = instances.Length * GpuQuadInstance.SizeInBytes;
-        uploadBytes = quadBytes + words * sizeof(uint);
-        // 小幅变化的索引长度可能让上传量略超出常规块，仍按 64 KiB 分档以复用相邻帧的缓冲。
-        int reserve = MetalDevice.AlignUp(uploadBytes, MetalDevice.SmallUploadChunkSize);
-        var (chunk, offset) = Allocate(reserve, 256);
-        byte* dst = (byte*)chunk.Contents + offset;
-        instances.CopyTo(new Span<GpuQuadInstance>(dst, instances.Length));
-        _tiles.AsSpan(0, words).CopyTo(new Span<uint>(dst + quadBytes, words));
+        UploadChunk chunk;
+        int offset, tileOffset;
+        // 行实例常驻于共享 MTLBuffer。普通小批次、插件旧着色器和已有上传仍走原路径。
+        if (!textRows.IsEmpty && _device.SupportsResidentRows && _chunks.Count == 0
+            && columns * TileSide <= ushort.MaxValue && rows * TileSide <= ushort.MaxValue
+            && TryStageRows(instances, textRows, words, columns * rows, out chunk, out tileOffset, out uploadBytes))
+        {
+            offset = 0;
+        }
+        else
+        {
+            int quadBytes = instances.Length * GpuQuadInstance.SizeInBytes;
+            uploadBytes = quadBytes + words * sizeof(uint);
+            int reserve = MetalDevice.AlignUp(uploadBytes, MetalDevice.SmallUploadChunkSize);
+            (chunk, offset) = Allocate(reserve, 256);
+            byte* dst = (byte*)chunk.Contents + offset;
+            instances.CopyTo(new Span<GpuQuadInstance>(dst, instances.Length));
+            tileOffset = offset + quadBytes;
+        }
+        _tiles.AsSpan(0, words).CopyTo(new Span<uint>((byte*)chunk.Contents + tileOffset, words));
         var maskHandle = mask.RequireHandle();
         var drawableHandle = drawable.RequireHandle();
         using (AutoreleasePool.Push())
         {
-            var encoder = Send(_commandBuffer, Sel("computeCommandEncoder"));
+            var encoder = Send(_commandBuffer, ComputeSelectors.ComputeCommandEncoder);
             if (encoder == IntPtr.Zero) return false;
             RecordGpuTextureUse(drawable);
             RecordGpuTextureUse(mask);
-            SendVoid(encoder, Sel("setComputePipelineState:"), pipeline);
-            SendVoid(encoder, Sel("setBuffer:offset:atIndex:"), chunk.Buffer, (ulong)offset, 0);
-            SendVoid(encoder, Sel("setBuffer:offset:atIndex:"), chunk.Buffer, (ulong)(offset + quadBytes), 1);
-            SendVoid(encoder, Sel("setBytes:length:atIndex:"), &background, 16, 2);
-            SendVoid(encoder, Sel("setTexture:atIndex:"), maskHandle, 0UL);
-            SendVoid(encoder, Sel("setTexture:atIndex:"), drawableHandle, 1UL);
-            SendDispatch(encoder, Sel("dispatchThreadgroups:threadsPerThreadgroup:"),
+            SendVoid(encoder, ComputeSelectors.SetComputePipelineState, pipeline);
+            SendVoid(encoder, ComputeSelectors.SetBuffer, chunk.Buffer, (ulong)offset, 0);
+            SendVoid(encoder, ComputeSelectors.SetBuffer, chunk.Buffer, (ulong)tileOffset, 1);
+            SendVoid(encoder, ComputeSelectors.SetBytes, &background, 16, 2);
+            SendVoid(encoder, ComputeSelectors.SetTexture, maskHandle, 0UL);
+            SendVoid(encoder, ComputeSelectors.SetTexture, drawableHandle, 1UL);
+            SendDispatch(encoder, ComputeSelectors.Dispatch,
                 new MTLSize(columns, rows), new MTLSize(TileSide, TileSide));
             SendVoid(encoder, MetalSelectors.EndEncoding);
         }
@@ -97,29 +120,35 @@ internal sealed unsafe partial class MetalCommandList
         else
             Array.Clear(tiles, 0, headCount);
 
+        var buffer = tiles;
         for (int i = instances.Length - 1; i >= first; i--)
         {
             var bounds = instances[i].Bounds;
             // Bounds 已裁到窗口的整数像素。拒绝异常范围，避免越界和整数加法溢出。
             if (!(bounds.X >= 0 && bounds.Y >= 0 && bounds.X < bounds.Z && bounds.Y < bounds.W
                 && bounds.Z <= columns * TileSide && bounds.W <= rows * TileSide)) return 0;
-            int x0 = (int)bounds.X / TileSide;
-            int y0 = (int)bounds.Y / TileSide;
-            int x1 = ((int)bounds.Z + TileSide - 1) / TileSide;
-            int y1 = ((int)bounds.W + TileSide - 1) / TileSide;
-            int end = count + (x1 - x0) * (y1 - y0);
-            if (end > TileLimit) return 0;
-            if (tiles.Length < end) Array.Resize(ref tiles, Math.Min(TileLimit, Math.Max(tiles.Length * 2, end)));
-            for (int y = y0; y < y1; y++)
+            // 裁剪后坐标为非负数，右/下边是开区间。整批验证容量后再写入。
+            int x0 = (int)bounds.X >> TileShift, y0 = (int)bounds.Y >> TileShift;
+            int cols = (((int)bounds.Z + TileSide - 1) >> TileShift) - x0;
+            int lines = (((int)bounds.W + TileSide - 1) >> TileShift) - y0;
+            int end = count + cols * lines;
+            if (end > TileLimit) return 0; // 节点下标只有 16 位，即使传入的缓冲更大也不能突破。
+            if (end > buffer.Length)
             {
-                int row = y * columns;
-                for (int x = row + x0; x < row + x1; x++)
+                Array.Resize(ref buffer, Math.Min(TileLimit, Math.Max(buffer.Length * 2, end)));
+                tiles = buffer;
+            }
+            int cell = y0 * columns + x0;
+            uint tag = (uint)i << 16;
+            for (int y = 0; y < lines; y++, cell += columns)
+            {
+                for (int x = 0; x < cols; x++)
                 {
-                    // 链头高 16 位只在 CPU 上记录深度，避免大量重叠图元压在同一个线程组上。
-                    uint head = tiles[x];
+                    ref uint slot = ref buffer[cell + x];
+                    uint head = slot;
                     if (head >= MaxChainLength << 16) return 0;
-                    tiles[count] = ((uint)i << 16) | (head & 65535);
-                    tiles[x] = ((head & 0xffff0000) + 65536) | (uint)count++;
+                    buffer[count] = tag | (head & 0xffff);
+                    slot = ((head & 0xffff0000) + 65536) | (uint)count++;
                 }
             }
         }

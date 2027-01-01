@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.Svg.Values;
 
@@ -149,6 +150,7 @@ internal static class SvgColor
 
     static float Clamp01(float v) => v < 0 ? 0 : v > 1 ? 1 : v;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal static bool EqualsIgnoreCase(ReadOnlySpan<char> a, string b)
     {
         if (a.Length != b.Length) return false;

@@ -17,13 +17,19 @@ namespace AwAUI.Shadcn;
 internal static class S2MenuParts
 {
     internal const string ItemClass =
-        "relative flex w-full cursor-default select-none items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-1 text-left text-sm outline-hidden " +
+        "relative flex w-full cursor-default select-none items-center gap-1.5 rounded-md border-0 bg-transparent py-1 text-start text-sm outline-hidden " +
         "focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 " +
         "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
 
     internal static UIButton ItemButton(string slot, bool disabled, bool inset, bool destructive, string? classes,
-        AttributeDictionary? rest, NodeList? children, bool openHighlight = false)
+        AttributeDictionary? rest, NodeList? children, bool openHighlight = false,
+        bool leadingIndicator = false, bool trailingIndicator = false)
     {
+        string padding = leadingIndicator
+            ? "ps-8 pe-1.5"
+            : trailingIndicator
+                ? (inset ? "ps-8 pe-8" : "ps-1.5 pe-8")
+                : (inset ? "ps-8 pe-1.5" : "px-1.5");
         var button = new UIButton
         {
             Role = Role.MenuItem,
@@ -31,7 +37,7 @@ internal static class S2MenuParts
             Disabled = disabled,
             Children = new NodeList(children),
         };
-        TabsParts.Style(button, slot, ItemClass +
+        TabsParts.Style(button, slot, ItemClass + " " + padding +
             (destructive ? " text-destructive focus:text-destructive" : "") +
             (openHighlight ? " data-[state=open]:bg-accent data-[state=open]:text-accent-foreground" : ""), classes, rest);
         button.Attributes["type"] = "button";
@@ -48,13 +54,13 @@ internal static class S2MenuParts
         string? classes, AttributeDictionary? rest, NodeList? children, Action<PointerEvent>? select,
         string? role = null, bool? selected = null, bool indeterminate = false)
     {
-        var button = ItemButton(slot, disabled, inset, destructive, classes, rest, children);
+        bool leading = selected is not null && slot.StartsWith("menubar-", StringComparison.Ordinal);
+        bool trailing = selected is not null && !leading;
+        var button = ItemButton(slot, disabled, inset, destructive, classes, rest, children,
+            leadingIndicator: leading, trailingIndicator: trailing);
         if (role is not null) button.Attributes["role"] = role;
         if (selected is { } isSelected)
         {
-            bool leading = slot.StartsWith("menubar-", StringComparison.Ordinal);
-            button.Class = Tailwind.TailwindMerge.Cn(button.Class.Text, leading
-                ? "pl-8 rtl:pr-8 rtl:pl-1.5" : "pr-8 rtl:pl-8 rtl:pr-1.5");
             button.Attributes["aria-checked"] = indeterminate ? "mixed" : TabsParts.Bool(isSelected);
             button.Attributes["data-state"] = indeterminate ? "indeterminate" : isSelected ? "checked" : "unchecked";
             var glyph = indeterminate
@@ -63,7 +69,7 @@ internal static class S2MenuParts
             button.Children.Add(new Span
             {
                 Class = "pointer-events-none absolute flex size-3.5 items-center justify-center " +
-                    (leading ? "left-2 rtl:right-2 rtl:left-auto" : "right-2 rtl:left-2 rtl:right-auto"),
+                    (leading ? "start-2" : "end-2"),
                 Children = indeterminate || isSelected ? [glyph] : [],
             });
         }
@@ -102,7 +108,7 @@ internal static class S2MenuParts
         TabsParts.Style(new Div { Role = Role.Separator }, slot, "-mx-1 my-1 h-px bg-border", classes, rest);
 
     internal static Node Shortcut(string slot, NodeList? children, string? classes, AttributeDictionary? rest) =>
-        TabsParts.Style(new Span { Children = children ?? [] }, slot, "ml-auto text-xs tracking-widest text-muted-foreground",
+        TabsParts.Style(new Span { Children = children ?? [] }, slot, "ms-auto text-xs tracking-widest text-muted-foreground",
             classes, rest);
 
     internal static List<Element> MenuItems(Element menu)
@@ -388,7 +394,7 @@ internal sealed partial class S2SubmenuTrigger : Component
         button.Attributes["aria-disabled"] = button.Disabled ? "true" : null;
         button.Attributes["data-state"] = TabsParts.OpenState(popup.Open);
         button.Children.Add(SelectParts.Glyph(rtl ? LucideIcons.ChevronLeft : LucideIcons.ChevronRight,
-            Slot + "-icon", "pointer-events-none ml-auto size-4 shrink-0"));
+            Slot + "-icon", "pointer-events-none ms-auto size-4 shrink-0"));
         button.OnKeyDown = EventComposition.Compose(button.OnKeyDown, e =>
         {
             if (e.DefaultPrevented || button.Disabled || !parent.IsOpen || e.Modifiers != KeyModifiers.None

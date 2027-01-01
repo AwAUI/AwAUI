@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text;
 using AwAUI.Css.Syntax;
 
@@ -108,9 +109,14 @@ public readonly struct LengthPercentage : IEquatable<LengthPercentage>
     {
         TagPx => _val,
         TagPercent => _val / 100f * percentageBasis,
-        TagLinear => ((LinearLengthPayload)_obj!).Resolve(percentageBasis),
-        _ => ((CalcExpression)_obj!).Evaluate(percentageBasis),
+        _ => ResolveExpression(percentageBasis),
     };
+
+    // 大量纯 px 和百分比调用点只需标量运算；让共享慢路径承担引用检查。
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    float ResolveExpression(float basis) => _tag == TagLinear
+        ? ((LinearLengthPayload)_obj!).Resolve(basis)
+        : ((CalcExpression)_obj!).Evaluate(basis);
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     public bool Equals(LengthPercentage other) => EqualsByRef(in other);
@@ -124,7 +130,7 @@ public readonly struct LengthPercentage : IEquatable<LengthPercentage>
     }
 
     // 生成的样式读写和差异比较会重复内联 Equals；混合长度和表达式比较只保留一份。
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     bool EqualsSlow(in LengthPercentage other)
     {
         // 两个线性值都含百分比基准且不含表达式；直接比较两个 float，保留 float.Equals 的 NaN 语义。
@@ -460,7 +466,7 @@ public readonly struct SizeValue : IEquatable<SizeValue>
         return EqualsSlow(in other);
     }
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     bool EqualsSlow(in SizeValue other)
     {
         if (_kind == SizeKind.CalcSize) return ((CalcSizeValue)_obj!).Equals((CalcSizeValue)other._obj!);
@@ -510,7 +516,7 @@ public readonly struct CornerRadius : IEquatable<CornerRadius>
 
     public bool Equals(CornerRadius other) => EqualsByRef(in other);
 
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal bool EqualsByRef(in CornerRadius other) => Horizontal.Equals(other.Horizontal) && Vertical.Equals(other.Vertical);
     public override bool Equals(object? obj) => obj is CornerRadius r && Equals(r);
     public override int GetHashCode() => HashCodeCompat.Combine(Horizontal.GetHashCode(), Vertical.GetHashCode());

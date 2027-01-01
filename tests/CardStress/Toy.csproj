@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>toy-bench</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AwAUIUseDesktop>true</AwAUIUseDesktop>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+    <CardSource Condition="'$(CardSource)' == ''">$(RepoRoot)artifacts/card-stress/Program.cs</CardSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RepoRoot)src/AwAUI/AwAUI.csproj" />
+    <Compile Include="$(CardSource)" Link="Program.cs" />
+  </ItemGroup>
+</Project>

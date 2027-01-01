@@ -28,6 +28,9 @@ public readonly struct HostFrameStatistics
     /// <summary><see cref="UIRoot.FrameNumber"/>。</summary>
     public long Frame { get; }
 
+    /// <summary>驱动本帧的平台帧钟时间戳（手动 RunFrame 时为宿主相对时间）。用于比较同一时钟的相邻帧，不是屏幕呈现时间。</summary>
+    public TimeSpan Timestamp { get; init; }
+
     /// <summary>Build 阶段（组件重建、协调、提交）。</summary>
     public double BuildMs { get; }
 
@@ -1311,7 +1314,10 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
                 UpdateCursor();
                 if (!internalRedrawOnly)
                 {
-                    LastFrame = new HostFrameStatistics(Root.FrameNumber, buildMs, timings, rasterMs, FrameClock.ElapsedMs(sw), rendered);
+                    LastFrame = new HostFrameStatistics(Root.FrameNumber, buildMs, timings, rasterMs, FrameClock.ElapsedMs(sw), rendered)
+                    {
+                        Timestamp = timestamp,
+                    };
                     // DevTools 的 Perf 采样需要本帧统计；FlushFrame 仍在 FrameCompleted 之前执行
                     dt?.AfterFrame();
                 }

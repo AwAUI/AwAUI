@@ -4,10 +4,22 @@ namespace AwAUI.Tailwind.Resources;
 internal static partial class EmbeddedCss
 {
     /// <summary><c>@import "tailwindcss"</c>，原版 preflight：逐字等于 Tailwind 发布的 <c>index.css</c>。</summary>
-    public const string Index = IndexHead + "\n" + IndexBase + "\n" + IndexTail;
+    public static string Index => OriginalIndex.Text;
 
     /// <summary><c>@import "tailwindcss"</c>，AwAUI preflight：<c>@layer base</c> 换成 <see cref="AwAUIPreflight"/>。</summary>
-    public const string IndexAwAUI = IndexHead + "\n@import \"tailwindcss/preflight.css\" layer(base);\n\n" + IndexTail;
+    public static string IndexAwAUI => AwAUIIndex.Text;
+
+    // 不把大段 CSS 声明为 const：除了常量元数据，编译器还会把两份完整入口折叠成独立字符串。
+    // 按 preflight 分开初始化，只为实际使用的版本拼接一次；编译器之间仅共享不可变文本。
+    static class OriginalIndex
+    {
+        internal static readonly string Text = IndexHead + "\n" + IndexBase + "\n" + IndexTail;
+    }
+
+    static class AwAUIIndex
+    {
+        internal static readonly string Text = IndexHead + "\n@import \"tailwindcss/preflight.css\" layer(base);\n\n" + IndexTail;
+    }
 
     /// <summary><c>@import "tailwindcss/utilities.css"</c>。</summary>
     public const string Utilities = "@tailwind utilities;\n";
@@ -29,7 +41,7 @@ internal static partial class EmbeddedCss
     /// </list>
     /// 需要逐字的 v4 preflight 时，用 <see cref="TailwindOptions.Preflight"/> = <see cref="PreflightKind.Tailwind"/>。
     /// </summary>
-    public const string AwAUIPreflight = """
+    public static string AwAUIPreflight => """
 *,
 ::before,
 ::after {

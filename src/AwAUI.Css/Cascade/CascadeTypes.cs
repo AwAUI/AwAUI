@@ -236,8 +236,22 @@ internal sealed class CompiledRule
         sheet.TryGetBlock(source, out var block);
         (Sheet, Source, Block) = (sheet, source, block);
     }
-    public LayerNode Layer { get; }
-    public MediaGate? Media { get; }
+    // 未变选择器仍由原索引持有；声明、源码区间及所有级联上下文必须取自本次编译。
+    internal void RebindContext(CascadeStyleSheet sheet, CssRule source, PropertyDeclarationBlock block, LayerNode layer,
+        MediaGate? media, ContainerGate? container, ScopeGate? scope, int order)
+    {
+        Sheet = sheet;
+        Source = source;
+        Block = block;
+        Layer = layer;
+        Media = media;
+        Container = container;
+        Scope = scope;
+        Order = order;
+    }
+
+    public LayerNode Layer { get; private set; }
+    public MediaGate? Media { get; private set; }
     public CascadeOrigin Origin => Sheet.Origin;
 
     /// <summary>所在的 <c>@container</c> 条件链；没有为 null。</summary>

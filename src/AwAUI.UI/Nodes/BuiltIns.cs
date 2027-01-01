@@ -36,16 +36,56 @@ public sealed class Text : ElementNode
 
     public Text(string? content) => Content = content;
 
+    // 普通文本和内容直绑不必为高亮、格式化写入器分别保留引用槽。
+    sealed class TextExtras
+    {
+        public string? Content;
+        public IReadOnlyList<TextHighlightSpan>? Highlights;
+        public Action<TextElement>? Writer;
+    }
+
+    object? _content;
+    TextExtras Extras
+    {
+        get
+        {
+            if (_content is TextExtras extras) return extras;
+            var created = new TextExtras { Content = _content as string, Writer = _content as Action<TextElement> };
+            _content = created;
+            return created;
+        }
+    }
+
     /// <summary>段首的纯文本内容。</summary>
-    public string? Content { get; set; }
+    public string? Content
+    {
+        get => _content as string ?? (_content as TextExtras)?.Content;
+        set
+        {
+            if (_content is null or string) _content = value;
+            else if (value is not null || _content is TextExtras) Extras.Content = value;
+        }
+    }
 
     /// <summary>只读文本持久高亮区间（底色 / 前景色），独立于当前文本选区。</summary>
-    public IReadOnlyList<TextHighlightSpan>? HighlightSpans { get; set; }
+    public IReadOnlyList<TextHighlightSpan>? HighlightSpans
+    {
+        get => (_content as TextExtras)?.Highlights;
+        set { if (value is not null || _content is TextExtras) Extras.Highlights = value; }
+    }
 
     /// <summary>细粒度响应式文本直绑：依赖的 <see cref="State{T}"/> / <see cref="Computed{T}"/> 变化时以 O(1) 直接改写 <see cref="TextElement"/>，不触发父组件重建。</summary>
     public Func<string?>? BindContent { get; set; }
 
-    internal Action<TextElement>? BindFormattedWriter { get; set; }
+    internal Action<TextElement>? BindFormattedWriter
+    {
+        get => _content as Action<TextElement> ?? (_content as TextExtras)?.Writer;
+        set
+        {
+            if (_content is null or Action<TextElement>) _content = value;
+            else if (value is not null || _content is TextExtras) Extras.Writer = value;
+        }
+    }
 
     /// <summary>创建细粒度响应式直绑文本节点。</summary>
     public static Text Bind(Func<string?> content) => new() { BindContent = content };

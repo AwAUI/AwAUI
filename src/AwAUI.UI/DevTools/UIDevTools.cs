@@ -73,6 +73,13 @@ public sealed class UIDevToolsOptions
     /// </summary>
     public Action<IReadOnlyList<string>>? ClassCandidatesRemoved { get; set; }
 
+    /// <summary>
+    /// 帧末类名差集（新增、移除），两者都为空时不调用。可用
+    /// <c>(added, removed) => runtime.UpdateCandidates(added, removed, reportInvalid: false)</c> 一次更新样式表。
+    /// 独立的新增和移除回调仍会触发，同一个运行时只需接其中一种。
+    /// </summary>
+    public Action<IReadOnlyList<string>, IReadOnlyList<string>>? ClassCandidatesChanged { get; set; }
+
     /// <summary>复用的 Agent（多个窗口共享一个 Agent，各自是一个目标）；为 null 时新建，随 <see cref="UIDevTools"/> 释放。</summary>
     public DevToolsAgent? Agent { get; set; }
 
@@ -181,8 +188,8 @@ public sealed class UIDevTools : IDisposable
             HotReloadManager.Attach(host.Root);
             _hotReloadAttached = true;
         }
-        if (options.ClassCandidates is not null || options.ClassCandidatesRemoved is not null)
-            _classCandidates = new ClassCandidateObserver(host.Root, options.ClassCandidates, options.ClassCandidatesRemoved);
+        if (options.ClassCandidates is not null || options.ClassCandidatesRemoved is not null || options.ClassCandidatesChanged is not null)
+            _classCandidates = new ClassCandidateObserver(host.Root, options.ClassCandidates, options.ClassCandidatesRemoved, options.ClassCandidatesChanged);
         if (_classCandidates is not null) host.Root.AddObserver(_classCandidates);
         Target.Tree = _tree;
         Target.Styles = _styles;

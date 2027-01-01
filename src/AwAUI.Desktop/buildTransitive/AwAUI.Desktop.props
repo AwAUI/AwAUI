@@ -163,6 +163,18 @@
     </ItemGroup>
   </Target>
 
+  <!-- 仅对显式选择的 macOS NativeAOT 桌面应用预链接启动使用的系统框架。
+       保留运行时加载路径；无窗口程序和其他平台不需要为此引入额外系统依赖。
+       与低内存预设正交，若还需要减小磁盘体积，可单独指定 IlcDehydrate=true（增加私有页）。 -->
+  <Target Name="AwAUIPrelinkMacFrameworks" BeforeTargets="LinkNative"
+          Condition="'$(AwAUIPrelinkMacFrameworks)' == 'true' and '$(PublishAot)' == 'true'
+                     and ('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe')
+                     and $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx-'))">
+    <ItemGroup>
+      <LinkerArg Include="-Wl,-needed_framework,AppKit,-needed_framework,CoreGraphics,-needed_framework,CoreText,-needed_framework,QuartzCore,-needed_framework,Metal" />
+    </ItemGroup>
+  </Target>
+
   <!-- 预设让发布版与 Debug 的行为不同，发布时说明一次；应用在项目文件里改回后不再提示。 -->
   <Target Name="AwAUIReportSizeOptimizedPreset" BeforeTargets="PrepareForPublish"
           Condition="'$(PublishAot)' == 'true' and '$(SizeOptimized)' == 'true'">

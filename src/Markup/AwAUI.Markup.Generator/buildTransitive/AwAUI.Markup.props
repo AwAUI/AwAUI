@@ -34,6 +34,11 @@
       AwAUITailwindRegister       false 时不生成模块初始化器（不自动登记到 AwAUI.UI.AppStyleSheets），由应用自己调用 TailwindStyles.Register()
       AwAUITailwindAutoSource     false 时不自动扫描 *.awaui 与 C# 文件，只扫描 @source 与 AwAUITailwindSource 指定的文件
       AwAUITailwindMinify         Tailwind 样式表的压缩开关；未设置时继承 AwAUICssMinify（默认 true），设为 false 可关闭压缩
+      AwAUITailwindCompressGeneratedCss  设为 true 可用 Deflate 存储大于 16K 字符的静态 CSS（默认 false）。
+                                   仅 Release、无热重载、C# 9+、.NET 7+，与 Minify 独立；首次读取时解压并保留字符串。
+                                   在生成该入口的项目中启用，不能重新压缩已编译的 NuGet 依赖。
+      AwAUITailwindCompressRuntimeCss  Runtime 入口的独立开关（默认 false），适用上述相同限制。
+                                   仅压缩静态 Css，EntryCss、Candidates 和 CreateRuntime() 保持原样。
       AwAUITailwindPreflight      Tailwind 时使用原版 preflight（默认 AwAUI 版）
       AwAUITailwindRuntime        true 时额外生成入口 CSS 原文（EntryCss）与 CreateRuntime()，供运行时补全；要求项目引用 AwAUI.Tailwind
   -->
@@ -42,6 +47,10 @@
     <CompilerVisibleProperty Include="AwAUITailwindRegister" />
     <CompilerVisibleProperty Include="AwAUITailwindAutoSource" />
     <CompilerVisibleProperty Include="AwAUITailwindMinify" />
+    <CompilerVisibleProperty Include="AwAUITailwindCompressGeneratedCss" />
+    <CompilerVisibleProperty Include="AwAUITailwindCompressRuntimeCss" />
+    <CompilerVisibleProperty Include="HotReloadEnabled" />
+    <CompilerVisibleProperty Include="DotNetWatchBuild" />
     <CompilerVisibleProperty Include="AwAUITailwindPreflight" />
     <CompilerVisibleProperty Include="AwAUITailwindRuntime" />
     <CompilerVisibleItemMetadata Include="AdditionalFiles" MetadataName="AwAUITailwind" />

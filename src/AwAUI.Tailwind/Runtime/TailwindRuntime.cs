@@ -18,9 +18,8 @@ namespace AwAUI.Tailwind.Runtime;
 /// <see cref="TailwindCompiler.AddCandidates"/> 的增量结果逐条给出规则与下标，把它们按 <see cref="TailwindGeneratedRule.Index"/> 插入
 /// 逐条规则列表即可保持 v4 的工具顺序。追加的 <c>@layer theme</c> 块不会打乱层序：基线里的
 /// <c>@layer theme, base, components, utilities</c> 已经确定了层顺序，晚到的主题变量仍然属于 theme 层（在 utilities 之前）。
-/// 文本本身增量维护：新的规则只在已有的 <c>@layer utilities</c> 块中按序插入，主题块插在全局块之前，<c>@property</c> / <c>@keyframes</c>
-/// 追加在末尾；<see cref="RemoveCandidates"/> 只删除规则文本、保留空槽位，重新加入时在原位恢复。每次变化仍生成一份新的完整字符串，
-/// <see cref="Css"/> 通过引用交换原子更新（读取方看到旧文本或新文本，不会看到半份样式表）。
+/// 规则和块按段维护，只有读取 <see cref="Css"/> 或消费延迟绑定的快照时才拼出整串。
+/// <see cref="RemoveCandidates"/> 暂存撤回的规则，超过 <see cref="RemovedCandidateCacheSize"/> 时同步回收空槽和编译缓存。
 /// </para>
 /// <para>
 /// 线程安全：所有公开成员内部加锁，可从多个线程调用。未知或无效的类名不会抛出，而是收集到 <see cref="InvalidCandidates"/>
@@ -50,13 +49,14 @@ public sealed class TailwindRuntime
     readonly List<string> _invalid = new();
     readonly Dictionary<string, List<TailwindGeneratedRule>> _removed = new(StringComparer.Ordinal);
 
-    // 增量组合文本：规则偏移与各段起点只在锁内读写
-    readonly StringBuilder _text = new();
-    readonly List<int> _ruleOffsets = new();
-    int _utilitiesStart = -1;   // 第一条规则在 _text 中的位置；-1 表示还没有 @layer utilities 块
-    int _utilitiesEnd = -1;     // utilities 块结束（闭括号前）的位置
-    int _themeStart;            // 第一个 @layer theme 块的位置（没有主题块时等于 _globalsStart）
-    int _globalsStart;          // 第一个全局块（@property / @keyframes）的位置
+    int _removedCandidateCacheSize;
+    bool _legacyInlineOrder;
+
+    // utilities 始终紧跟规范化后的基线，即使撤回了最后一条规则也要保留空层。
+    // 顶层变化通知只需要段边界，不再为每条规则移动后缀偏移或维护第二份完整可变文本。
+    bool _hasUtilities;
+    int _globalsStart;
+    int _length;
     int _dirtyFrom = int.MaxValue; // 本次修改中第一个可能变化的顶层位置
     int _lastChangedFrom;       // 最近一次成功修改的 _dirtyFrom
 
@@ -66,7 +66,8 @@ public sealed class TailwindRuntime
     static volatile bool s_enabled;
 #endif
 
-    string _css;
+    string? _css;
+    Lazy<string>? _snapshot;
 
     /// <summary>
     /// 创建运行时补全。构造时编译一次入口样式表（错误抛出 <see cref="TailwindException"/>），再建立构建期基线。
@@ -79,7 +80,10 @@ public sealed class TailwindRuntime
         if (entryCss is null) throw new ArgumentNullException(nameof(entryCss));
         _compiler = TailwindCompiler.Create(entryCss, options);
         _baseCss = _compiler.Build(Array.Empty<string>());
-        BuildText();
+        if (_baseCss.Length != 0 && _baseCss[^1] != '\n') _baseCss += "\n";
+        _globalsStart = _length = _baseCss.Length;
+        _legacyInlineOrder = _compiler.HasInlineCandidates;
+        _removedCandidateCacheSize = _legacyInlineOrder ? int.MaxValue : 1024;
         if (baselineCandidates is not null)
         {
             var list = new List<string>();
@@ -87,7 +91,6 @@ public sealed class TailwindRuntime
                 if (!string.IsNullOrEmpty(c)) list.Add(c);
             if (list.Count > 0) Apply(_compiler.AddCandidates(list));
         }
-        _css = _text.ToString();
     }
 
     /// <summary>
@@ -99,8 +102,50 @@ public sealed class TailwindRuntime
         set => s_enabled = value;
     }
 
+    /// <summary>
+    /// 暂存已移除候选的数量上限（默认 1024）。超出时整批回收，0 表示不暂存；再次加入已回收的候选时按原排序重新编译。
+    /// 含 <c>@source inline</c> 候选的入口默认保留旧的插入顺序与无限历史（<see cref="int.MaxValue"/>）；
+    /// 显式设置有限值时，后续插入仅对动态规则计算下标，不再计入固定基线内的候选。
+    /// 不限制仍生效的候选、已输出的共享主题和全局块，也不清除 <see cref="InvalidCandidates"/> 的诊断历史。
+    /// </summary>
+    public int RemovedCandidateCacheSize
+    {
+        get { lock (_gate) return _removedCandidateCacheSize; }
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            lock (_gate)
+            {
+                if (_legacyInlineOrder && value != int.MaxValue)
+                {
+                    _compiler.ExcludeInlineFromRuntimeSort();
+                    _legacyInlineOrder = false;
+                }
+                _removedCandidateCacheSize = value;
+                TrimRemovedCandidates();
+            }
+        }
+    }
+
     /// <summary>当前完整的样式表文本（原子读取）。可以直接交给 <c>AwAUI.UI.AppStyleSheet.Update</c> 或重新解析。</summary>
-    public string Css => Volatile.Read(ref _css);
+    public string Css
+    {
+        get
+        {
+            var css = Volatile.Read(ref _css);
+            if (css != null) return css;
+            lock (_gate)
+            {
+                if (_css != null) return _css;
+                css = _snapshot?.Value ?? string.Create(_length, this, static (buffer, runtime) => runtime.CopyCss(buffer));
+                Volatile.Write(ref _css, css);
+                return css;
+            }
+        }
+    }
+
+    /// <summary>当前 CSS 的 UTF-16 长度；即使有尚未读取的变化，也不需要拼接字符串。</summary>
+    public int CssLength { get { lock (_gate) return _length; } }
 
     /// <summary>无法生成样式的类名（按首次出现的顺序，每个只记一次）；不会抛出异常。</summary>
     public IReadOnlyList<string> InvalidCandidates
@@ -109,6 +154,16 @@ public sealed class TailwindRuntime
         {
             lock (_gate) return _invalid.ToArray();
         }
+    }
+
+    /// <summary>
+    /// 查询 <see cref="InvalidCandidates"/> 中是否已经报告过此类名，不复制历史、不触发编译或诊断。
+    /// 未提交过或仅被 <see cref="TryAddCandidates"/> 忽略的类名返回 false；这不是有效性校验。
+    /// </summary>
+    public bool IsInvalidCandidate(string candidate)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        lock (_gate) return _invalidSet.Contains(candidate);
     }
 
     /// <summary>
@@ -123,7 +178,7 @@ public sealed class TailwindRuntime
     /// <summary>
     /// <see cref="Css"/> 发生变化时报告第一个可能变化的顶层规则起点（<see cref="Css"/> 中的绝对偏移）。
     /// 偏移之前的新旧文本逐字符相同，可以直接交给 <c>AppStyleSheet.Update(css, changedAt)</c> 做增量解析。
-    /// 规则都在同一个 <c>@layer utilities</c> 块里，所以插入 / 移除规则时偏移就是该块的开头（整块重新解析，基线前缀仍复用）；
+    /// 规则都在同一个 <c>@layer utilities</c> 块里，所以插入 / 移除规则时偏移就是该块的开头（解析器可继续复用层内未变的叶子规则）；
     /// 追加主题块时是原全局块起点；追加 <c>@property</c> / <c>@keyframes</c> 时是原文本末尾。在锁外、<see cref="Changed"/> 之后触发。
     /// </summary>
     public event Action<TailwindRuntime, int>? ChangedFrom;
@@ -158,6 +213,55 @@ public sealed class TailwindRuntime
         return new Unbind(this, OnChanged);
     }
 
+    /// <summary>
+    /// 按需发布不可变的分段快照与顶层变化起点。首次以 0 通知，后续随 <see cref="Changed"/> 通知。
+    /// 可用 <c>runtime.BindDeferred(sheet.UpdateDeferred)</c> 合并两次读取之间的多次编辑。保留的旧快照
+    /// 仅引用当时的片段，稍后读取 <c>Value</c> 不受之后的增删影响，也不会保活 Runtime。
+    /// </summary>
+    public IDisposable BindDeferred(Action<Lazy<string>, int> apply)
+    {
+        ArgumentNullException.ThrowIfNull(apply);
+        void OnChanged(TailwindRuntime runtime)
+        {
+            Lazy<string> snapshot;
+            int offset;
+            lock (runtime._gate)
+            {
+                snapshot = runtime.Capture();
+                offset = runtime._lastChangedFrom;
+            }
+            apply(snapshot, offset);
+        }
+        Lazy<string> initial;
+        lock (_gate)
+        {
+            initial = Capture();
+            Changed += OnChanged;
+        }
+        try { apply(initial, 0); }
+        catch { Changed -= OnChanged; throw; }
+        return new Unbind(this, OnChanged);
+    }
+
+    // 锁内只复制不可变片段引用。多个绑定和 Css 读取共享一个快照，求值后 Lazy 释放片段数组。
+    Lazy<string> Capture()
+    {
+        if (_snapshot != null) return _snapshot;
+        if (_css != null) return _snapshot = new Lazy<string>(_css);
+        var parts = new string[1 + (_hasUtilities ? _rules.Count + 2 : 0) + _themeBlocks.Count + _globalBlocks.Count];
+        int i = 0;
+        parts[i++] = _baseCss;
+        if (_hasUtilities)
+        {
+            parts[i++] = UtilitiesHead;
+            foreach (var rule in _rules) parts[i++] = rule.Css;
+            parts[i++] = UtilitiesTail;
+        }
+        _themeBlocks.CopyTo(parts, i);
+        _globalBlocks.CopyTo(parts, i + _themeBlocks.Count);
+        return _snapshot = new Lazy<string>(() => string.Concat(parts));
+    }
+
     sealed class Unbind : IDisposable
     {
         TailwindRuntime? _runtime;
@@ -180,138 +284,186 @@ public sealed class TailwindRuntime
     /// 加入候选类名：只为新出现的类名生成样式。返回样式表是否发生变化；变化时更新 <see cref="Css"/> 并触发 <see cref="Changed"/>。
     /// 未知或无效的类名收集到 <see cref="InvalidCandidates"/> 并触发 <see cref="InvalidCandidate"/>，不抛出。关闭 <see cref="Enabled"/> 时直接返回 false。
     /// </summary>
-    public bool AddCandidates(IEnumerable<string> candidates) => AddCandidates(candidates, reportInvalid: true);
+    public bool AddCandidates(IEnumerable<string> candidates) =>
+        AddOnly(candidates, reportInvalid: true);
 
     /// <summary>
     /// 与 <see cref="AddCandidates"/> 相同，但未知类名直接忽略、不记入 <see cref="InvalidCandidates"/>。
     /// 适合把扫描整棵元素树得到的混合类名（其中包含应用自定义的非 Tailwind 类）喂进来，见 <c>UIDevToolsOptions.ClassCandidates</c>。
     /// </summary>
-    public bool TryAddCandidates(IEnumerable<string> candidates) => AddCandidates(candidates, reportInvalid: false);
+    public bool TryAddCandidates(IEnumerable<string> candidates) =>
+        AddOnly(candidates, reportInvalid: false);
 
     /// <summary>
     /// 移除候选类名对应的工具规则（元素树里不再出现的类名）。被移除规则按候选缓存，之后再次
-    /// <see cref="AddCandidates"/> 同一个类名会原位恢复，不需要重新编译。返回样式表是否发生变化。
+    /// <see cref="AddCandidates"/> 同一个类名时，尚在缓存内的规则原位恢复，已回收的重新编译。返回样式表是否发生变化。
     /// <para>
     /// 只撤回工具规则：已经追加的主题变量与 <c>@property</c> / <c>@keyframes</c> 保持不动（它们是共享的，
     /// 可能还被其他类使用，而且按 v4 的层序必须留在原处）。从未加入过或无效的类名不做事。
     /// </para>
     /// </summary>
-    public bool RemoveCandidates(IEnumerable<string> candidates)
+    public bool RemoveCandidates(IEnumerable<string> candidates) =>
+        ChangeCandidates(null, candidates ?? throw new ArgumentNullException(nameof(candidates)), reportInvalid: false);
+
+    /// <summary>
+    /// 合并一次更新中的新增与撤回（例如帧末的类名差集），最多发布一份新文本和一对变化事件。
+    /// 同时出现在两个集合中的类名按新增处理。<paramref name="reportInvalid"/> 为 false 时忽略未知类名。
+    /// </summary>
+    public bool UpdateCandidates(IEnumerable<string> added, IEnumerable<string> removed, bool reportInvalid = true) =>
+        ChangeCandidates(added ?? throw new ArgumentNullException(nameof(added)),
+            removed ?? throw new ArgumentNullException(nameof(removed)), reportInvalid);
+
+    bool IsActive(string candidate) => _compiler.HasCompiledCandidate(candidate) && !_removed.ContainsKey(candidate);
+
+    // 单独保留只增不减的入口，让 NativeAOT 能在这种应用中裁掉撤回、压实和缓存回收路径。
+    bool AddOnly(IEnumerable<string> candidates, bool reportInvalid)
     {
         if (candidates is null) throw new ArgumentNullException(nameof(candidates));
         if (!s_enabled) return false;
-
-        bool changed = false;
-        int from = 0;
+        int from;
+        List<string>? invalid;
         lock (_gate)
         {
+            var batch = CollectAdditions(candidates, null, reportInvalid);
+            invalid = batch.Invalid;
             _dirtyFrom = int.MaxValue;
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var c in candidates)
-            {
-                if (string.IsNullOrEmpty(c) || !seen.Add(c) || _removed.ContainsKey(c)) continue;
-                var slots = new List<int>();
-                for (int i = 0; i < _rules.Count; i++)
-                    if (_rules[i].Css.Length > 0 && string.Equals(_rules[i].Candidate, c, StringComparison.Ordinal))
-                        slots.Add(i);
-                if (slots.Count == 0) continue;
-                var cached = new List<TailwindGeneratedRule>(slots.Count);
-                foreach (int slot in slots) cached.Add(_rules[slot]);
-                // 从后往前删除文本段，前面规则的下标不受影响；规则槽位保留，恢复时回到原位
-                for (int j = slots.Count - 1; j >= 0; j--) DeactivateRuleAt(slots[j]);
-                _removed[c] = cached;
-                changed = true;
-            }
+            from = Activate(batch.Fresh, batch.Seen) ? Publish() : -1;
+        }
+        return Notify(invalid, from);
+    }
+
+    bool ChangeCandidates(IEnumerable<string>? added, IEnumerable<string> removed, bool reportInvalid)
+    {
+        if (!s_enabled) return false;
+        int from = -1;
+        List<string>? invalid;
+        lock (_gate)
+        {
+            // 先枚举完两侧再撤回文本；迭代器抛错不能留下已撤回但尚未发布的半份样式表。
+            HashSet<string>? pending = null;
+            foreach (var c in removed)
+                if (!string.IsNullOrEmpty(c) && IsActive(c)) (pending ??= new(StringComparer.Ordinal)).Add(c);
+            var batch = CollectAdditions(added, pending, reportInvalid);
+            invalid = batch.Invalid;
+            _dirtyFrom = int.MaxValue;
+            bool changed = pending is { Count: > 0 } && Deactivate(pending);
+            changed |= Activate(batch.Fresh, batch.Seen);
             if (changed)
             {
-                from = _dirtyFrom == int.MaxValue ? 0 : _dirtyFrom;
-                Volatile.Write(ref _lastChangedFrom, from);
-                Volatile.Write(ref _css, _text.ToString());
+                TrimRemovedCandidates();
+                from = Publish();
             }
         }
-        if (changed)
+        return Notify(invalid, from);
+    }
+
+    (List<string>? Fresh, List<string>? Invalid, HashSet<string>? Seen) CollectAdditions(IEnumerable<string>? added, HashSet<string>? pending, bool reportInvalid)
+    {
+        List<string>? invalid = null;
+        List<string>? fresh = null;
+        HashSet<string>? seen = null;
+        if (added is string[] array)
         {
-            Changed?.Invoke(this);
-            ChangedFrom?.Invoke(this, from);
+            // Split / 构建期基线常直接传数组。全为活动类时连枚举器和去重集合也不分配。
+            foreach (var c in array) Collect(c);
+        }
+        else if (added != null)
+        {
+            foreach (var c in added) Collect(c);
+        }
+
+        void Collect(string c)
+        {
+            if (string.IsNullOrEmpty(c)) return;
+            pending?.Remove(c);
+            if (IsActive(c) || _invalidSet.Contains(c)) return;
+            if (!(seen ??= new(StringComparer.Ordinal)).Add(c)) return;
+            if (!c.StartsWith("--", StringComparison.Ordinal) && !_removed.ContainsKey(c) && !_compiler.IsValidCandidate(c))
+            {
+                if (reportInvalid) (invalid ??= new()).Add(c);
+                return;
+            }
+            (fresh ??= new()).Add(c);
+        }
+
+        if (invalid != null)
+            foreach (var c in invalid)
+                if (_invalidSet.Add(c)) _invalid.Add(c);
+
+        return (fresh, invalid, seen);
+    }
+
+    bool Activate(List<string>? fresh, HashSet<string>? seen)
+    {
+        if (fresh == null) return false;
+        // 大批恢复按槽位顺序合并一次。恢复和新编译分开，避免新规则移动旧槽位。
+        bool restoredBatch = fresh.Count >= 16 && _removed.Count >= 16 && RestoreBatch(fresh, seen!);
+        bool changed = false;
+        // 就地筛掉可以直接恢复的候选，避免第二份临时列表。
+        int count = 0;
+        for (int i = 0; i < fresh.Count; i++)
+        {
+            string c = fresh[i];
+            if (!_removed.Remove(c, out var cached))
+            {
+                fresh[count++] = c;
+                continue;
+            }
+            if (!restoredBatch) RestoreCandidate(c, cached);
+            changed = true;
+        }
+        if (count > 0)
+        {
+            fresh.RemoveRange(count, fresh.Count - count);
+            var delta = _compiler.AddCandidates(fresh);
+            if (!delta.IsEmpty)
+            {
+                Apply(delta);
+                changed = true;
+            }
         }
         return changed;
     }
 
-    bool AddCandidates(IEnumerable<string> candidates, bool reportInvalid)
+    int Publish()
     {
-        if (candidates is null) throw new ArgumentNullException(nameof(candidates));
-        if (!s_enabled) return false;
+        int from = _dirtyFrom == int.MaxValue ? 0 : _dirtyFrom;
+        Volatile.Write(ref _lastChangedFrom, from);
+        _snapshot = null;
+        Volatile.Write(ref _css, null);
+        return from;
+    }
 
-        bool changed = false;
-        int from = 0;
-        List<string>? added = null;
-        lock (_gate)
-        {
-            _dirtyFrom = int.MaxValue;
-            var fresh = new List<string>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var c in candidates)
-            {
-                if (string.IsNullOrEmpty(c) || !seen.Add(c)) continue;
-                // --name：主题变量的引用，由编译器标记为已用；不是工具类，不按候选判断有效性
-                if (c.Length > 1 && c[0] == '-' && c[1] == '-')
-                {
-                    fresh.Add(c);
-                    continue;
-                }
-                if (_invalidSet.Contains(c)) continue;
-                if (!_compiler.IsValidCandidate(c))
-                {
-                    if (!reportInvalid) continue;
-                    _invalidSet.Add(c);
-                    _invalid.Add(c);
-                    (added ??= new List<string>()).Add(c);
-                    continue;
-                }
-                fresh.Add(c);
-            }
-            if (fresh.Count > 0)
-            {
-                bool applied = false;
-                // 曾被移除的类名用缓存的规则恢复；其余交给编译器生成增量
-                var toCompile = new List<string>(fresh.Count);
-                foreach (var c in fresh)
-                {
-                    if (!_removed.TryGetValue(c, out var cached))
-                    {
-                        toCompile.Add(c);
-                        continue;
-                    }
-                    _removed.Remove(c);
-                    RestoreCandidate(c, cached);
-                    applied = true;
-                }
-                if (toCompile.Count > 0)
-                {
-                    var delta = _compiler.AddCandidates(toCompile);
-                    if (!delta.IsEmpty)
-                    {
-                        Apply(delta);
-                        applied = true;
-                    }
-                }
-                if (applied)
-                {
-                    from = _dirtyFrom == int.MaxValue ? 0 : _dirtyFrom;
-                    Volatile.Write(ref _lastChangedFrom, from);
-                    Volatile.Write(ref _css, _text.ToString());
-                    changed = true;
-                }
-            }
-        }
-        if (added is not null)
-            foreach (var candidate in added) InvalidCandidate?.Invoke(this, candidate);
-        if (changed)
+    bool Notify(List<string>? invalid, int from)
+    {
+        if (invalid != null)
+            foreach (var c in invalid) InvalidCandidate?.Invoke(this, c);
+        if (from >= 0)
         {
             Changed?.Invoke(this);
             ChangedFrom?.Invoke(this, from);
         }
-        return changed;
+        return from >= 0;
+    }
+
+    bool Deactivate(HashSet<string> pending)
+    {
+        // 一次顺序扫描，按原顺序缓存同一候选的多条规则。
+        int shift = 0;
+        for (int i = 0; i < _rules.Count; i++)
+        {
+            var rule = _rules[i];
+            if (rule.Css.Length == 0 || !pending.Contains(rule.Candidate)) continue;
+            if (!_removed.TryGetValue(rule.Candidate, out var cached))
+                _removed.Add(rule.Candidate, cached = new(1));
+            cached.Add(rule);
+            shift += rule.Css.Length;
+            // 负下标专指撤回的槽位，不能和优化后本就为空的同名规则混淆。
+            _rules[i] = new TailwindGeneratedRule(rule.Candidate, "", -1);
+        }
+        if (shift == 0) return false;
+        AdjustUtilities(-shift);
+        return true;
     }
 
     void Apply(TailwindDelta delta)
@@ -327,16 +479,16 @@ public sealed class TailwindRuntime
         {
             string block = ThemeBlock(delta.ThemeCss);
             MarkDirty(_globalsStart);
-            _text.Insert(_globalsStart, block);
+            _length += block.Length;
             _globalsStart += block.Length;
-            _themeBlocks.Add(delta.ThemeCss);
+            _themeBlocks.Add(block);
         }
         if (delta.GlobalCss.Length > 0)
         {
             string block = GlobalBlock(delta.GlobalCss);
-            MarkDirty(_text.Length);
-            _text.Append(block);
-            _globalBlocks.Add(delta.GlobalCss);
+            MarkDirty(_length);
+            _length += block.Length;
+            _globalBlocks.Add(block);
         }
     }
 
@@ -346,39 +498,48 @@ public sealed class TailwindRuntime
         if (offset >= 0 && offset < _dirtyFrom) _dirtyFrom = offset;
     }
 
-    /// <summary><c>@layer utilities</c> 块的开头；还没有该块时等于主题 / 全局区起点。</summary>
-    int UtilitiesBlockStart => _utilitiesStart < 0 ? _themeStart : _utilitiesStart - UtilitiesHead.Length;
+    void AdjustUtilities(int delta)
+    {
+        MarkDirty(_baseCss.Length);
+        _globalsStart += delta;
+        _length += delta;
+    }
 
-    /// <summary>把一条规则插到逐条规则列表的 <paramref name="index"/> 处，同时更新组合文本与偏移。</summary>
     void InsertRule(int index, TailwindGeneratedRule rule)
     {
-        string css = rule.Css;
-        if (_utilitiesStart < 0)
+        int added = rule.Css.Length;
+        if (!_hasUtilities)
         {
-            // 还没有 @layer utilities 块（基线没有任何候选）：在主题 / 全局块之前建一个。
-            // 这时列表必然为空，index 已被钳到 0。
-            int at = _themeStart;
-            MarkDirty(at);
-            _text.Insert(at, UtilitiesHead + css + UtilitiesTail);
-            _utilitiesStart = at + UtilitiesHead.Length;
-            _utilitiesEnd = _utilitiesStart + css.Length;
-            int shift = UtilitiesHead.Length + css.Length + UtilitiesTail.Length;
-            _themeStart += shift;
-            _globalsStart += shift;
-            _ruleOffsets.Add(_utilitiesStart);
-            _rules.Insert(index, rule);
-            return;
+            _hasUtilities = true;
+            added += UtilitiesHead.Length + UtilitiesTail.Length;
         }
-
-        MarkDirty(UtilitiesBlockStart);
-        int offset = index >= _ruleOffsets.Count ? _utilitiesEnd : _ruleOffsets[index];
-        _text.Insert(offset, css);
-        _utilitiesEnd += css.Length;
-        _themeStart += css.Length;
-        _globalsStart += css.Length;
-        for (int i = index; i < _ruleOffsets.Count; i++) _ruleOffsets[i] += css.Length;
-        _ruleOffsets.Insert(index, offset);
         _rules.Insert(index, rule);
+        AdjustUtilities(added);
+    }
+
+    bool RestoreBatch(List<string> fresh, HashSet<string> seen)
+    {
+        // 仅在确有足够多缓存命中时走批量路径。保留未命中的相对顺序。
+        int hits = 0;
+        foreach (string name in fresh)
+            if (_removed.ContainsKey(name)) hits++;
+        if (hits < 16) return false;
+
+        // 复用本批去重集合，不再复制一份撤回字典。seen 中可能含无效类，但它们不会有空槽。
+        // 撤回时按顺序记录，倒序从尾部取，保留同一候选的多条规则和原本就是空的规则。
+        int added = 0;
+        for (int i = _rules.Count - 1; i >= 0; i--)
+        {
+            var rule = _rules[i];
+            if (rule.Index >= 0 || !seen.Contains(rule.Candidate)) continue;
+            var cached = _removed[rule.Candidate];
+            int last = cached.Count - 1;
+            _rules[i] = cached[last];
+            added += _rules[i].Css.Length;
+            cached.RemoveAt(last);
+        }
+        AdjustUtilities(added);
+        return true;
     }
 
     /// <summary>把候选的规则文本放回它原来占据的空槽位（顺序因此与移除前完全一致）。</summary>
@@ -387,43 +548,54 @@ public sealed class TailwindRuntime
         int k = 0;
         for (int i = 0; i < _rules.Count && k < cached.Count; i++)
         {
-            if (_rules[i].Css.Length != 0 || !string.Equals(_rules[i].Candidate, candidate, StringComparison.Ordinal))
+            if (_rules[i].Index >= 0 || !string.Equals(_rules[i].Candidate, candidate, StringComparison.Ordinal))
                 continue;
-            RestoreRuleAt(i, cached[k++]);
+            _rules[i] = cached[k++];
+            AdjustUtilities(_rules[i].Css.Length);
         }
     }
 
-    /// <summary>撤回一条规则的文本，但保留它在规则列表里的槽位（<see cref="TailwindGeneratedRule.Css"/> 变为空串）。</summary>
-    void DeactivateRuleAt(int index)
+    // 只压实索引，不重建入口或改写 CSS。即使所有槽位都回收，已输出的空 utilities 层仍然存在。
+    void TrimRemovedCandidates()
     {
-        MarkDirty(UtilitiesBlockStart);
-        var rule = _rules[index];
-        int offset = _ruleOffsets[index];
-        int length = rule.Css.Length;
-        _text.Remove(offset, length);
-        _utilitiesEnd -= length;
-        _themeStart -= length;
-        _globalsStart -= length;
-        for (int i = index + 1; i < _ruleOffsets.Count; i++) _ruleOffsets[i] -= length;
-        _ruleOffsets[index] = offset;
-        _rules[index] = new TailwindGeneratedRule(rule.Candidate, "", rule.Index);
+        if (_removed.Count <= _removedCandidateCacheSize) return;
+        _compiler.ForgetRemovedCandidates(_removed.Keys);
+        int kept = 0;
+        for (int i = 0; i < _rules.Count; i++)
+        {
+            if (_removed.ContainsKey(_rules[i].Candidate)) continue;
+            _rules[kept++] = _rules[i];
+        }
+        _rules.RemoveRange(kept, _rules.Count - kept);
+        _removed.Clear();
+        // 极大单批撤销后归还高水位容量，普通批次保留缓冲区供复用。
+        if (_rules.Capacity > 4096 && _rules.Capacity / 4 > kept)
+        {
+            _rules.TrimExcess();
+            _removed.TrimExcess();
+        }
     }
 
-    /// <summary>把规则文本插回空槽位，并更新后续偏移。</summary>
-    void RestoreRuleAt(int index, TailwindGeneratedRule rule)
+    // 无延迟订阅时，首次读取直接写入最终字符串，不创建片段数组或中间 StringBuilder。
+    void CopyCss(Span<char> buffer)
     {
-        MarkDirty(UtilitiesBlockStart);
-        int offset = _ruleOffsets[index];
-        int length = rule.Css.Length;
-        _text.Insert(offset, rule.Css);
-        _utilitiesEnd += length;
-        _themeStart += length;
-        _globalsStart += length;
-        for (int i = index + 1; i < _ruleOffsets.Count; i++) _ruleOffsets[i] += length;
-        _rules[index] = rule;
+        static void Write(ref Span<char> destination, string part)
+        {
+            part.AsSpan().CopyTo(destination);
+            destination = destination.Slice(part.Length);
+        }
+        Write(ref buffer, _baseCss);
+        if (_hasUtilities)
+        {
+            Write(ref buffer, UtilitiesHead);
+            foreach (var rule in _rules) Write(ref buffer, rule.Css);
+            Write(ref buffer, UtilitiesTail);
+        }
+        foreach (var block in _themeBlocks) Write(ref buffer, block);
+        foreach (var block in _globalBlocks) Write(ref buffer, block);
     }
 
-    /// <summary>从当前规则与块列表重新拼出整份文本（偏移的参考实现，测试用它校验增量组合）。</summary>
+    /// <summary>从当前规则与块列表重新拼出整份文本（独立的参考实现，测试用它校验增量组合）。</summary>
     internal string Recompose()
     {
         lock (_gate)
@@ -431,42 +603,16 @@ public sealed class TailwindRuntime
             var sb = new StringBuilder(_baseCss.Length + _rules.Count * 96 + 256);
             sb.Append(_baseCss);
             if (sb.Length > 0 && sb[sb.Length - 1] != '\n') sb.Append('\n');
-            if (_rules.Count > 0)
+            if (_hasUtilities)
             {
                 sb.Append("@layer utilities {\n");
                 foreach (var rule in _rules) sb.Append(rule.Css);
                 sb.Append("}\n");
             }
-            foreach (var theme in _themeBlocks) sb.Append(ThemeBlock(theme));
-            foreach (var global in _globalBlocks) sb.Append(GlobalBlock(global));
+            foreach (var theme in _themeBlocks) sb.Append(theme);
+            foreach (var global in _globalBlocks) sb.Append(global);
             return sb.ToString();
         }
-    }
-
-    /// <summary>初始文本（基线 + 空的主题 / 全局区），并记录各段起点。</summary>
-    void BuildText()
-    {
-        _text.Clear();
-        _text.Append(_baseCss);
-        if (_text.Length > 0 && _text[_text.Length - 1] != '\n') _text.Append('\n');
-        _utilitiesStart = _utilitiesEnd = -1;
-        _ruleOffsets.Clear();
-        if (_rules.Count > 0)
-        {
-            _text.Append("@layer utilities {\n");
-            _utilitiesStart = _text.Length;
-            foreach (var rule in _rules)
-            {
-                _ruleOffsets.Add(_text.Length);
-                _text.Append(rule.Css);
-            }
-            _utilitiesEnd = _text.Length;
-            _text.Append("}\n");
-        }
-        _themeStart = _text.Length;
-        foreach (var theme in _themeBlocks) _text.Append(ThemeBlock(theme));
-        _globalsStart = _text.Length;
-        foreach (var global in _globalBlocks) _text.Append(GlobalBlock(global));
     }
 
     static string ThemeBlock(string theme)

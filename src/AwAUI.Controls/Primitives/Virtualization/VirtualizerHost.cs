@@ -25,6 +25,8 @@ internal sealed class VirtualizerHost
     UIRoot? _root;
     double _pendingAdjustment;
     bool _active;
+    bool _keepRecyclingSlot;
+    double _realizedViewport;
 
     /// <summary>创建宿主；<paramref name="rebuild"/> 为在布局阶段请求重建的回调（通常是 <c>InvalidateFromLayout</c>）。</summary>
     public VirtualizerHost(Action rebuild) => _rebuild = rebuild ?? throw new ArgumentNullException(nameof(rebuild));
@@ -91,9 +93,10 @@ internal sealed class VirtualizerHost
     /// <summary>
     /// 同步行数与视口，返回本次需要渲染的项（含预渲染，按索引升序）。
     /// <paramref name="includeIndex"/> 是不在范围内时也要实现的行（Tab 停靠 / 焦点行），-1 表示没有。
+    /// <paramref name="keepRecyclingSlot"/> 允许定高单列列表保留一个刚离开预渲染范围的复用槽。
     /// 返回的列表在下次调用时复用。
     /// </summary>
-    public IReadOnlyList<VirtualItem> Begin(int count, int includeIndex = -1)
+    public IReadOnlyList<VirtualItem> Begin(int count, int includeIndex = -1, bool keepRecyclingSlot = false)
     {
         _active = true;
         _virtualizer.SetCount(count);
@@ -101,6 +104,10 @@ internal sealed class VirtualizerHost
         Range = _virtualizer.GetRange();
         _rows.Clear();
         _virtualizer.FillItems(Range, _items);
+        _realizedViewport = _virtualizer.ViewportSize;
+        _keepRecyclingSlot = keepRecyclingSlot && includeIndex < 0 && _virtualizer.Options.Overscan > 0
+            && _virtualizer.Options.Lanes == 1 && _virtualizer.Options.ItemSize.HasValue
+            && !Range.IsEmpty && _items.Count == Range.OverscanEndIndex - Range.OverscanStartIndex + 1;
         if ((uint)includeIndex < (uint)count && !Contains(includeIndex))
         {
             _items.Add(_virtualizer.GetItem(includeIndex));
@@ -139,6 +146,16 @@ internal sealed class VirtualizerHost
         if (next.StartIndex != Range.StartIndex || next.EndIndex != Range.EndIndex
             || next.OverscanStartIndex != Range.OverscanStartIndex || next.OverscanEndIndex != Range.OverscanEndIndex)
         {
+            // 定高回收列表恰好对齐行边缘时，往往先少一行，下一帧又多一行。
+            // 缓留最多一个已挂载的预渲染槽，直到新行进入再一次性交接 key；不缩小请求范围。
+            // 禁止用于变高、带焦点附加项、截断过的范围或视口缩放。
+            if (_keepRecyclingSlot && _realizedViewport == _virtualizer.ViewportSize && !next.IsEmpty
+                && next.OverscanStartIndex >= Range.OverscanStartIndex && next.OverscanEndIndex <= Range.OverscanEndIndex
+                && (next.OverscanStartIndex - Range.OverscanStartIndex) + (Range.OverscanEndIndex - next.OverscanEndIndex) <= 1)
+            {
+                ApplyPendingAdjustment();
+                return;
+            }
             _rebuild();
             return;
         }

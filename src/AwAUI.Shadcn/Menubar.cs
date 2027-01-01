@@ -401,8 +401,8 @@ public sealed partial class MenubarContent : Component
 public sealed partial class MenubarItem : Component
 {
     const string ItemClass =
-        "flex cursor-default items-center rounded-md px-1.5 py-1 text-sm outline-hidden select-none " +
-        "data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 " +
+        "flex cursor-default items-center rounded-md py-1 text-sm outline-hidden select-none " +
+        "data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 " +
         "data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 " +
         "[&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive!";
 
@@ -422,7 +422,7 @@ public sealed partial class MenubarItem : Component
 public sealed partial class MenubarCheckboxItem : Component
 {
     const string ItemClass =
-        "flex cursor-default items-center rounded-md py-1 px-1.5 text-sm outline-hidden select-none " +
+        "flex cursor-default items-center rounded-md py-1 text-sm outline-hidden select-none " +
         "data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
 
     readonly ControllableState<bool> _checked = new();
@@ -469,7 +469,7 @@ public sealed partial class MenubarRadioGroup : Component
 public sealed partial class MenubarRadioItem : Component
 {
     const string ItemClass =
-        "flex cursor-default items-center rounded-md py-1 px-1.5 text-sm outline-hidden select-none " +
+        "flex cursor-default items-center rounded-md py-1 text-sm outline-hidden select-none " +
         "data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
 
     public string Value { get; set; } = "";
@@ -499,14 +499,16 @@ public sealed partial class MenubarGroup : Component
 
 public sealed partial class MenubarLabel : Component
 {
-    const string LabelClass = "px-1.5 py-1 text-xs font-medium text-muted-foreground data-[inset]:pl-8";
+    const string LabelClass = "py-1 text-xs font-medium text-muted-foreground";
 
     public bool Inset { get; set; }
     public NodeList? Children { get; set; }
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
-    protected override Node Build() => S2MenuParts.Label("menubar-label", Inset, Children, Class, Rest, LabelClass);
+    protected override Node Build() =>
+        S2MenuParts.Label("menubar-label", Inset, Children, Class, Rest,
+            (Inset ? "ps-8 pe-1.5 " : "px-1.5 ") + LabelClass);
 }
 
 public sealed partial class MenubarSeparator : Component
@@ -548,8 +550,8 @@ public sealed partial class MenubarSub : Component
 public sealed partial class MenubarSubTrigger : Component
 {
     const string TriggerClass =
-        "flex cursor-default items-center rounded-md px-1.5 py-1 text-sm outline-none select-none " +
-        "focus:bg-accent focus:text-accent-foreground data-[inset]:pl-8 data-[state=open]:bg-accent " +
+        "flex cursor-default items-center rounded-md py-1 text-sm outline-none select-none " +
+        "focus:bg-accent focus:text-accent-foreground data-[state=open]:bg-accent " +
         "data-[state=open]:text-accent-foreground";
 
     public bool Disabled { get; set; }

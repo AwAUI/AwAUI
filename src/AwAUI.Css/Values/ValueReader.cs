@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using AwAUI.Css.Syntax;
 
 namespace AwAUI.Css.Values;
@@ -53,6 +54,7 @@ internal struct ValueReader
     /// <summary>跳过空白后是否已到末尾。</summary>
     public bool AtEnd
     {
+        [MethodImpl(MethodImplOptions.NoInlining)]
         get
         {
             SkipWhitespace();
@@ -60,21 +62,33 @@ internal struct ValueReader
         }
     }
 
+    // 将可复用的扫描留在解析器之外；找到组件时直接返回，不再读第二次 IReadOnlyList。
     /// <summary>跳过空白后查看下一个组件值。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public CssComponentValue? Peek()
     {
-        SkipWhitespace();
-        return _i < _count ? At(_i) : null;
+        while (_i < _count)
+        {
+            var value = At(_i);
+            if (value is not CssToken { Type: CssTokenType.Whitespace }) return value;
+            _i++;
+        }
+        return null;
     }
 
     /// <summary>不跳过空白，查看当前位置的组件值。</summary>
     public readonly CssComponentValue? PeekRaw() => _i < _count ? At(_i) : null;
 
     /// <summary>跳过空白后取下一个组件值。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public CssComponentValue? Next()
     {
-        SkipWhitespace();
-        return _i < _count ? At(_i++) : null;
+        while (_i < _count)
+        {
+            var value = At(_i++);
+            if (value is not CssToken { Type: CssTokenType.Whitespace }) return value;
+        }
+        return null;
     }
 
     /// <summary>按绝对下标取组件值（不移动位置）。</summary>
@@ -83,6 +97,7 @@ internal struct ValueReader
     /// <summary>不跳过空白，前进一个组件值。</summary>
     public void Advance() => _i++;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public bool TryComma()
     {
         if (Peek() is CssToken { Type: CssTokenType.Comma })
@@ -93,6 +108,7 @@ internal struct ValueReader
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public bool TryDelim(char c)
     {
         if (Peek() is CssToken t && t.IsDelim(c))
@@ -104,6 +120,7 @@ internal struct ValueReader
     }
 
     /// <summary>下一个值是否为与 <paramref name="lower"/> 匹配（ASCII 大小写不敏感）的 ident，是则消费。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public bool TryIdent(string lower)
     {
         if (Peek() is CssToken t && t.IsIdent(lower))
@@ -115,6 +132,7 @@ internal struct ValueReader
     }
 
     /// <summary>下一个值若为 ident，返回其 ASCII 小写形式（不消费）。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public string? PeekIdentLower()
         => Peek() is CssToken { Type: CssTokenType.Ident } t ? CssSerializer.ToAsciiLower(t.Value) : null;
 }

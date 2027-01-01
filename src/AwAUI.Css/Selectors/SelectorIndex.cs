@@ -138,12 +138,12 @@ public sealed class SelectorIndex<T>
         const int ProbeLimit = 6;
         readonly record struct Slot(string Key, Entry[] Values);
         readonly Slot[] _slots;
-        readonly Dictionary<string, Entry[]>? _overflow;
+        Dictionary<string, Entry[]>? _overflow;
         readonly int _fold;
-        readonly int _minLength, _lengthRange;
+        int _minLength, _lengthRange;
         // 仅作否定过滤，首字符的低 6 位冲突只会多查一次表。
         // 存缺失位，使热更新前已冻结的实例（字段默认 0）仍可正常查询。
-        readonly ulong _missingInitials;
+        ulong _missingInitials;
 
         public BucketMap(Dictionary<string, List<Entry>> source, bool foldAscii = false)
         {
@@ -181,6 +181,34 @@ public sealed class SelectorIndex<T>
             if (n > 4) h = h * 31 + (key[n - 2] | _fold);
             h = h * 31 + (key[n - 1] | _fold);
             return (int)((uint)h * 2654435761u >> 8);
+        }
+
+        // 仅普通 class 桶使用。原槽即使空了也不能删键（会截断探测链）；新增键放入
+        // overflow，最后一次撤回即删除，避免动态尺寸类使表随编辑历史无限增长。
+        public void ReplaceClass(string key, Entry[] values)
+        {
+            int index = Hash(key) & (_slots.Length - 1);
+            for (int i = 0; i < ProbeLimit; i++)
+            {
+                if (_slots[index].Key is null) break;
+                if (_slots[index].Key == key)
+                {
+                    _slots[index] = new(key, values);
+                    return;
+                }
+                index = (index + 1) & (_slots.Length - 1);
+            }
+            if (values.Length == 0)
+            {
+                _overflow?.Remove(key);
+                return;
+            }
+            (_overflow ??= new(StringComparer.Ordinal))[key] = values;
+            // 否定过滤只能放宽，不能把新增键挡在查表之前。
+            int max = Math.Max(_minLength + _lengthRange, key.Length);
+            _minLength = Math.Min(_minLength, key.Length);
+            _lengthRange = max - _minLength;
+            if (key.Length > 0) _missingInitials &= ~(1UL << key[0]);
         }
 
         public bool TryGetValue(string key, out Entry[] values)
@@ -324,6 +352,14 @@ public sealed class SelectorIndex<T>
         AttributeBucket[]? _frozenAttributes;
         ulong _allAttributeBits;
         bool _frozen;
+
+        public void RefreshClass(string key)
+        {
+            if (!_frozen) return;
+            _classCache = null;
+            if (_frozenClasses is null) _frozenClasses = new BucketMap(Classes);
+            else _frozenClasses.ReplaceClass(key, Classes.TryGetValue(key, out var list) ? list.ToArray() : []);
+        }
 
         void Unfreeze()
         {
@@ -824,6 +860,31 @@ public sealed class SelectorIndex<T>
     /// <summary>检查普通元素（无 ID / 属性 / 部件 / 非根）所在候选桶是否不含破坏预匹配样式共享的规则。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool CanShareStyle(StyleElement element) => _normal.CanShareStyle(element);
+
+    // 仅级联引擎验证过的单一 .class 选择器：不带状态、祖先、伪元素和共享阻断特征。
+    // 跨规则顺序由 CompiledRule.Order 给出，Entry.Order 只在同一规则内部使用。
+    internal void AddSimpleClass(ComplexSelector selector, T value)
+    {
+        var key = ((ClassSelector)selector.Subject.SimpleItems[0]).Name;
+        AddTo(_normal.Classes, key, new Entry(selector, value, Count++, default, default, true, false, false));
+        _normal.RefreshClass(key);
+    }
+
+    internal void RemoveSimpleClass(ComplexSelector selector, T value)
+    {
+        var key = ((ClassSelector)selector.Subject.SimpleItems[0]).Name;
+        var list = _normal.Classes[key];
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (!ReferenceEquals(list[i].Value, value)) continue;
+            list.RemoveAt(i);
+            if (list.Count == 0) _normal.Classes.Remove(key);
+            Count--;
+            _normal.RefreshClass(key);
+            return;
+        }
+        throw new InvalidOperationException("Missing indexed class rule.");
+    }
 
     /// <summary>加入一个选择器。</summary>
     public Entry Add(ComplexSelector selector, T value)

@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace AwAUI.Css.Syntax;
@@ -8,6 +9,7 @@ namespace AwAUI.Css.Syntax;
 public static class CssSerializer
 {
     /// <summary>ASCII 大小写不敏感比较。<paramref name="lowerAscii"/> 必须已是小写。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static bool EqualsIgnoreAsciiCase(string value, string lowerAscii)
     {
         if (value.Length != lowerAscii.Length) return false;
@@ -22,6 +24,7 @@ public static class CssSerializer
     }
 
     /// <summary>只把 ASCII 大写字母转为小写；无需转换时返回原实例。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static string ToAsciiLower(string value)
     {
         int i = 0;

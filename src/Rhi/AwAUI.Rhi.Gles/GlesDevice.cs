@@ -47,6 +47,8 @@ public sealed class GlesDevice : GpuDevice
 {
     /// <summary>同时在 GPU 上执行的命令列表上限；超出时 <see cref="BeginCommands"/> 等待最早的一个完成。</summary>
     internal const int MaxFramesInFlight = 3;
+    const int AndroidWindowFramesInFlight = 2;
+    internal EglWindowSync? WindowSync { get; }
 
     /// <summary>quad 管线单次 Uniforms 的上限（<see cref="GpuRenderPass.SetUniforms"/> 的上限是 4 KB）。</summary>
     internal const int UniformBufferSize = 4096;
@@ -80,6 +82,8 @@ public sealed class GlesDevice : GpuDevice
     string? _programBinaryCacheDir;
     int _program;
     int _quadFastProgram;
+    int _windowSolidProgram;
+    bool _windowSolidUnavailable;
     int _quadFilterProgram;
     int _quadGlassProgram;
     int _framebufferFetchProgram;
@@ -110,6 +114,9 @@ public sealed class GlesDevice : GpuDevice
         _glVersion = gl.GetStringValue(GL_VERSION) ?? string.Empty;
         string glExtensions = gl.GetStringValue(GL_EXTENSIONS) ?? string.Empty;
         string eglExtensions = egl.QueryExtensions(display);
+        if (OperatingSystem.IsAndroid() && HasExtensionToken(eglExtensions, "EGL_KHR_fence_sync")
+            && HasExtensionToken(glExtensions, "GL_OES_EGL_sync"))
+            WindowSync = EglWindowSync.TryLoad(egl, display);
         // 严格按空格边界匹配相干的 Framebuffer Fetch 扩展（避免误匹配 GL_EXT_shader_framebuffer_fetch_non_coherent）
         _supportsFramebufferFetchExt = HasExtensionToken(glExtensions, "GL_EXT_shader_framebuffer_fetch");
         _supportsFramebufferFetchArm = !_supportsFramebufferFetchExt && HasExtensionToken(glExtensions, "GL_ARM_shader_framebuffer_fetch");
@@ -435,6 +442,22 @@ public sealed class GlesDevice : GpuDevice
         changedCurrentProgram = false;
         switch (kind)
         {
+            case GpuPipelineKind.QuadSolid:
+                if (_windowSolidProgram != 0) return _windowSolidProgram;
+                if (_windowSolidUnavailable) return _quadFastProgram;
+                try
+                {
+                    _windowSolidProgram = CreateProgramForKind(kind);
+                    changedCurrentProgram = true;
+                    return _windowSolidProgram;
+                }
+                catch (GpuException)
+                {
+                    // 不支持特化着色器的驱动继续使用已经编译的 QuadFast。
+                    _windowSolidUnavailable = true;
+                    if (_gl.GetError() == GL_CONTEXT_LOST) { MarkLost(); throw; }
+                    return _quadFastProgram;
+                }
             case GpuPipelineKind.QuadFast:
                 if (_quadFastProgram != 0) return _quadFastProgram;
                 _quadFastProgram = CreateProgramForKind(GpuPipelineKind.QuadFast);
@@ -1034,8 +1057,7 @@ public sealed class GlesDevice : GpuDevice
         if (_egl.GetCurrentContext() != _context)
             throw new InvalidOperationException(
                 "The GLES device must be used on the thread that created it (the EGL context is current only there).");
-        Recycle(block: false);
-        while (_inFlight.Count >= MaxFramesInFlight) Recycle(block: true);
+        Recycle(_inFlight, reserveSlot: true);
         if (_reusableCommandList is null)
         {
             _reusableCommandList = new GlesCommandList(this, ownedByDevice: true);
@@ -1052,9 +1074,17 @@ public sealed class GlesDevice : GpuDevice
     public override void WaitIdle()
     {
         if (_disposed) return;
-        try { _gl.Finish(); }
+        FinishSubmissions(_gl, _inFlight, forceFinish: true);
+    }
+
+    internal static void FinishSubmissions(GlesApi gl, Queue<GlesSubmission> inFlight, bool forceFinish)
+    {
+        // GpuRenderBackend 激进回收时先 WaitIdle，再销毁缓存并调用设备 TrimMemory。
+        // 已经排空的队列不必再付一次 glFinish；显式 WaitIdle 仍要覆盖未提交的 GL 操作。
+        if (!forceFinish && inFlight.Count == 0) return;
+        try { gl.Finish(); }
         catch (Exception) { /* 设备丢失时等待可能失败 */ }
-        while (_inFlight.Count > 0) _inFlight.Dequeue().Finish();
+        while (inFlight.Count > 0) inFlight.Dequeue().Finish();
     }
 
     public override void TrimMemory(bool aggressive = false)
@@ -1062,31 +1092,36 @@ public sealed class GlesDevice : GpuDevice
         if (_disposed || _lost) return;
         if (aggressive)
         {
-            WaitIdle();
+            FinishSubmissions(_gl, _inFlight, forceFinish: _reusableCommandList is { IsDone: false });
             if (_reusableCommandList is { IsDone: true } reusable)
                 reusable.TrimStagingBuffer();
         }
         else
         {
-            Recycle(block: false);
+            Recycle(_inFlight, reserveSlot: false);
         }
     }
 
     internal void Track(GlesSubmission submission) => _inFlight.Enqueue(submission);
 
-    void Recycle(bool block)
+    internal static void Recycle(Queue<GlesSubmission> inFlight, bool reserveSlot)
     {
-        while (_inFlight.Count > 0)
+        while (inFlight.Count > 0)
         {
-            var submission = _inFlight.Peek();
-            if (!submission.IsCompleted)
+            var oldest = inFlight.Peek();
+            // Android 窗口允许 CPU 编码 N 时 GPU 仍在执行 N-1。只等 N-2，
+            // 不对刚提交的 N-1 做跨驱动轮询，也不在队满时先轮询再阻塞等待同一个 fence。
+            // 这里只约束 GL 提交，绝不把 fence 完成当作 SurfaceFlinger 已经呈现。
+            int limit = oldest.IsPacedAndroidWindow ? AndroidWindowFramesInFlight : MaxFramesInFlight;
+            if (reserveSlot && inFlight.Count >= limit)
             {
-                if (!block) return;
-                submission.WaitNoThrow();
-                block = false;
+                oldest.Wait();
             }
-            _inFlight.Dequeue();
-            submission.Finish();
+            else if ((reserveSlot && oldest.IsPacedAndroidWindow) || !oldest.IsCompleted)
+            {
+                return;
+            }
+            inFlight.Dequeue(); // Wait 和成功的 IsCompleted 已释放 fence。
         }
     }
 
@@ -1213,6 +1248,7 @@ public sealed class GlesDevice : GpuDevice
             _reusableCommandList = null;
         }
         if (_program != 0) { _gl.DeleteProgram(_program); _program = 0; }
+        if (_windowSolidProgram != 0) { _gl.DeleteProgram(_windowSolidProgram); _windowSolidProgram = 0; }
         if (_quadFastProgram != 0) { _gl.DeleteProgram(_quadFastProgram); _quadFastProgram = 0; }
         if (_quadFilterProgram != 0) { _gl.DeleteProgram(_quadFilterProgram); _quadFilterProgram = 0; }
         if (_quadGlassProgram != 0) { _gl.DeleteProgram(_quadGlassProgram); _quadGlassProgram = 0; }

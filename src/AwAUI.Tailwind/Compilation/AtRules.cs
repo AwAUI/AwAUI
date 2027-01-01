@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using AwAUI.Tailwind.Ast;
 using AwAUI.Tailwind.Candidates;
 using AwAUI.Tailwind.Internal;
@@ -57,17 +56,7 @@ internal static class AtRules
         return any;
     }
 
-    static readonly Regex s_whitespace = new(@"\s+", RegexOptions.CultureInvariant);
-
-    static string[] SplitParams(string p)
-    {
-        var list = new List<string>();
-        foreach (var s in s_whitespace.Split(p))
-        {
-            if (s.Length > 0) list.Add(s);
-        }
-        return list.ToArray();
-    }
+    static string[] SplitParams(string p) => p.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 
     static IEnumerable<string> ResolveApplyDependencies(AstNode apply, DesignSystem ds)
     {

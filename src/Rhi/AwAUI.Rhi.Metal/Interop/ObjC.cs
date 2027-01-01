@@ -123,8 +123,10 @@ internal static unsafe class ObjC
         fixed (byte* p = Utf8(name)) return objc_getClass(p);
     });
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IntPtr Sel(string name) => Selectors.Get(name);
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IntPtr Class(string name)
     {
         var c = TryClass(name);
@@ -133,6 +135,7 @@ internal static unsafe class ObjC
     }
 
     /// <summary>查找类；框架尚未加载或系统版本不支持时返回零，后续调用可以重试。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IntPtr TryClass(string name) => Classes.Get(name);
 
     /// <summary>加载系统框架，使其中的 Objective-C 类对 objc_getClass 可见。失败时返回 false。</summary>
@@ -145,6 +148,7 @@ internal static unsafe class ObjC
     /// <summary>[[cls alloc] init]，返回 +1 引用。</summary>
     public static IntPtr New(string cls) => Send(Send(Class(cls), Sel("alloc")), Sel("init"));
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IntPtr NewString(string s)
     {
         fixed (char* p = s)
@@ -165,8 +169,10 @@ internal static unsafe class ObjC
     public static string? ErrorDescription(IntPtr error) =>
         error == IntPtr.Zero ? null : GetString(Send(error, Sel("localizedDescription")));
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IntPtr Retain(IntPtr obj) => obj == IntPtr.Zero ? obj : Send(obj, Sel("retain"));
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static void Release(IntPtr obj)
     {
         if (obj != IntPtr.Zero) SendVoid(obj, Sel("release"));

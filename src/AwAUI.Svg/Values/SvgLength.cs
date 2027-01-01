@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.Svg.Values;
 
@@ -16,6 +17,7 @@ internal readonly struct SvgLength
     public SvgUnit Unit { get; }
     public bool IsPercent => Unit == SvgUnit.Percent;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static bool TryParse(string? text, out SvgLength length)
     {
         length = default;

@@ -598,4 +598,46 @@ public class ItemsRepeaterTests
         Assert.Equal(350, controller.OffsetY, 1);
         Assert.Equal(row2Before, h.ById("row-2").GetBoundingClientRect().Top, 1);
     }
+
+    [Theory]
+    [InlineData(true, 2, true)]
+    [InlineData(true, 0, false)]
+    [InlineData(false, 2, false)]
+    public void Fixed_recycling_keeps_one_outgoing_slot_only_until_the_next_row_enters(
+        bool recycle, int overscan, bool keepSlot)
+    {
+        var scroll = new ScrollController { ScrollAnchoring = false };
+        var h = new UIHarness(() => new ItemsRepeater
+        {
+            ItemsSource = Enumerable.Range(0, 100).ToArray(),
+            ScrollController = scroll, ItemHeight = 20, Overscan = overscan, RecycleItems = recycle,
+            Style = "height:100px;width:300px", ItemTemplate = i => new AwAUI.UI.Text($"row-{i}"),
+        });
+        scroll.JumpTo(0, 119);
+        h.Frame();
+        var before = Rows(h);
+        Assert.Equal(6 + 2 * overscan, before.Count);
+        scroll.JumpTo(0, 120);
+        h.Frame();
+        var aligned = Rows(h);
+        Assert.Equal(keepSlot ? before.Count : before.Count - 1, aligned.Count);
+        if (keepSlot) Assert.Same(before[0], aligned[0]);
+        scroll.JumpTo(0, 121);
+        h.Frame();
+        var after = Rows(h);
+        Assert.Equal(before.Count, after.Count);
+        if (keepSlot) Assert.Same(before[0], after[^1]);
+        for (int i = 0; i < after.Count; i++)
+        {
+            int index = 6 - overscan + i;
+            Assert.Equal((index + 1).ToString(), after[i].GetAttribute("aria-posinset"));
+            Assert.Equal($"row-{index}", after[i].TextContent);
+        }
+        scroll.JumpTo(0, 119);
+        h.Frame();
+        Assert.Equal("row-5", Rows(h)[overscan].TextContent);
+        scroll.JumpTo(0, 1800);
+        h.Frame();
+        Assert.Equal("row-90", Rows(h)[overscan].TextContent);
+    }
 }

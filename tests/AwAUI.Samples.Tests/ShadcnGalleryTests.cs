@@ -672,4 +672,204 @@ public class ShadcnGalleryTests
         Assert.Equal(expectedPrevious, app.Find(e => e.GetAttribute("data-slot") == slot
             && e.TextContent.Trim() == previous).GetAttribute("aria-checked"));
     }
+
+    [Fact]
+    public void File_tree_folders_and_sidebar_sub_items_align_to_the_leading_edge()
+    {
+        using (var app = new SampleHarness(new ShadcnGalleryApp("ai-file-tree")))
+        {
+            var trigger = app.Find(e => e.GetAttribute("data-slot") == "collapsible-trigger"
+                && e.TextContent.Trim() == "app");
+            var triggerBox = trigger.GetBoundingClientRect();
+            var chevronBox = trigger.ElementChildren[0].GetBoundingClientRect();
+            Assert.True(chevronBox.X - triggerBox.X < 20,
+                $"Folder trigger chevron should be left-aligned (dx={chevronBox.X - triggerBox.X})");
+        }
+
+        using (var app = new SampleHarness(new ShadcnGalleryApp("sidebar")))
+        {
+            var sub = app.Find(e => e.GetAttribute("data-slot") == "sidebar-menu-sub-button");
+            var subBox = sub.GetBoundingClientRect();
+            var textBox = sub.ElementChildren[0].GetBoundingClientRect();
+            Assert.True(textBox.X - subBox.X < 20,
+                $"Sidebar sub-button label should be left-aligned (dx={textBox.X - subBox.X})");
+        }
+
+        using (var app = new SampleHarness(new ShadcnGalleryApp("ai-sources")))
+        {
+            var preview = app.ById("sg-preview");
+            app.Click(app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "collapsible-trigger"));
+            app.Advance(300);
+            var source = app.All(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "source")[0];
+            var sourceBox = source.GetBoundingClientRect();
+            var iconBox = source.ElementChildren[0].GetBoundingClientRect();
+            Assert.True(iconBox.X - sourceBox.X < 24,
+                $"Source link content should be left-aligned (dx={iconBox.X - sourceBox.X})");
+        }
+    }
+
+    [Fact]
+    public void Combobox_native_select_and_field_separator_keep_icon_and_divider_geometry()
+    {
+        using (var app = new SampleHarness(new ShadcnGalleryApp("combobox")))
+        {
+            var preview = app.ById("sg-preview");
+            var wrapper = app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "combobox-input-wrapper");
+            var input = app.Find(e => wrapper.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "combobox-input");
+            var icon = app.Find(e => wrapper.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "combobox-trigger-icon");
+            var inputBox = input.GetBoundingClientRect();
+            var iconBox = icon.GetBoundingClientRect();
+            Assert.InRange(wrapper.GetBoundingClientRect().Width, 198, 202);
+            Assert.InRange(inputBox.Width, 198, 202);
+            Assert.True(iconBox.X >= inputBox.X && iconBox.Right <= inputBox.Right,
+                $"Combobox icon ({iconBox.X}..{iconBox.Right}) must sit inside input ({inputBox.X}..{inputBox.Right})");
+        }
+
+        using (var app = new SampleHarness(new ShadcnGalleryApp("native-select")))
+        {
+            var preview = app.ById("sg-preview");
+            var trigger = app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "native-select");
+            var icon = app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "native-select-icon");
+            var valueBox = trigger.ElementChildren[0].GetBoundingClientRect();
+            var triggerBox = trigger.GetBoundingClientRect();
+            var iconBox = icon.GetBoundingClientRect();
+            Assert.True(valueBox.X - triggerBox.X < 20,
+                $"NativeSelect value should be left-aligned (dx={valueBox.X - triggerBox.X})");
+            Assert.True(valueBox.Right <= iconBox.X,
+                $"NativeSelect value ({valueBox.Right}) must not overlap chevron ({iconBox.X})");
+        }
+
+        using (var app = new SampleHarness(new ShadcnGalleryApp("field")))
+        {
+            var preview = app.ById("sg-preview");
+            var host = app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "field-separator");
+            var line = app.Find(e => host.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "separator");
+            var hostBox = host.GetBoundingClientRect();
+            var lineBox = line.GetBoundingClientRect();
+            Assert.InRange(lineBox.Y - hostBox.Y, hostBox.Height * 0.4f, hostBox.Height * 0.6f);
+        }
+    }
+
+    [Fact]
+    public void Responsive_utilities_survive_multi_stylesheet_tailwind_cascade()
+    {
+        using (var app = new SampleHarness(new ShadcnGalleryApp("pagination")))
+        {
+            var preview = app.ById("sg-preview");
+            var prevSpan = app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("aria-label") == "Go to previous page")
+                .ElementChildren.Single(e => string.Equals(e.Tag, "span", StringComparison.OrdinalIgnoreCase));
+            var nextSpan = app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("aria-label") == "Go to next page")
+                .ElementChildren.Single(e => string.Equals(e.Tag, "span", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(AwAUI.Css.Values.CssDisplay.Block, prevSpan.ComputedStyle!.Display);
+            Assert.Equal(AwAUI.Css.Values.CssDisplay.Block, nextSpan.ComputedStyle!.Display);
+            Assert.True(prevSpan.GetBoundingClientRect().Width > 20, "Previous label should be visible at desktop width");
+            Assert.True(nextSpan.GetBoundingClientRect().Width > 20, "Next label should be visible at desktop width");
+        }
+
+        using (var app = new SampleHarness(new ShadcnGalleryApp("empty")))
+        {
+            var preview = app.ById("sg-preview");
+            var empty = app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "empty");
+            Assert.True(empty.ComputedStyle!.PaddingTop.Resolve(0) >= 44f,
+                $"Empty should apply md:p-12 (48px), got {empty.ComputedStyle!.PaddingTop.Resolve(0)}");
+        }
+
+        using (var app = new SampleHarness(new ShadcnGalleryApp("input")))
+        {
+            var preview = app.ById("sg-preview");
+            var input = app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "input");
+            Assert.InRange(input.ComputedStyle!.FontSize, 13.5f, 14.5f);
+        }
+
+        using (var app = new SampleHarness(new ShadcnGalleryApp("dialog")))
+        {
+            var preview = app.ById("sg-preview");
+            app.Click(app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "button"));
+            app.Advance(300);
+            var header = app.Find(e => e.GetAttribute("data-slot") == "dialog-header");
+            Assert.Equal(AwAUI.Css.Values.CssTextAlign.Start, header.ComputedStyle!.TextAlign);
+        }
+    }
+
+    [Fact]
+    public void Rtl_sidebar_file_tree_and_datepicker_clear_keep_expected_geometry()
+    {
+        using (var app = new SampleHarness(new ShadcnGalleryApp("sidebar", rtl: true)))
+        {
+            var preview = app.ById("sg-preview");
+            var container = app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "sidebar-container");
+            var inset = app.Find(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "sidebar-inset");
+            var containerBox = container.GetBoundingClientRect();
+            var insetBox = inset.GetBoundingClientRect();
+            Assert.True(containerBox.X >= insetBox.Right - 2,
+                $"RTL sidebar ({containerBox.X}..{containerBox.Right}) must not overlap inset ({insetBox.X}..{insetBox.Right})");
+        }
+
+        using (var app = new SampleHarness(new ShadcnGalleryApp("ai-file-tree", rtl: true)))
+        {
+            var preview = app.ById("sg-preview");
+            var content = app.All(e => preview.IsInclusiveAncestorOf(e)
+                && e.GetAttribute("data-slot") == "collapsible-content")[0].ElementChildren[0];
+            Assert.True(content.ComputedStyle!.BorderRightWidth > 0, "RTL FileTree indent border should be on the right");
+            Assert.Equal(0f, content.ComputedStyle!.BorderLeftWidth);
+        }
+
+        using (var app = new SampleHarness(new DatePickerClearTestApp()))
+        {
+            var wrapper = app.Find(e => e.GetAttribute("data-slot") == "date-picker-trigger-wrapper");
+            var trigger = app.Find(e => e.GetAttribute("data-slot") == "date-picker-trigger");
+            var clear = app.Find(e => e.GetAttribute("data-slot") == "date-picker-trigger-clear");
+            var wrapperBox = wrapper.GetBoundingClientRect();
+            var triggerBox = trigger.GetBoundingClientRect();
+            var clearBox = clear.GetBoundingClientRect();
+            Assert.InRange(wrapperBox.Width, 238, 242);
+            Assert.InRange(triggerBox.Width, 238, 242);
+            Assert.True(clearBox.X >= triggerBox.X && clearBox.Right <= triggerBox.Right,
+                $"DatePicker inline clear ({clearBox.X}..{clearBox.Right}) must sit inside trigger ({triggerBox.X}..{triggerBox.Right})");
+        }
+    }
+
+    sealed class DatePickerClearTestApp : AwAUI.UI.Application
+    {
+        public override void Initialize() => AwAUI.Shadcn.ShadcnTheme.Register();
+
+        public override void OnFrameworkInitializationCompleted()
+        {
+            if (Lifetime is AwAUI.UI.SingleViewApplicationLifetime singleView)
+                singleView.MainView = new DatePickerClearView();
+        }
+    }
+
+    sealed class DatePickerClearView : AwAUI.UI.Component
+    {
+        protected override AwAUI.UI.Node Build() => new AwAUI.UI.Div
+        {
+            Class = "p-6",
+            Children =
+            [
+                new AwAUI.Shadcn.DatePicker
+                {
+                    Class = "w-60",
+                    ShowClear = true,
+                    DefaultSelectedDate = new DateTime(2026, 6, 15),
+                },
+            ],
+        };
+    }
 }

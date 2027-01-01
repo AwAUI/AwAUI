@@ -60,23 +60,10 @@ public static class AppStyleSheets
     {
         if (css is null) throw new ArgumentNullException(nameof(css));
         if (sourceName is null) throw new ArgumentNullException(nameof(sourceName));
-        lock (s_gate)
-        {
-            foreach (var s in s_sheets)
-            {
-                if (!string.Equals(s.SourceName, sourceName, StringComparison.Ordinal)) continue;
-                if (!string.Equals(s.Text, css, StringComparison.Ordinal)) s.Update(css);
-                return s;
-            }
-
-            var sheet = new AppStyleSheet(css, sourceName);
-            var next = new AppStyleSheet[s_sheets.Length + 1];
-            Array.Copy(s_sheets, next, s_sheets.Length);
-            next[next.Length - 1] = sheet;
-            Volatile.Write(ref s_sheets, next);
-            BumpRevision();
-            return sheet;
-        }
+        // Register 自身按来源名原子去重。延迟文本可能由外部提供，不在登记表的全局锁内求值。
+        var sheet = Register(css, sourceName);
+        sheet.UpdateIfDifferent(css);
+        return sheet;
     }
 
     internal static void BumpRevision() => Interlocked.Increment(ref s_revision);
@@ -86,7 +73,8 @@ public static class AppStyleSheets
 public sealed class AppStyleSheet
 {
     readonly object _gate = new();
-    string _text;
+    // 仅存 string 或 Lazy<string>。用一个原子引用同时切换内容和存储形式。
+    object _text;
     StyleSheet? _sheet;
     // 增量解析的上一份样式表与变化起点；只在 _sheet 尚未重新解析前有效
     StyleSheet? _previous;
@@ -100,7 +88,25 @@ public sealed class AppStyleSheet
     }
 
     /// <summary>CSS 文本（<see cref="Update"/> 之后为新的文本）。</summary>
-    public string Text => Volatile.Read(ref _text);
+    public string Text => ReadText(Volatile.Read(ref _text));
+
+    static string ReadText(object source) => source is string text ? text :
+        ((Lazy<string>)source).Value ?? throw new InvalidOperationException("The CSS factory returned null.");
+
+    internal void UpdateIfDifferent(string css)
+    {
+        while (true)
+        {
+            object source = Volatile.Read(ref _text);
+            if (string.Equals(ReadText(source), css, StringComparison.Ordinal)) return;
+            lock (_gate)
+            {
+                if (!ReferenceEquals(source, _text)) continue;
+                Update(css);
+                return;
+            }
+        }
+    }
 
     /// <summary>来源名（诊断与 DevTools 显示），如 <c>tailwind:Styles/app.css</c>。</summary>
     public string SourceName { get; }
@@ -113,22 +119,25 @@ public sealed class AppStyleSheet
     {
         get
         {
-            var s = Volatile.Read(ref _sheet);
-            if (s is not null) return s;
-            lock (_gate)
+            while (true)
             {
-                s = _sheet;
-                if (s is null)
+                var s = Volatile.Read(ref _sheet);
+                if (s is not null) return s;
+                object source = Volatile.Read(ref _text);
+                string text = ReadText(source);
+                lock (_gate)
                 {
+                    if (!ReferenceEquals(source, _text)) continue;
+                    if (_sheet != null) return _sheet;
                     var previous = _previous;
-                    s = previous is not null && _pendingFrom >= 0
-                        ? StyleSheet.ParseIncremental(Volatile.Read(ref _text), SourceName, previous, _pendingFrom)
-                        : StyleSheet.Parse(Volatile.Read(ref _text), SourceName);
+                    s = previous is not null && _pendingFrom >= 0 && _pendingFrom <= text.Length
+                        ? StyleSheet.ParseIncremental(text, SourceName, previous, _pendingFrom)
+                        : StyleSheet.Parse(text, SourceName);
                     _previous = null;
                     _pendingFrom = -1;
                     Volatile.Write(ref _sheet, s);
+                    return s;
                 }
-                return s;
             }
         }
     }
@@ -161,11 +170,33 @@ public sealed class AppStyleSheet
     {
         if (css is null) throw new ArgumentNullException(nameof(css));
         if (changedAt < 0 || changedAt > css.Length) throw new ArgumentOutOfRangeException(nameof(changedAt));
+        SetIncremental(css, changedAt);
+    }
+
+    /// <summary>
+    /// 发布一份带顶层变化起点的延迟快照。版本立即更新，首次读取 Text 或 StyleSheet 才求值，
+    /// 可直接接到 TailwindRuntime.BindDeferred。工厂应返回该版本的不可变全文，不得读取本登记项。
+    /// 超过实际文本长度的偏移回退全量解析。
+    /// </summary>
+    public void UpdateDeferred(Lazy<string> css, int changedAt)
+    {
+        ArgumentNullException.ThrowIfNull(css);
+        ArgumentOutOfRangeException.ThrowIfNegative(changedAt);
+        SetIncremental(css, changedAt);
+    }
+
+    void SetIncremental(object css, int changedAt)
+    {
         lock (_gate)
         {
-            // 上一次增量尚未被读取时无法叠加两个偏移，退化为整段解析
-            _previous = _pendingFrom >= 0 ? null : _sheet;
-            _pendingFrom = _previous is null ? -1 : changedAt;
+            // 连续编辑尚未被读取：保留最后一份已解析的树，取所有编辑中最早的顶层边界。
+            // ParseIncremental 仍会按最终文本验证完整前缀。整表 Update 已清除旧树，不能跨越它复用。
+            if (_pendingFrom >= 0) _pendingFrom = Math.Min(_pendingFrom, changedAt);
+            else if (_sheet is not null)
+            {
+                _previous = _sheet;
+                _pendingFrom = changedAt;
+            }
             Volatile.Write(ref _text, css);
             Volatile.Write(ref _sheet, null);
             Volatile.Write(ref _version, _version + 1);

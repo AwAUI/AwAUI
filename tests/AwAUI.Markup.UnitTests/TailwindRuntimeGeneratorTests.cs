@@ -1,3 +1,5 @@
+extern alias markupgen;
+
 using Microsoft.CodeAnalysis;
 using DiagnosticSeverity = Microsoft.CodeAnalysis.DiagnosticSeverity;
 
@@ -11,6 +13,16 @@ namespace AwAUI.Markup.UnitTests;
 public class TailwindRuntimeGeneratorTests
 {
     static string Styles(GeneratorHarness.Result r) => r.Generated("TailwindStyles.");
+
+    [Fact]
+    public void Analyzer_embeds_the_compiler_but_not_the_runtime_merge_or_ide_apis()
+    {
+        var analyzer = typeof(markupgen::AwAUI.Markup.Generator.MarkupSourceGenerator).Assembly;
+        Assert.NotNull(analyzer.GetType("AwAUI.Tailwind.TailwindCompiler"));
+        Assert.Null(analyzer.GetType("AwAUI.Tailwind.Runtime.TailwindRuntime"));
+        Assert.Null(analyzer.GetType("AwAUI.Tailwind.TailwindMerger"));
+        Assert.Null(analyzer.GetType("AwAUI.Tailwind.TailwindIntrospection"));
+    }
 
     [Fact]
     public void Runtime_property_emits_entry_css_and_factory()

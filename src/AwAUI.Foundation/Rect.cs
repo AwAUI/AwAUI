@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI;
 
@@ -31,18 +32,25 @@ public readonly struct Rect : IEquatable<Rect>
 
     public static Rect Empty => default;
     public bool IsEmpty => !(Width > 0 && Height > 0);
-    public bool IsFinite =>
-        float.IsFinite(X) && float.IsFinite(Y) && float.IsFinite(Width) && float.IsFinite(Height);
+    public bool IsFinite
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        get => float.IsFinite(X) && float.IsFinite(Y) && float.IsFinite(Width) && float.IsFinite(Height);
+    }
 
     public static Rect FromLTRB(float left, float top, float right, float bottom) =>
         new(left, top, right - left, bottom - top);
 
     public bool Contains(Point p) => p.X >= X && p.X < Right && p.Y >= Y && p.Y < Bottom;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public Rect Inflate(float d) => new(X - d, Y - d, Width + 2 * d, Height + 2 * d);
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public Rect Inflate(float dx, float dy) => new(X - dx, Y - dy, Width + 2 * dx, Height + 2 * dy);
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public Rect Offset(float dx, float dy) => new(X + dx, Y + dy, Width, Height);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public Rect Intersect(Rect other)
     {
         float l = Math.Max(Left, other.Left), t = Math.Max(Top, other.Top);
@@ -50,6 +58,7 @@ public readonly struct Rect : IEquatable<Rect>
         return r > l && b > t ? FromLTRB(l, t, r, b) : Empty;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public Rect Union(Rect other)
     {
         if (IsEmpty) return other;
@@ -81,7 +90,9 @@ public readonly struct Rect : IEquatable<Rect>
     public static bool operator ==(Rect a, Rect b) => a.Equals(b);
     public static bool operator !=(Rect a, Rect b) => !a.Equals(b);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public bool Equals(Rect o) => X == o.X && Y == o.Y && Width == o.Width && Height == o.Height;
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public override bool Equals(object? obj) => obj is Rect r && Equals(r);
     public override int GetHashCode() =>
         HashCodeCompat.Combine(X.GetHashCode(), Y.GetHashCode(), Width.GetHashCode(), Height.GetHashCode());

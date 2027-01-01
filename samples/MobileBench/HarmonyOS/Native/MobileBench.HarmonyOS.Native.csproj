@@ -33,6 +33,7 @@
 
   <ItemGroup>
     <Compile Include="../../Shared/MobileBenchApp.cs" Link="Shared/MobileBenchApp.cs" />
+    <Compile Include="../../Shared/FramePacing.cs" Link="Shared/FramePacing.cs" />
   </ItemGroup>
 
   <ItemGroup>

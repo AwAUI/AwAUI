@@ -75,13 +75,14 @@ public static class CandidateScanner
         if (len == 0) return;
 
         var ascii = s_ascii;
-        var stack = new char[MaxNesting];
+        Span<char> stack = stackalloc char[MaxNesting];
 #if NET9_0_OR_GREATER
         bool useAlt = seen.TryGetAlternateLookup<ReadOnlySpan<char>>(out var altLookup);
 #else
         // netstandard2.0（Roslyn 源生成器）没有 AlternateLookup：对较长输入用直映缓存跳过重复子串的 Substring 分配
-        const int CacheMask = 4095;
-        string?[]? seenCache = len >= 1024 && Equals(seen.Comparer, StringComparer.Ordinal) ? new string?[CacheMask + 1] : null;
+        // 文件大小决定槽位数（2 的幂），碰撞仍逐字符验证；常见的几 KB 组件无需分配 32 KB 的表。
+        int cacheMask = len < 4096 ? 127 : len < 16384 ? 511 : 4095;
+        string?[]? seenCache = len >= 1024 && Equals(seen.Comparer, StringComparer.Ordinal) ? new string?[cacheMask + 1] : null;
 #endif
 
         int i = 0;
@@ -201,7 +202,7 @@ public static class CandidateScanner
                     if (seenCache != null)
                     {
                         int sliceLen = end - start;
-                        int slot = (int)(HashSlice(content, start, sliceLen) & CacheMask);
+                        int slot = (int)(HashSlice(content, start, sliceLen) & cacheMask);
                         string? cached = seenCache[slot];
                         if (cached == null || !SliceEquals(cached, content, start, sliceLen))
                         {

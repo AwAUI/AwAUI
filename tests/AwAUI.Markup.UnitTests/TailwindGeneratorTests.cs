@@ -34,6 +34,56 @@ public class TailwindGeneratorTests
     static IEnumerable<Diagnostic> Diags(GeneratorHarness.Result r, string id) => r.GeneratorDiagnostics.Where(d => d.Id == id);
 
     [Fact]
+    public void CSharp_scan_is_iterative_and_skips_trivia_even_during_syntax_recovery()
+    {
+        var harness = Harness();
+        harness.IncludeCSharpGlueGenerator = false;
+        string chain = "\"flex \"" + string.Concat(Enumerable.Repeat(" + x", 8000)) + " + \" grid\"";
+        var result = harness.TailwindStylesheet("app.css", "@import \"tailwindcss\";")
+            .CSharp("Deep.cs", "class Deep { string Row(string x) => " + chain + "; }")
+            .CSharp("Editing.cs", """"
+                class Editing
+                {
+                    // "italic"
+                    object A = "underline"u8;
+                    object B = """line-through"""u8;
+                    object C = $"mt-2 {value} mb-3";
+                #if false
+                    object D = "uppercase";
+                #endif
+                    object E = "lowercase"
+                """")
+            .Run();
+        // 缺少分号和闭括号是有意的：只检查生成器诊断与候选，不对正在编辑的文件做语义编译。
+        Assert.DoesNotContain(result.GeneratorDiagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        string code = Styles(result);
+        foreach (string name in new[] { "flex", "grid", "underline", "line-through", "mt-2", "mb-3", "lowercase" })
+            Assert.Contains("." + name + "{", code);
+        Assert.DoesNotContain(".italic{", code);
+        Assert.DoesNotContain(".uppercase{", code);
+    }
+
+    [Theory]
+    [InlineData(1023)]
+    [InlineData(1024)]
+    [InlineData(4096)]
+    [InlineData(16384)]
+    public void Scan_cache_size_does_not_affect_ordinal_deduplication_or_css(int length)
+    {
+        const string classes = "p-4 P-4 hover:w-[var(--gap)] grid p-4 ";
+        var input = string.Concat(Enumerable.Repeat(classes, length / classes.Length)).PadRight(length);
+        var result = Harness().TailwindStylesheet("app.css", "@import \"tailwindcss\";")
+            .AdditionalFile("input.txt", input, ("AwAUITailwind", "Source")).Run();
+        result.AssertNoErrors();
+        string code = Styles(result);
+        Assert.Contains(".p-4{", code);
+        Assert.Contains(".grid{", code);
+        Assert.Contains("\"hover:w-[var(--gap)]\"", code);
+        Assert.DoesNotContain("\"P-4\"", code);
+        Assert.Single(code.Split('\n'), line => line.Trim() == "\"p-4\",");
+    }
+
+    [Fact]
     public void Classes_from_markup_code_blocks_and_csharp_string_literals_are_generated()
     {
         var r = Harness()

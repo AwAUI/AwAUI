@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace AwAUI.Svg.Xml;
@@ -147,6 +148,7 @@ internal sealed class XmlLiteParser
     public static XmlElement Parse(string text, SvgParseOptions options, DiagnosticBag diag, SourceLocator locator) =>
         new XmlLiteParser(text, options, diag, locator).Run();
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     SvgParseException Error(string message, int offset)
     {
         var (line, col) = _locator.Locate(offset);

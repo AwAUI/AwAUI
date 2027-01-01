@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using AwAUI.Css.Values;
 using AwAUI.Platform;
@@ -300,6 +301,7 @@ public sealed partial class AccessibilityTree
     readonly struct Attr(string name)
     {
         readonly ulong _bit = AwAUI.Css.Selectors.StyleElement.AttributeNameBit(name);
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public string? Read(Element element, ulong names) => (names & _bit) != 0 ? element.GetAttribute(name) : null;
 
         public static readonly Attr AccessKey = new("accesskey");

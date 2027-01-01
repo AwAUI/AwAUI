@@ -300,6 +300,7 @@ public sealed class IosWindow : WindowImpl, IAppearancePreference, IReducedMotio
         }
         else if (state == AppLifecycle.Foreground)
         {
+            _frameClock.Resume();
             (Events as IWindowLifecycleEvents)?.OnLifecycle(state);
             UpdateSafeAreaInsets();
             RequestFrame();
@@ -422,7 +423,9 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
         CATransaction.Commit();
     }
 
-    public ILockedFramebuffer Lock()
+    public ILockedFramebuffer Lock() => LockForUpdate(null);
+
+    public ILockedFramebuffer LockForUpdate(PixelRect? damage)
     {
         var size = Size;
         if (size.IsEmpty) size = new PixelSize(1, 1);
@@ -431,7 +434,7 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
             _framebuffer?.Dispose();
             _framebuffer = new Bitmap(size, PixelFormat.Bgra8888);
         }
-        return new LockedFramebuffer(_framebuffer, this);
+        return new LockedFramebuffer(_framebuffer, damage is { IsEmpty: true } ? null : this);
     }
 
     internal unsafe void PresentSoftwareBitmap(Bitmap bitmap)
@@ -471,9 +474,9 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
     sealed class LockedFramebuffer : ILockedFramebuffer
     {
         readonly Bitmap _bitmap;
-        readonly IosSurface _surface;
+        readonly IosSurface? _surface;
 
-        public LockedFramebuffer(Bitmap bitmap, IosSurface surface)
+        public LockedFramebuffer(Bitmap bitmap, IosSurface? surface)
         {
             _bitmap = bitmap;
             _surface = surface;
@@ -483,7 +486,7 @@ internal sealed class IosSurface : NativeSurface, IFramebufferSurface, IMetalLay
         public PixelSize Size => _bitmap.Size;
         public int RowBytes => _bitmap.RowBytes;
         public PixelFormat Format => _bitmap.Format;
-        public void Dispose() => _surface.PresentSoftwareBitmap(_bitmap);
+        public void Dispose() => _surface?.PresentSoftwareBitmap(_bitmap);
     }
 }
 
@@ -834,7 +837,8 @@ internal sealed class IosFrameClock : NSObject
     readonly Action _pauseAction;
     readonly Action _stopAction;
     CADisplayLink? _displayLink;
-    volatile bool _requested;
+    readonly AwAUI.Mobile.MobileFrameDemand _demand = new();
+    bool _running;
     volatile bool _stopped;
     int _idleFrames;
 
@@ -848,8 +852,7 @@ internal sealed class IosFrameClock : NSObject
 
     public void Request()
     {
-        if (_stopped) return;
-        _requested = true;
+        if (_stopped || !_demand.TryRequest()) return;
         if (NSThread.IsMain)
             RequestOnMain();
         else
@@ -858,7 +861,7 @@ internal sealed class IosFrameClock : NSObject
 
     void RequestOnMain()
     {
-        if (_stopped || !_requested) return;
+        if (_stopped || _running || !_demand.Requested) return;
         _idleFrames = 0;
         if (_displayLink is null)
         {
@@ -874,13 +877,15 @@ internal sealed class IosFrameClock : NSObject
             }
             _displayLink.AddToRunLoop(NSRunLoop.Main, NSRunLoopMode.Common);
         }
-        if (_displayLink.Paused)
-            _displayLink.Paused = false;
+        else _displayLink.Paused = false;
+        _running = true;
     }
+
+    public void Resume() => _demand.Resume();
 
     public void Pause()
     {
-        _requested = false;
+        _demand.Pause();
         if (NSThread.IsMain)
             PauseOnMain();
         else
@@ -889,16 +894,16 @@ internal sealed class IosFrameClock : NSObject
 
     void PauseOnMain()
     {
-        if (_requested) return;
+        if (_demand.Requested) return;
         _idleFrames = 0;
-        if (_displayLink is not null && !_displayLink.Paused)
-            _displayLink.Paused = true;
+        if (_running && _displayLink is not null) _displayLink.Paused = true;
+        _running = false;
     }
 
     public void Stop()
     {
         _stopped = true;
-        _requested = false;
+        _demand.Pause();
         if (NSThread.IsMain)
             StopOnMain();
         else
@@ -907,6 +912,7 @@ internal sealed class IosFrameClock : NSObject
 
     void StopOnMain()
     {
+        _running = false;
         _idleFrames = 0;
         _displayLink?.Invalidate();
         _displayLink?.Dispose();
@@ -917,16 +923,14 @@ internal sealed class IosFrameClock : NSObject
     {
         var link = _displayLink;
         if (link is null || _stopped) return;
-        if (_requested)
+        if (_demand.TryConsume())
         {
-            _requested = false;
             _idleFrames = 0;
             using var pool = new NSAutoreleasePool();
             _owner.DispatchFrame(link.Timestamp);
             return;
         }
-        if (++_idleFrames >= 2)
-            link.Paused = true;
+        if (++_idleFrames >= 2) PauseOnMain();
     }
 
     protected override void Dispose(bool disposing)

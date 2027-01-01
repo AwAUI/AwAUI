@@ -244,8 +244,8 @@ public sealed partial class ContextMenuContent : Component
 public sealed partial class ContextMenuItem : Component
 {
     const string ItemClass =
-        "flex cursor-default items-center rounded-md px-1.5 py-1 text-sm outline-hidden select-none " +
-        "data-[inset]:pl-8 data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 " +
+        "flex cursor-default items-center rounded-md py-1 text-sm outline-hidden select-none " +
+        "data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 " +
         "data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 " +
         "[&_svg:not([class*='text-'])]:text-muted-foreground data-[variant=destructive]:*:[svg]:text-destructive!";
 
@@ -265,7 +265,7 @@ public sealed partial class ContextMenuItem : Component
 public sealed partial class ContextMenuCheckboxItem : Component
 {
     const string ItemClass =
-        "flex cursor-default items-center rounded-md py-1 px-1.5 text-sm outline-hidden select-none " +
+        "flex cursor-default items-center rounded-md py-1 text-sm outline-hidden select-none " +
         "data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
 
     readonly ControllableState<bool> _checked = new();
@@ -312,7 +312,7 @@ public sealed partial class ContextMenuRadioGroup : Component
 public sealed partial class ContextMenuRadioItem : Component
 {
     const string ItemClass =
-        "flex cursor-default items-center rounded-md py-1 px-1.5 text-sm outline-hidden select-none " +
+        "flex cursor-default items-center rounded-md py-1 text-sm outline-hidden select-none " +
         "data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
 
     public string Value { get; set; } = "";
@@ -342,7 +342,7 @@ public sealed partial class ContextMenuGroup : Component
 
 public sealed partial class ContextMenuLabel : Component
 {
-    const string LabelClass = "px-1.5 py-1 text-xs font-medium text-muted-foreground data-[inset]:pl-8";
+    const string LabelClass = "py-1 text-xs font-medium text-muted-foreground";
 
     public bool Inset { get; set; }
     public NodeList? Children { get; set; }
@@ -350,7 +350,8 @@ public sealed partial class ContextMenuLabel : Component
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build() =>
-        S2MenuParts.Label("context-menu-label", Inset, Children, Class, Rest, LabelClass);
+        S2MenuParts.Label("context-menu-label", Inset, Children, Class, Rest,
+            (Inset ? "ps-8 pe-1.5 " : "px-1.5 ") + LabelClass);
 }
 
 public sealed partial class ContextMenuSeparator : Component
@@ -392,8 +393,8 @@ public sealed partial class ContextMenuSub : Component
 public sealed partial class ContextMenuSubTrigger : Component
 {
     const string TriggerClass =
-        "flex cursor-default items-center rounded-md px-1.5 py-1 text-sm outline-hidden select-none " +
-        "focus:bg-accent focus:text-accent-foreground data-[inset]:pl-8 data-[state=open]:bg-accent " +
+        "flex cursor-default items-center rounded-md py-1 text-sm outline-hidden select-none " +
+        "focus:bg-accent focus:text-accent-foreground data-[state=open]:bg-accent " +
         "data-[state=open]:text-accent-foreground [&_svg:not([class*='text-'])]:text-muted-foreground";
 
     public bool Disabled { get; set; }

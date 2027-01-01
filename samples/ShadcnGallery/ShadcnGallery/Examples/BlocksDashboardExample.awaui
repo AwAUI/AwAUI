@@ -72,31 +72,31 @@
                             </div>
 
                             <div class="dash-kpi-grid">
-                                <Card>
+                                <Card Size="CardSize.Sm">
                                     <CardHeader Class="pb-1">
                                         <CardDescription>Total Revenue</CardDescription>
-                                        <CardTitle Class="text-xl">@KpiRevenue</CardTitle>
+                                        <CardTitle Class="text-lg tabular-nums">@KpiRevenue</CardTitle>
                                     </CardHeader>
                                     <CardContent><Badge Variant="BadgeVariant.Outline">+12.5%</Badge></CardContent>
                                 </Card>
-                                <Card>
+                                <Card Size="CardSize.Sm">
                                     <CardHeader Class="pb-1">
                                         <CardDescription>New Customers</CardDescription>
-                                        <CardTitle Class="text-xl">@KpiCustomers</CardTitle>
+                                        <CardTitle Class="text-lg tabular-nums">@KpiCustomers</CardTitle>
                                     </CardHeader>
                                     <CardContent><Badge Variant="BadgeVariant.Secondary">+8.2%</Badge></CardContent>
                                 </Card>
-                                <Card>
+                                <Card Size="CardSize.Sm">
                                     <CardHeader Class="pb-1">
                                         <CardDescription>Active Accounts</CardDescription>
-                                        <CardTitle Class="text-xl">45,678</CardTitle>
+                                        <CardTitle Class="text-lg tabular-nums">45,678</CardTitle>
                                     </CardHeader>
                                     <CardContent><Badge Variant="BadgeVariant.Outline">+18.1%</Badge></CardContent>
                                 </Card>
-                                <Card>
+                                <Card Size="CardSize.Sm">
                                     <CardHeader Class="pb-1">
                                         <CardDescription>Growth Rate</CardDescription>
-                                        <CardTitle Class="text-xl">4.5%</CardTitle>
+                                        <CardTitle Class="text-lg tabular-nums">4.5%</CardTitle>
                                     </CardHeader>
                                     <CardContent><Badge Variant="BadgeVariant.Outline">Steady</Badge></CardContent>
                                 </Card>
@@ -277,13 +277,7 @@
 
     .dash-kpi-grid {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
         gap: 12px;
-    }
-
-    @media (min-width: 780px) {
-        .dash-kpi-grid {
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-        }
     }
 </style>

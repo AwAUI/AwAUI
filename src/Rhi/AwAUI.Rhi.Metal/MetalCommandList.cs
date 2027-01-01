@@ -92,6 +92,8 @@ internal sealed unsafe partial class MetalCommandList : GpuCommandList, ISolidFr
             }
         }
         var chunk = _device.RentChunk(size, first: _chunks.Count == 0);
+        // 普通用途可以覆盖整个缓冲块，不能让下次常驻行误用已覆盖的地址。
+        if (chunk.Rows is { } rows) Array.Clear(rows, 0, rows.Length);
         chunk.Used = size;
         _chunks.Add(chunk);
         return (chunk, 0);

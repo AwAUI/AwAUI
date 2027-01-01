@@ -237,7 +237,7 @@ public sealed partial class FieldSeparator : Component
     protected override Node Build()
     {
         bool hasContent = Children is { Count: > 0 };
-        var content = new NodeList { new Separator { Class = "absolute inset-0 top-1/2" } };
+        var content = new NodeList { new Separator { Class = "absolute inset-x-0 top-1/2" } };
         if (Children is { Count: > 0 } children)
             content.Add(StaticParts.Style(new Span { Children = children }, "field-separator-content",
                 "relative mx-auto block w-fit bg-background px-2 text-muted-foreground", null, null));

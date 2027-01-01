@@ -234,6 +234,10 @@ internal sealed class GlyphCache
             return mask is not null && mask.Key.Glyph == glyph && mask.Key.SubpixelX == phase ? mask : null;
         }
 
+        // 行实例缓存按完整字形键验证。只有主表淘汰 / 替换才使记录失效；
+        // 二级表冲突仅挤掉快速索引，不影响图集与主表中的掩码。
+        internal long Revision { get; private set; }
+
         public void Store(GlyphMask mask)
         {
             var key = mask.Key;
@@ -271,6 +275,7 @@ internal sealed class GlyphCache
 
         public void Forget(GlyphMask mask)
         {
+            Revision++;
             var key = mask.Key;
             if (key.Glyph < FastGlyphLimit)
             {

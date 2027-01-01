@@ -60,7 +60,7 @@ public ref struct DisplayListReader
 
     public ReadOnlySpan<byte> Payload => _data.Slice(_payloadStart, _payloadLength);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public T Read<T>() where T : unmanaged
     {
         if (Unsafe.SizeOf<T>() > _payloadLength)
@@ -142,6 +142,7 @@ public ref struct DisplayListReader
     /// <summary>读取 <see cref="DrawOp.DrawVertices"/> 命令引用的可选纹理位图（无纹理时返回 null）。</summary>
     public Bitmap? GetVerticesImage(in DrawVerticesCmd command) => command.ImageRef >= 0 ? (Bitmap)_resources[command.ImageRef] : null;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public object? GetBrush(in PaintData paint) => paint.BrushRef >= 0 ? _resources[paint.BrushRef] : null;
 
     /// <summary>

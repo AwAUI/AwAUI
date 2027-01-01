@@ -60,7 +60,7 @@ public sealed partial class DropdownMenuSubTrigger : Component
         button.Attributes["aria-disabled"] = button.Disabled ? "true" : null;
         button.Attributes["data-state"] = TabsParts.OpenState(popup.Open);
         button.Children.Add(SelectParts.Glyph(rtl ? LucideIcons.ChevronLeft : LucideIcons.ChevronRight, "dropdown-menu-sub-trigger-icon",
-            "pointer-events-none ml-auto size-4 shrink-0"));
+            "pointer-events-none ms-auto size-4 shrink-0"));
         button.OnKeyDown = EventComposition.Compose(button.OnKeyDown, e =>
         {
             if (e.DefaultPrevented || button.Disabled || !parent.IsOpen || e.Modifiers != KeyModifiers.None

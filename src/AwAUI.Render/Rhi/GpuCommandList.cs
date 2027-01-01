@@ -71,11 +71,15 @@ internal interface ISolidFrameSurface
     void EnableSolidFrames();
 }
 
+// 单帧只读提示，实例始终保留标准展开形式，供不支持常驻行的后端和多批次回退使用。
+// 同一个版本下，只有设备像素 Y 改变；图集失效或内容改变均产生新的版本。
+internal readonly record struct SolidTextRow(long Version, int Slot, int First, int Count, int OffsetY);
+
 /// <summary>可选的整帧纯色合成。只接收从原点清屏的完整单批，返回 false 时仍应允许常规渲染。</summary>
 internal interface ISolidFrameEncoder
 {
     bool TryEncodeSolidFrame(GpuTexture target, GpuTexture coverage, Color clear,
-        ReadOnlySpan<GpuQuadInstance> instances, out int uploadBytes);
+        ReadOnlySpan<GpuQuadInstance> instances, ReadOnlySpan<SolidTextRow> rows, out int uploadBytes);
 }
 
 /// <summary>渲染通道描述：单个颜色附件。</summary>

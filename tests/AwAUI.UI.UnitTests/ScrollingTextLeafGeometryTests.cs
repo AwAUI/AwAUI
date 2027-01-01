@@ -44,4 +44,49 @@ public sealed class ScrollingTextLeafGeometryTests
             }
         }
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1.25)]
+    [InlineData(2)]
+    public void Deep_scroll_branches_and_nested_viewports_match_full_layout(double scale)
+    {
+        var inner = new Div { Id = "inner", Class = "inner" };
+        for (int i = 0; i < 12; i++) inner.Children.Add(new Div { Class = "inner-row", Children = [new Text($"{i}") { Id = $"inner{i}" }] });
+        var extent = new Div { Style = "position:relative;height:800px" };
+        var wrap = extent;
+        for (int i = 0; i < 13; i++)
+        {
+            var next = new Div { Id = $"wrap{i}", Style = "padding:0.25px;position:relative" };
+            wrap.Children.Add(next);
+            wrap = next;
+        }
+        wrap.Children.Add(inner);
+        wrap.Children.Add(new Div { Id = "floating", Style = "position:absolute;top:118px;left:12px", Children = [new Text("floating")] });
+        wrap.Children.Add(new Div { Id = "fixed", Style = "position:fixed;top:0;left:0", Children = [new Text("fixed")] });
+        var list = new Div { Id = "outer", Class = "scroller", Children = [extent] };
+        var (host, window, _) = ScrollSupport.Create(list, scale: scale, css: ScrollSupport.Css, smooth: false);
+        using (host)
+        {
+            var root = host.Root.RootElement;
+            string[] ids = ["wrap0", "wrap7", "wrap12", "inner", "inner1", "inner11", "floating", "fixed"];
+            foreach (double y in new[] { 12.5, 8, 19.25, 40, 167, 0 })
+            {
+                root.ById("inner").ScrollController.JumpTo(0, 2 * y);
+                root.ById("outer").ScrollController.JumpTo(0, y);
+                host.RunFrame();
+                var before = ids.Select(id => root.ById(id).BoundingRect).ToArray();
+                var pixels = ScrollSupport.Pixels(window);
+                var hit = host.Pipeline.HitTest(new Point(42, 63))?.Id;
+                host.Pipeline.ForceFullGeometryWalk = true;
+                host.Pipeline.InvalidateAll();
+                root.Render!.Layout!.MarkDirty();
+                host.RunFrame();
+                host.Pipeline.ForceFullGeometryWalk = false;
+                Assert.Equal(before, ids.Select(id => root.ById(id).BoundingRect).ToArray());
+                Assert.Equal(hit, host.Pipeline.HitTest(new Point(42, 63))?.Id);
+                Assert.True(pixels.AsSpan().SequenceEqual(ScrollSupport.Pixels(window)), $"scale={scale}, scroll={y}");
+            }
+        }
+    }
 }

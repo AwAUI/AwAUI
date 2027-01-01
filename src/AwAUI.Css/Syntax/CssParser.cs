@@ -9,7 +9,7 @@ namespace AwAUI.Css.Syntax;
 /// CSS Syntax 3 §5 的解析算法（含 CSS Nesting 的块内容算法）。按需读取记号，仅在声明与嵌套规则有歧义时标记和恢复分词器。
 /// 结构化的 at 规则（@media、@layer、@keyframes、@font-face、@import）在此处落为强类型规则。
 /// </summary>
-internal sealed class CssParser
+internal sealed partial class CssParser
 {
     /// <summary>组件值嵌套深度上限：超过后把剩余内容扁平化，避免病态输入导致栈溢出。</summary>
     const int MaxComponentDepth = 256;
@@ -438,6 +438,11 @@ internal sealed class CssParser
         }
         var rule = new CssStyleRule(null, _src.Slice(preludeRange.Start, preludeRange.End), selectors, parentStyle, preludeRange,
             new SourceRange(preludeRange.Start, brace.End));
+        return ReadStyleBody(rule);
+    }
+
+    CssStyleRule ReadStyleBody(CssStyleRule rule)
+    {
         var decls = _declScratch ?? new List<CssDeclaration>();
         var children = _ruleScratch ?? new List<CssRule>();
         _declScratch = null;
@@ -445,7 +450,7 @@ internal sealed class CssParser
         var end = ConsumeBlockContents(BlockContext.StyleRule, rule, decls, children, topLevelList: false);
         rule._declarations = decls.Count == 0 ? CssRule.NoDeclarations : decls.ToArray();
         rule._children = children.Count == 0 ? CssRule.NoRules : children.ToArray();
-        rule.Range = new SourceRange(preludeRange.Start, end);
+        rule.Range = new SourceRange(rule.PreludeRange.Start, end);
         for (int c = 0; c < children.Count; c++) children[c].Parent = rule;
         // 规则持有数组，只有复制后才可归还本层列表。嵌套声明使用其他独立列表。
         decls.Clear();
@@ -518,7 +523,7 @@ internal sealed class CssParser
     /// 嵌套规则之后出现的声明被包装为 <see cref="CssNestedDeclarationsRule"/>。返回块的结束位置。
     /// </summary>
     SourcePosition ConsumeBlockContents(BlockContext ctx, CssStyleRule? parentStyle, List<CssDeclaration> ownDecls, List<CssRule>? rules,
-        bool topLevelList)
+        bool topLevelList, bool reuseUtilities = false)
     {
         if (++_ruleDepth > MaxRuleDepth)
         {
@@ -538,6 +543,11 @@ internal sealed class CssParser
             while (true)
             {
                 SkipWhitespace();
+                if (reuseUtilities && _current is null && TryReuseUtility() is { } cached)
+                {
+                    AddRule(cached);
+                    continue;
+                }
                 // 右花括号在规则块中只贡献结束位置；顶层多余的 } 仍须产生诊断。
                 if (!topLevelList && _current is null && _tokenizer.TryConsumePunctuation('}'))
                 {
@@ -848,7 +858,9 @@ internal sealed class CssParser
                         case AtRuleKind.Container:
                         case AtRuleKind.StartingStyle:
                             contents.End = ConsumeBlockContents(parentStyle is null ? BlockContext.GroupTopLevel : BlockContext.StyleRule,
-                                parentStyle, contents.Decls, contents.Rules, topLevelList: false);
+                                parentStyle, contents.Decls, contents.Rules, topLevelList: false,
+                                reuseUtilities: kind == AtRuleKind.Layer && ctx == BlockContext.TopLevel
+                                    && _previousUtilities?.Range.Start.Offset == kw.Range.Start.Offset);
                             break;
                         case AtRuleKind.Keyframes:
                             contents.End = ConsumeBlockContents(BlockContext.Keyframes, null, contents.Decls, contents.Rules, topLevelList: false);

@@ -61,6 +61,16 @@ public sealed partial class RenderPipeline
     ScrollManager? _scrollManager;
     // 滚动锚定：曾经是可纵向滚动容器的控制器（由 UpdateScrollMetrics 登记；失效的在锚定处理时移除）
     readonly List<ScrollController> _anchorCandidates = new();
+    HashSet<ScrollController>? _anchorIndex;
+
+    // 保留列表的逆序锚定语义；大量 overflow:hidden 容器不再逐个扫描前面的候选。
+    void RegisterAnchor(ScrollController controller)
+    {
+        var list = _anchorCandidates;
+        if (_anchorIndex is null && list.Count >= 16)
+            _anchorIndex = new HashSet<ScrollController>(list, ReferenceEqualityComparer.Instance);
+        if (_anchorIndex?.Add(controller) ?? !list.Contains(controller)) list.Add(controller);
+    }
     bool _scrollRepaint;
     bool _scrollInkMixed;
     bool _scrollPerspectiveMoved;
@@ -215,7 +225,7 @@ public sealed partial class RenderPipeline
         if (e.Parent is null) return new Rect(0, 0, _viewport.Width, _viewport.Height);
         var b = e.Render;
         if (b?.Style is not { } s || !b.HasBox) return Rect.Empty;
-        var outer = BoxPainter.OuterShape(s, b.Border);
+        var outer = new RoundRect(b.Border, 0);
         return BoxPainter.InnerShape(outer, BoxPainter.GetBorderWidths(s, _scale)).Rect;
     }
 
@@ -272,7 +282,7 @@ public sealed partial class RenderPipeline
         c._contentH = ch;
         c._hasMetrics = true;
         // 滚动锚定：登记为候选，本帧完整几何遍历之后统一采样 / 校正（UpdateScrollMetrics 只在完整遍历里被调用）
-        if ((axes & ScrollContainerY) != 0 && !_anchorCandidates.Contains(c)) _anchorCandidates.Add(c);
+        if ((axes & ScrollContainerY) != 0) RegisterAnchor(c);
         // 滑块的长度与位置随内容 / 视口尺寸变化：可见的滚动条所在的条带计入损伤
         if (metricsChanged && (EffectiveScrollbarStyle == ScrollbarStyle.Classic || c._scrollbarOpacity > 0)) DamageScrollbarStrips(e);
         // 拖动与惯性 / 回弹期间由物理决定（可以越界）；平滑滚动的动画不越界，同样钳制（Advance 在后续帧里继续钳制）
@@ -467,11 +477,13 @@ public sealed partial class RenderPipeline
                 || box.Kind != BoxKind.Container || (ScrollAxes(e) & ScrollContainerY) == 0)
             {
                 c._anchor.Clear();
+                _anchorIndex?.Remove(c);
                 list.RemoveAt(i);
                 continue;
             }
             ApplyScrollAnchor(c, e);
         }
+        if (list.Count < 8) _anchorIndex = null;
     }
 
     void ApplyScrollAnchor(ScrollController c, Element e)

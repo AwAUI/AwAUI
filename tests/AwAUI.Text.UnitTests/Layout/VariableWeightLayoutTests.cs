@@ -487,6 +487,57 @@ public class VariableWeightLayoutTests
     }
 
     [Fact]
+    public void Shaped_numeric_updates_keep_collapsed_spaces_and_breaks()
+    {
+        var face = BuildVariableWeightFace(minWeight: 100f, defaultWeight: 100f, maxWeight: 900f, os2Weight: 100);
+        var engine = EngineWith((face, "Digits"));
+        var p = P(style: new TextStyle { FontFamilies = new[] { "Digits" }, FontSize = 20, FontWeight = FontWeight.SemiBold });
+        var live = engine.CreateLayout("A0", p);
+        foreach (string text in new[] { "A0   00", "A9   09", "A1   12", "A1   26", "A2  100", "A2  245" })
+        {
+            Assert.True(live.TryUpdateTextOnlyFastAscii(text.AsSpan()));
+            var fresh = engine.CreateLayout("A0", p);
+            Assert.True(fresh.TryUpdateTextOnlyFastAscii(text));
+            live.Layout(48);
+            fresh.Layout(48);
+            Assert.Equal(fresh.LineCount, live.LineCount);
+            Assert.Equal(fresh.MaxIntrinsicWidth, live.MaxIntrinsicWidth);
+            Assert.Equal(fresh.MinIntrinsicWidth, live.MinIntrinsicWidth);
+            Assert.Equal(RenderDarkPixels(fresh), RenderDarkPixels(live));
+        }
+    }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(0.375f)]
+    public void Repeated_proportional_numbers_preserve_pair_spacing_and_line_metrics(float spacing)
+    {
+        var face = BuildVariableWeightFace(chars: [('0', 120, 450), ('1', 110, 340), ('2', 115, 610),
+            ('9', 140, 540), ('.', 75, 120), (',', 70, 125), ('A', 180, 640)]);
+        var engine = EngineWith((face, "Price"));
+        var p = P(style: new TextStyle { FontFamilies = ["Price"], FontSize = 20,
+            FontWeight = FontWeight.SemiBold, LetterSpacing = spacing });
+        var live = engine.CreateLayout("A0", p);
+        foreach (var value in new[] { "10.20", "99.12", "21,02", "12001", "1A001", "19.10", "11.00", "0", "9" })
+        {
+            Assert.True(live.TryUpdateTextOnlyFastAscii(value.AsSpan()));
+            // A different previous length/script forces the ordinary shaped-ASCII path.
+            var fresh = engine.CreateLayout("A0", p);
+            Assert.True(fresh.TryUpdateTextOnlyFastAscii(value));
+            live.Layout(50);
+            fresh.Layout(50);
+            Assert.Equal(fresh.MinIntrinsicWidth, live.MinIntrinsicWidth);
+            Assert.Equal(fresh.MaxIntrinsicWidth, live.MaxIntrinsicWidth);
+            Assert.Equal(fresh.LineCount, live.LineCount);
+            Assert.Equal(RenderDarkPixels(fresh), RenderDarkPixels(live));
+            var expected = Record(fresh).Glyphs[0].Run;
+            var actual = Record(live).Glyphs[0].Run;
+            Assert.Equal(expected.Glyphs.ToArray(), actual.Glyphs.ToArray());
+            Assert.Equal(expected.Positions.ToArray(), actual.Positions.ToArray());
+        }
+    }
+
+    [Fact]
     public void Fast_ascii_paint_direct_and_live_text_paths_preserve_variable_weight()
     {
         var face = BuildVariableWeightFace(minWeight: 100f, defaultWeight: 100f, maxWeight: 900f, os2Weight: 100);

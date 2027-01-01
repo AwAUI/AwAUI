@@ -14,6 +14,7 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="$(RepoRoot)src/Shared/Platform/FramebufferMemory.cs" Link="Shared/Platform/FramebufferMemory.cs" />
     <Compile Include="../Shared/MobileTextInputEditing.cs" Link="Input/MobileTextInputEditing.cs" />
     <Compile Include="../Shared/MobilePlatformLogic.cs" Link="Shared/MobilePlatformLogic.cs" />
     <Compile Include="../Shared/MobileStorageLogic.cs" Link="Shared/MobileStorageLogic.cs" />

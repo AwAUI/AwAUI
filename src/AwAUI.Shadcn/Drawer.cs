@@ -611,7 +611,7 @@ public sealed partial class DrawerHeader : Component
         var node = new Div { Children = Children ?? new NodeList() };
         node.MergeAttributes(DialogAttributes.ForPart("drawer-header", Rest, Class,
             "flex flex-col gap-0.5 p-4 group-data-[vaul-drawer-direction=bottom]/drawer-content:text-center " +
-            "group-data-[vaul-drawer-direction=top]/drawer-content:text-center md:gap-1.5 md:text-left"));
+            "group-data-[vaul-drawer-direction=top]/drawer-content:text-center md:gap-1.5 md:text-start"));
         return node;
     }
 }

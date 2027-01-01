@@ -295,14 +295,14 @@ public sealed partial class Sidebar : Component
         gap.Attributes["data-slot"] = "sidebar-gap";
 
         string sideClass = left
-            ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"
-            : "right-0 group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)]";
+            ? "start-0 group-data-[collapsible=offcanvas]:start-[calc(var(--sidebar-width)*-1)]"
+            : "end-0 group-data-[collapsible=offcanvas]:end-[calc(var(--sidebar-width)*-1)]";
         string containerClass = "fixed inset-y-0 z-10 flex h-svh w-[var(--sidebar-width)] " +
-            "transition-[left,right,width] duration-200 ease-linear " + sideClass + " " +
+            "transition-[inset-inline-start,inset-inline-end,width] duration-200 ease-linear " + sideClass + " " +
             (Variant is SidebarVariant.Floating or SidebarVariant.Inset
                 ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+1rem+2px)]"
                 : "group-data-[collapsible=icon]:w-[var(--sidebar-width-icon)] " +
-                  (left ? "group-data-[side=left]:border-r" : "group-data-[side=right]:border-l"));
+                  (left ? "group-data-[side=left]:border-e" : "group-data-[side=right]:border-s"));
         var innerSidebar = new Div
         {
             Class = "flex h-full w-full flex-col bg-sidebar group-data-[variant=floating]:rounded-lg " +
@@ -499,9 +499,9 @@ public sealed partial class SidebarMenuItem : Component
 public sealed partial class SidebarMenuButton : Component
 {
     const string Defaults =
-        "peer/menu-button flex w-full items-center justify-start gap-2 overflow-hidden rounded-md p-2 text-left text-sm " +
+        "peer/menu-button flex w-full items-center justify-start gap-2 overflow-hidden rounded-md p-2 text-start text-sm " +
         "ring-sidebar-ring outline-hidden transition-[width,height,padding] " +
-        "group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! " +
+        "group-has-data-[sidebar=menu-action]/menu-item:pe-8 group-data-[collapsible=icon]:size-8! " +
         "group-data-[collapsible=icon]:p-2! group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 " +
         "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground " +
         "focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground " +
@@ -588,7 +588,7 @@ public sealed partial class SidebarMenuButton : Component
 public sealed partial class SidebarMenuAction : Component
 {
     const string Defaults =
-        "absolute top-1.5 right-1 flex aspect-square w-5 items-center justify-center rounded-md p-0 " +
+        "absolute top-1.5 end-1 flex aspect-square w-5 items-center justify-center rounded-md p-0 " +
         "text-sidebar-foreground ring-sidebar-ring outline-hidden transition-transform " +
         "peer-hover/menu-button:text-sidebar-accent-foreground hover:bg-sidebar-accent " +
         "hover:text-sidebar-accent-foreground focus-visible:ring-2 disabled:pointer-events-none disabled:opacity-50 " +
@@ -646,9 +646,9 @@ public sealed partial class SidebarInset : Component
         SidebarParts.Box(new StaticParts.TagElement("main") { Id = Id, Ref = Ref, Children = Children ?? new NodeList() },
             "sidebar-inset", "inset",
             "relative flex w-full flex-1 flex-col bg-background " +
-            "md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 " +
+            "md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 " +
             "md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm " +
-            "md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ml-2", Class, Rest);
+            "md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ms-2", Class, Rest);
 }
 
 /// <summary>The thin draggable-looking strip on the sidebar edge; clicking it toggles the sidebar.</summary>
@@ -662,14 +662,14 @@ public sealed partial class SidebarRail : Component
         var context = Use<SidebarProvider.Context>();
         var button = new UIButton { TabIndex = -1, Role = Role.Button };
         var attributes = VisualPart.Attributes("sidebar-rail",
-            "absolute inset-y-0 z-20 flex w-4 -translate-x-1/2 transition-all ease-linear " +
-            "group-data-[side=left]:-right-4 group-data-[side=right]:left-0 " +
-            "after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] hover:after:bg-sidebar-border " +
+            "absolute inset-y-0 z-20 flex w-4 -translate-x-1/2 rtl:translate-x-1/2 transition-all ease-linear " +
+            "group-data-[side=left]:-end-4 group-data-[side=right]:start-0 " +
+            "after:absolute after:inset-y-0 after:start-1/2 after:w-[2px] hover:after:bg-sidebar-border " +
             "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize " +
             "[[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize " +
-            "group-data-[collapsible=offcanvas]:translate-x-0 group-data-[collapsible=offcanvas]:after:left-full " +
+            "group-data-[collapsible=offcanvas]:translate-x-0 group-data-[collapsible=offcanvas]:after:start-full " +
             "hover:group-data-[collapsible=offcanvas]:bg-sidebar " +
-            "[[data-side=left][data-collapsible=offcanvas]_&]:-right-2 [[data-side=right][data-collapsible=offcanvas]_&]:-left-2", Class, Rest);
+            "[[data-side=left][data-collapsible=offcanvas]_&]:-end-2 [[data-side=right][data-collapsible=offcanvas]_&]:-start-2", Class, Rest);
         attributes["data-sidebar"] = "rail";
         attributes["title"] = "Toggle Sidebar";
         attributes["aria-label"] = "Toggle Sidebar";
@@ -763,7 +763,7 @@ public sealed partial class SidebarSeparator : Component
 public sealed partial class SidebarGroupAction : Component
 {
     const string Defaults =
-        "absolute top-3.5 right-3 flex aspect-square w-5 items-center justify-center rounded-md p-0 " +
+        "absolute top-3.5 end-3 flex aspect-square w-5 items-center justify-center rounded-md p-0 " +
         "text-sidebar-foreground ring-sidebar-ring outline-hidden transition-transform " +
         "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 " +
         "disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 " +
@@ -799,7 +799,7 @@ public sealed partial class SidebarGroupAction : Component
 public sealed partial class SidebarMenuBadge : Component
 {
     const string Defaults =
-        "pointer-events-none absolute right-1 flex h-5 min-w-5 items-center justify-center rounded-md px-1 " +
+        "pointer-events-none absolute end-1 flex h-5 min-w-5 items-center justify-center rounded-md px-1 " +
         "text-xs font-medium text-sidebar-foreground tabular-nums select-none " +
         "peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[active=true]/menu-button:text-sidebar-accent-foreground " +
         "peer-data-[size=sm]/menu-button:top-1 peer-data-[size=default]/menu-button:top-1.5 " +
@@ -851,7 +851,7 @@ public sealed partial class SidebarMenuSkeleton : Component
 public sealed partial class SidebarMenuSub : Component
 {
     const string Defaults =
-        "mx-3.5 flex min-w-0 translate-x-px flex-col gap-1 border-l border-sidebar-border " +
+        "mx-3.5 flex min-w-0 translate-x-px rtl:-translate-x-px flex-col gap-1 border-s border-sidebar-border " +
         "px-2.5 py-0.5 group-data-[collapsible=icon]:hidden";
 
     public string? Class { get; set; }
@@ -881,7 +881,7 @@ public sealed partial class SidebarMenuSubItem : Component
 public sealed partial class SidebarMenuSubButton : Component
 {
     const string Defaults =
-        "flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-foreground " +
+        "flex h-7 min-w-0 -translate-x-px rtl:translate-x-px items-center justify-start gap-2 overflow-hidden rounded-md px-2 text-start text-sidebar-foreground " +
         "ring-sidebar-ring outline-hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground " +
         "focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground " +
         "disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 " +

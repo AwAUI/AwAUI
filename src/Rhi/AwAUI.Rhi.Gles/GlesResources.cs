@@ -43,9 +43,12 @@ internal sealed class GlesTexture : GpuTexture
         IntPtr eglSurface,
         int width,
         int height,
-        GpuTextureFormat format) =>
+        GpuTextureFormat format,
+        bool androidWindow = false) =>
         new(device, handle: 0, width, height, format, GpuTextureUsage.RenderTarget,
-            isDefaultFramebuffer: true, eglSurface: eglSurface);
+            isDefaultFramebuffer: true, eglSurface: eglSurface) { IsAndroidWindow = androidWindow };
+
+    internal bool IsAndroidWindow { get; private init; }
 
     /// <summary>GL 纹理名；默认帧缓冲包装时为 0。</summary>
     public int Handle { get; }

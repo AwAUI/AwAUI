@@ -105,7 +105,7 @@ public sealed partial class PromptInputBody : Component
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
 
     protected override Node Build() => StaticParts.Style(new Div { Children = Children ?? new NodeList() }, "prompt-input-body",
-        "flex flex-col p-3 pb-2", Class, Rest);
+        "flex flex-col px-3 pt-3 pb-2", Class, Rest);
 }
 
 /// <summary>Multiline prompt textarea that submits on Enter and inserts a newline on Shift+Enter.</summary>
@@ -433,7 +433,7 @@ public sealed partial class ChainOfThoughtContent : Component
 
     protected override Node Build() => new CollapsibleContent
     {
-        Class = TailwindMerge.Cn("mt-2 flex flex-col gap-2.5 border-l border-border pl-4", Class),
+        Class = TailwindMerge.Cn("mt-2 flex flex-col gap-2.5 border-s border-border ps-4", Class),
         Rest = Rest,
         Children = Children ?? new NodeList(),
     };
@@ -450,6 +450,13 @@ public sealed partial class ChainOfThoughtStep : Component
 
     protected override Node Build()
     {
+        var icon = Status switch
+        {
+            TraceStatusKind.Error => StaticParts.Glyph(LucideIcons.OctagonX, "size-3.5 text-destructive shrink-0"),
+            TraceStatusKind.Running => StaticParts.Glyph(LucideIcons.LoaderCircle, "size-3.5 animate-spin text-muted-foreground shrink-0"),
+            TraceStatusKind.Pending => StaticParts.Glyph(LucideIcons.Circle, "size-3.5 text-muted-foreground shrink-0"),
+            _ => StaticParts.Glyph(LucideIcons.CircleCheck, "size-3.5 text-foreground shrink-0"),
+        };
         var body = new NodeList
         {
             new Div
@@ -457,18 +464,18 @@ public sealed partial class ChainOfThoughtStep : Component
                 Class = "flex items-center gap-2 text-xs font-medium text-foreground",
                 Children = new NodeList
                 {
-                    new TraceStatus { Status = Status },
+                    icon,
                     new Span { Children = new NodeList { new TextNode(Label) } },
                 },
             },
         };
         if (!string.IsNullOrEmpty(Description))
         {
-            body.Add(new Div { Class = "pl-5 text-xs text-muted-foreground", Children = new NodeList { new TextNode(Description!) } });
+            body.Add(new Div { Class = "ps-5 text-xs text-muted-foreground", Children = new NodeList { new TextNode(Description!) } });
         }
         if (Children is { Count: > 0 })
         {
-            body.Add(new Div { Class = "pl-5 flex flex-wrap gap-1.5", Children = Children });
+            body.Add(new Div { Class = "ps-5 flex flex-wrap gap-1.5", Children = Children });
         }
         return StaticParts.Style(new Div { Children = body }, "chain-of-thought-step", "flex flex-col gap-1", Class, Rest);
     }
@@ -555,7 +562,7 @@ public sealed partial class Source : Component
             content.Add(new Span { Class = "truncate text-xs text-muted-foreground", Children = new NodeList { new TextNode(Href!) } });
         }
         return StaticParts.Link("source",
-            "inline-flex items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-foreground hover:bg-accent transition-colors",
+            "inline-flex items-center justify-start gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-foreground hover:bg-accent transition-colors",
             Href, false, Class, Rest, content, OnClick, null);
     }
 }
@@ -709,7 +716,7 @@ public sealed partial class ToolHeader : Component
         };
         return new CollapsibleTrigger
         {
-            Class = TailwindMerge.Cn("flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-muted/40 cursor-pointer", Class),
+            Class = TailwindMerge.Cn("flex w-full items-center justify-between gap-2 px-3 py-2.5 text-start hover:bg-muted/40 cursor-pointer", Class),
             Rest = Rest,
             Children = content,
         };
@@ -1134,7 +1141,7 @@ public sealed partial class AiTaskContent : Component
 
     protected override Node Build() => new CollapsibleContent
     {
-        Class = TailwindMerge.Cn("flex flex-col gap-1.5 border-l-2 border-muted pl-3.5", Class),
+        Class = TailwindMerge.Cn("flex flex-col gap-1.5 border-s-2 border-muted ps-3.5", Class),
         Rest = Rest,
         Children = Children ?? new NodeList(),
     };
@@ -1239,17 +1246,17 @@ public sealed partial class FileTreeFolder : Component
         {
             new CollapsibleTrigger
             {
-                Class = "flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-foreground hover:bg-accent cursor-pointer",
+                Class = "flex w-full items-center justify-start gap-1.5 rounded-md px-2 py-1 text-start text-foreground hover:bg-accent cursor-pointer",
                 Children = new NodeList
                 {
-                    StaticParts.Glyph(LucideIcons.ChevronRight, "size-3.5 text-muted-foreground transition-transform duration-200 group-data-[state=open]/collapsible-trigger:rotate-90 motion-reduce:transition-none"),
+                    StaticParts.Glyph(LucideIcons.ChevronRight, "size-3.5 text-muted-foreground transition-transform duration-200 rtl:rotate-180 group-data-[state=open]/collapsible-trigger:rotate-90 motion-reduce:transition-none"),
                     StaticParts.Glyph(LucideIcons.Folder, "size-3.5 text-muted-foreground"),
                     new Span { Children = new NodeList { new TextNode(Name) } },
                 },
             },
             new CollapsibleContent
             {
-                Class = "ml-4 flex flex-col gap-0.5 border-l border-border pl-2",
+                Class = "ms-4 flex flex-col gap-0.5 border-s border-border ps-2",
                 Children = Children ?? new NodeList(),
             },
         },
@@ -1281,8 +1288,8 @@ public sealed partial class FileTreeFile : Component
         };
         var styled = StaticParts.Style(btn, "file-tree-file",
             Selected
-                ? "flex w-full items-center justify-start gap-1.5 rounded-md bg-accent px-2 py-1 text-left font-medium text-accent-foreground"
-                : "flex w-full items-center justify-start gap-1.5 rounded-md px-2 py-1 text-left text-muted-foreground hover:bg-accent hover:text-foreground",
+                ? "flex w-full items-center justify-start gap-1.5 rounded-md bg-accent px-2 py-1 text-start font-medium text-accent-foreground"
+                : "flex w-full items-center justify-start gap-1.5 rounded-md px-2 py-1 text-start text-muted-foreground hover:bg-accent hover:text-foreground",
             Class, Rest);
         styled.Attributes["type"] = "button";
         styled.Attributes["aria-selected"] = Selected ? "true" : "false";
@@ -1455,7 +1462,7 @@ public sealed partial class StackTrace : Component
         {
             new CollapsibleTrigger
             {
-                Class = "flex min-w-0 flex-1 items-center justify-between gap-2 text-left cursor-pointer",
+                Class = "flex min-w-0 flex-1 items-center justify-between gap-2 text-start cursor-pointer",
                 Children = new NodeList
                 {
                     new Div

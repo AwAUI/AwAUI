@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace AwAUI.Tailwind.Internal;
 
@@ -30,47 +29,142 @@ internal static class DataTypes
         "accentcolor", "accentcolortext",
     ];
 
-    static readonly Regex s_colorFunction = new(@"^(rgba?|hsla?|hwb|color|(ok)?(lab|lch)|light-dark|color-mix|--alpha)\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
     public static bool IsNamedColor(string value) => s_namedColors.Contains(value.ToLowerInvariant());
 
-    public static bool IsColor(string value) => (value.Length > 0 && value[0] == '#') || s_colorFunction.IsMatch(value) || IsNamedColor(value);
+    public static bool IsColor(string value) => (value.Length > 0 && value[0] == '#') || IsColorFunction(value) || IsNamedColor(value);
+
+    static bool IsColorFunction(string value)
+    {
+        int end = value.IndexOf('(');
+        if (end < 3 || end > 10) return false;
+        Span<char> name = stackalloc char[10];
+        for (int i = 0; i < end; i++) name[i] = char.ToLowerInvariant(value[i]);
+        return name.Slice(0, end) is "rgb" or "rgba" or "hsl" or "hsla" or "hwb" or "color" or "lab" or "oklab"
+            or "lch" or "oklch" or "light-dark" or "color-mix" or "--alpha";
+    }
 
     static readonly string[] s_mathFunctions =
     {
         "calc", "min", "max", "clamp", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp", "round",
     };
 
-    /// <summary>是否包含数学函数调用。</summary>
+    /// <summary>是否包含数学函数调用（不要求函数名前有词边界）。</summary>
     public static bool HasMathFn(string value)
     {
-        if (value.IndexOf('(') == -1) return false;
-        foreach (var fn in s_mathFunctions)
+        for (int i = value.IndexOf('('); i >= 0; i = value.IndexOf('(', i + 1))
         {
-            if (value.IndexOf(fn + "(", StringComparison.Ordinal) >= 0) return true;
+            foreach (var fn in s_mathFunctions)
+                if (i >= fn.Length && value.AsSpan(i - fn.Length, fn.Length).SequenceEqual(fn.AsSpan())) return true;
         }
         return false;
     }
 
-    const string NumberPattern = @"[+-]?\d*\.?\d+(?:[eE][+-]?\d+)?";
-    static readonly Regex s_number = new("^" + NumberPattern + "$", RegexOptions.CultureInvariant);
-    static readonly Regex s_percentage = new("^" + NumberPattern + "%$", RegexOptions.CultureInvariant);
-    static readonly Regex s_ratio = new("^" + NumberPattern + @"\s*/\s*" + NumberPattern + "$", RegexOptions.CultureInvariant);
-    static readonly Regex s_length = new("^" + NumberPattern + "(cm|mm|Q|in|pc|pt|px|em|ex|ch|cap|ic|rem|rex|rch|rcap|ric|lh|rlh|vw|vh|vmin|vmax|vb|vi|svw|svh|svi|svb|svmin|svmax|lvw|lvh|lvi|lvb|lvmin|lvmax|dvw|dvh|dvi|dvb|dvmin|dvmax|cqw|cqh|cqi|cqb|cqmin|cqmax)$", RegexOptions.CultureInvariant);
-    static readonly Regex s_spacingFn = new(@"^(--spacing)\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    static readonly Regex s_angle = new("^" + NumberPattern + "(deg|rad|grad|turn)$", RegexOptions.CultureInvariant);
-    static readonly Regex s_vector = new("^" + NumberPattern + " +" + NumberPattern + " +" + NumberPattern + "$", RegexOptions.CultureInvariant);
-    static readonly Regex s_url = new(@"^url\(.*\)$", RegexOptions.CultureInvariant | RegexOptions.Singleline);
-    static readonly Regex s_imageFn = new(@"^(?:element|image|cross-fade|image-set)\(", RegexOptions.CultureInvariant);
-    static readonly Regex s_gradient = new(@"^(repeating-)?(conic|linear|radial)-gradient\(", RegexOptions.CultureInvariant);
+    // 原有 $ 锚点允许末尾一个 LF。数字沿用 Unicode 十进制数字而非仅 ASCII；
+    // 小数点后必须有数字，指数不完整时保留后缀（如 1em 中的 e 属于单位）。
+    internal static ReadOnlySpan<char> WithoutFinalLf(string s) =>
+        s.AsSpan(0, s.Length > 0 && s[s.Length - 1] == '\n' ? s.Length - 1 : s.Length);
 
-    public static bool IsNumber(string v) => s_number.IsMatch(v) || HasMathFn(v);
-    public static bool IsPercentage(string v) => s_percentage.IsMatch(v) || HasMathFn(v);
-    public static bool IsFraction(string v) => s_ratio.IsMatch(v) || HasMathFn(v);
-    public static bool IsLength(string v) => s_length.IsMatch(v) || s_spacingFn.IsMatch(v) || HasMathFn(v);
-    public static bool IsAngle(string v) => s_angle.IsMatch(v);
-    public static bool IsVector(string v) => s_vector.IsMatch(v);
-    public static bool IsUrl(string v) => s_url.IsMatch(v);
+    static bool ReadNumber(ReadOnlySpan<char> s, ref int i)
+    {
+        if (i < s.Length && s[i] is '+' or '-') i++;
+        int start = i;
+        while (i < s.Length && char.IsDigit(s[i])) i++;
+        if (i < s.Length && s[i] == '.')
+        {
+            start = ++i;
+            while (i < s.Length && char.IsDigit(s[i])) i++;
+        }
+        if (i == start) return false;
+        if (i < s.Length && s[i] is 'e' or 'E')
+        {
+            int j = i + 1;
+            if (j < s.Length && s[j] is '+' or '-') j++;
+            if (j < s.Length && char.IsDigit(s[j]))
+            {
+                do j++; while (j < s.Length && char.IsDigit(s[j]));
+                i = j;
+            }
+        }
+        return true;
+    }
+
+    public static bool IsNumber(string v)
+    {
+        var s = WithoutFinalLf(v);
+        int i = 0;
+        return (ReadNumber(s, ref i) && i == s.Length) || HasMathFn(v);
+    }
+
+    public static bool IsPercentage(string v)
+    {
+        var s = WithoutFinalLf(v);
+        int i = 0;
+        return (ReadNumber(s, ref i) && i == s.Length - 1 && s[i] == '%') || HasMathFn(v);
+    }
+
+    public static bool IsFraction(string v)
+    {
+        var s = WithoutFinalLf(v);
+        int i = 0;
+        if (ReadNumber(s, ref i))
+        {
+            while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+            if (i < s.Length && s[i++] == '/')
+            {
+                while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+                if (ReadNumber(s, ref i) && i == s.Length) return true;
+            }
+        }
+        return HasMathFn(v);
+    }
+
+    public static bool IsLength(string v)
+    {
+        var s = WithoutFinalLf(v);
+        int i = 0;
+        if (ReadNumber(s, ref i) && s.Slice(i) is "cm" or "mm" or "Q" or "in" or "pc" or "pt" or "px" or "em" or "ex" or "ch"
+            or "cap" or "ic" or "rem" or "rex" or "rch" or "rcap" or "ric" or "lh" or "rlh" or "vw" or "vh" or "vmin" or "vmax" or "vb" or "vi"
+            or "svw" or "svh" or "svi" or "svb" or "svmin" or "svmax" or "lvw" or "lvh" or "lvi" or "lvb" or "lvmin" or "lvmax"
+            or "dvw" or "dvh" or "dvi" or "dvb" or "dvmin" or "dvmax" or "cqw" or "cqh" or "cqi" or "cqb" or "cqmin" or "cqmax") return true;
+        return v.StartsWith("--spacing(", StringComparison.OrdinalIgnoreCase) || HasMathFn(v);
+    }
+
+    public static bool IsAngle(string v)
+    {
+        var s = WithoutFinalLf(v);
+        int i = 0;
+        return ReadNumber(s, ref i) && s.Slice(i) is "deg" or "rad" or "grad" or "turn";
+    }
+
+    public static bool IsVector(string v)
+    {
+        var s = WithoutFinalLf(v);
+        int i = 0;
+        for (int n = 0; n < 3; n++)
+        {
+            if (n > 0)
+            {
+                if (i == s.Length || s[i] != ' ') return false;
+                do i++; while (i < s.Length && s[i] == ' ');
+            }
+            if (!ReadNumber(s, ref i)) return false;
+        }
+        return i == s.Length;
+    }
+
+    public static bool IsUrl(string v)
+    {
+        var s = WithoutFinalLf(v);
+        return s.Length >= 5 && s[s.Length - 1] == ')' && v.StartsWith("url(", StringComparison.Ordinal);
+    }
+
+    static bool IsImageFunction(string value)
+    {
+        int end = value.IndexOf('(');
+        return end >= 0 && value.AsSpan(0, end) is "element" or "image" or "cross-fade" or "image-set"
+            or "conic-gradient" or "linear-gradient" or "radial-gradient"
+            or "repeating-conic-gradient" or "repeating-linear-gradient" or "repeating-radial-gradient";
+    }
 
     static bool IsLineWidth(string v)
     {
@@ -87,7 +181,7 @@ internal static class DataTypes
         foreach (var part in Js.Segment(v, ','))
         {
             if (part.StartsWith("var(", StringComparison.Ordinal)) continue;
-            if (IsUrl(part) || s_gradient.IsMatch(part) || s_imageFn.IsMatch(part))
+            if (IsUrl(part) || IsImageFunction(part))
             {
                 count++;
                 continue;

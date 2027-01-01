@@ -210,6 +210,126 @@ public sealed class CachedGlyphBatchTests
         Assert.Equal(bytes, atlas.Pages.Single().LiveBytes);
     }
 
+    [Theory]
+    [InlineData(1.0, true)]
+    [InlineData(1.25, false)]
+    [InlineData(2.0, true)]
+    public void Text_rows_match_fresh_replay_after_scroll_clip_and_page_replacement(double scale, bool canReuse)
+    {
+        var seed = TextScenes.Run("seed", 12);
+        var nested = new DrawingContext();
+        nested.DrawGlyphRun(TextScenes.Run("first row 123", 12), new Point(2.25f, 11), Color.Black);
+        var child = nested.Finish();
+        DisplayList MakeRow(Color color)
+        {
+            var d = new DrawingContext();
+            d.Save();
+            d.ClipRect(new Rect(0, 0, 132, 26));
+            d.DrawDisplayList(child);
+            d.Translate(0, 12);
+            d.DrawGlyphRun(TextScenes.Run("second 456", 12), new Point(3.75f, 11), color);
+            d.Restore();
+            return d.Finish();
+        }
+        var row = MakeRow(Color.Black);
+        using var atlas = new MaskAtlas(null);
+        using var luts = new GradientLuts(null);
+        var cache = new GlyphCache();
+        var recorder = CreateRecorder(atlas, luts, cache);
+        var graph = new FrameGraph();
+        long lastVersion = 0;
+        for (int frame = 1; frame <= 14; frame++)
+        {
+            if (frame == 6) atlas.Clear();
+            if (frame == 8) cache.Clear();
+            if (frame == 10) row = MakeRow(Color.FromRgba(60, 28, 17, 200));
+            if (frame == 12) recorder.ClearShadowSlots();
+            var dc = new DrawingContext();
+            // Recreate page zero with a different slot arrangement after Clear().
+            if (frame == 6) dc.DrawGlyphRun(TextScenes.Run("ZQ", 12), new Point(60, 11), Color.Black);
+            dc.DrawGlyphRun(seed, new Point(4, 11), Color.Black);
+            if (frame == 4) dc.ClipRect(new Rect(0, 0, 150, 32));
+            dc.Translate(frame >= 13 ? 9.25f : 5, frame == 5 ? 13.25f : 20 - frame % 6);
+            dc.DrawDisplayList(row);
+            var list = dc.Finish();
+            double currentScale = frame >= 13 ? 1.5 : scale;
+            long hits = cache.Hits;
+            Record(recorder, atlas, luts, list, graph, frame * 2, currentScale);
+            Assert.Equal(recorder.ReplayedTextRows, graph.TextRows.Length);
+            if (!graph.TextRows.IsEmpty)
+            {
+                var hint = graph.TextRows[0];
+                Assert.InRange(hint.Count, 1, 96);
+                Assert.InRange(hint.First, 0, graph.InstanceCount - hint.Count);
+                if (frame == 3) Assert.Equal(lastVersion, hint.Version);
+                if (frame is 6 or 8 or 12) Assert.NotEqual(lastVersion, hint.Version);
+                lastVersion = hint.Version;
+            }
+            if (frame == 3) Assert.Equal(canReuse ? 1 : 0, recorder.ReplayedTextRows);
+            if (!canReuse || frame is 4 or 5 or 10 or 13 or 14) Assert.Equal(0, recorder.ReplayedTextRows);
+            var bytes = atlas.Pages.Single().LiveBytes;
+            long hitCount = cache.Hits - hits;
+            var fresh = CreateRecorder(atlas, luts, cache);
+            var expected = new FrameGraph();
+            hits = cache.Hits;
+            Record(fresh, atlas, luts, list, expected, frame * 2 + 1, currentScale);
+            if (recorder.ReplayedTextRows > 0) Assert.Equal(cache.Hits - hits, hitCount);
+            Assert.Equal(expected.Instances.ToArray(), graph.Instances.ToArray());
+            Assert.Equal(expected.CanUseSolidQuads(), graph.CanUseSolidQuads());
+            Assert.Equal(expected.Main.Ops.OfType<DrawFrameOp>().Select(op => op.Bounds),
+                graph.Main.Ops.OfType<DrawFrameOp>().Select(op => op.Bounds));
+            Assert.Equal(expected.InstanceCount, graph.InstanceCount);
+            for (int k = 0; k < graph.InstanceCount; k++) Assert.Equal(expected.NextInstance(k), graph.NextInstance(k));
+            Assert.Equal(fresh.InstancePixels, recorder.InstancePixels);
+            Assert.Equal(bytes, atlas.Pages.Single().LiveBytes);
+        }
+    }
+
+    [Fact]
+    public void Text_rows_recover_colliding_high_glyphs_without_counting_a_false_fast_hit()
+    {
+        // 同一相位的 512 / 768 争用同一快桶槽。主表、LRU 与顺序回放的行为必须一致。
+        ushort[] ids = [512, 768, 512, 768, 512, 768];
+        var glyphs = new GlyphRun(TextScenes.Noto, 12, ids,
+            Enumerable.Range(0, ids.Length).Select(i => new Point(14 * i, 0)).ToArray());
+        var local = new DrawingContext();
+        local.Save();
+        local.ClipRect(new Rect(0, 0, 100, 40));
+        local.DrawGlyphRun(glyphs, new Point(0, 16), Color.Black);
+        local.Translate(0, 16);
+        local.DrawGlyphRun(glyphs, new Point(0, 16), Color.Black);
+        local.Restore();
+        var row = local.Finish();
+        var seed = TextScenes.Run("seed", 12);
+        using var atlas = new MaskAtlas(null);
+        using var luts = new GradientLuts(null);
+        var cache = new GlyphCache();
+        var recorder = CreateRecorder(atlas, luts, cache);
+        var graph = new FrameGraph();
+        for (int frame = 1; frame <= 8; frame++)
+        {
+            if (frame == 5) { cache.Clear(); atlas.Clear(); }
+            var dc = new DrawingContext();
+            dc.DrawGlyphRun(seed, new Point(2, 15), Color.Black);
+            dc.Translate(5, 40 - frame);
+            dc.DrawDisplayList(row);
+            var list = dc.Finish();
+            long hits = cache.Hits;
+            Record(recorder, atlas, luts, list, graph, frame * 2, 1);
+            if (frame is 3 or 4 or 7 or 8)
+            {
+                Assert.Equal(1, recorder.ReplayedTextRows);
+                Assert.Equal(seed.Count + ids.Length * 2, cache.Hits - hits);
+            }
+            var fresh = CreateRecorder(atlas, luts, cache);
+            var expected = new FrameGraph();
+            Record(fresh, atlas, luts, list, expected, frame * 2 + 1, 1);
+            Assert.Equal(expected.Instances.ToArray(), graph.Instances.ToArray());
+            Assert.Equal(SingleBatch(expected).Bounds, SingleBatch(graph).Bounds);
+            Assert.Equal(fresh.InstancePixels, recorder.InstancePixels);
+        }
+    }
+
     static FrameRecorder CreateRecorder(MaskAtlas atlas, GradientLuts luts, GlyphCache cache) =>
         new(atlas, luts, cache, new PathMaskCache(), null,
             new GpuCapabilities(4096, false, supportsSpecializedPipelines: true) { SupportsSolidQuads = true });

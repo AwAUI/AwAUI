@@ -51,6 +51,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     WindowTheme _theme = WindowTheme.System;
     WindowBackdrop _backdrop = WindowBackdrop.None;
     bool _isActive = true;
+    bool _background;
     bool _disposed;
 
     internal AndroidWindow(AndroidPlatform platform, Activity activity, WindowOptions options)
@@ -362,7 +363,16 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     /// <summary>通知生命周期状态变化。</summary>
     public void NotifyLifecycle(AppLifecycle state)
     {
-        if (state == AppLifecycle.Background) _frameClock.Cancel();
+        if (state == AppLifecycle.Background)
+        {
+            _background = true;
+            _frameClock.Cancel();
+        }
+        else if (state == AppLifecycle.Foreground)
+        {
+            _background = false;
+            if (_surface.ANativeWindow != IntPtr.Zero) _frameClock.Resume();
+        }
         (Events as IWindowLifecycleEvents)?.OnLifecycle(state);
     }
 
@@ -395,6 +405,7 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         {
             IntPtr nativeWin = ANativeWindowInterop.FromSurface(JNIEnv.Handle, surface.Handle);
             _surface.SetNativeWindow(nativeWin);
+            if (!_background && nativeWin != IntPtr.Zero) _frameClock.Resume();
             var frame = holder.SurfaceFrame;
             if (frame is not null && frame.Width() > 0 && frame.Height() > 0)
             {
@@ -647,7 +658,9 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
         _softwareGeometrySize = default;
     }
 
-    public ILockedFramebuffer Lock()
+    public ILockedFramebuffer Lock() => LockForUpdate(null);
+
+    public ILockedFramebuffer LockForUpdate(PixelRect? damage)
     {
         var size = Size;
         if (size.IsEmpty) size = new PixelSize(1, 1);
@@ -656,7 +669,7 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
             _framebuffer?.Dispose();
             _framebuffer = new Bitmap(size, PixelFormat.Rgba8888);
         }
-        return new LockedFramebuffer(_framebuffer, this);
+        return new LockedFramebuffer(_framebuffer, damage is { IsEmpty: true } ? null : this);
     }
 
     internal unsafe void PresentSoftwareBitmap(Bitmap bitmap)
@@ -664,33 +677,31 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
         if (_nativeWindow == IntPtr.Zero) return;
         if (_softwareGeometrySize != bitmap.Size && !bitmap.Size.IsEmpty)
         {
-            ANativeWindowInterop.SetBuffersGeometry(_nativeWindow, bitmap.Size.Width, bitmap.Size.Height, ANativeWindowInterop.WindowFormatRgba8888);
+            ANativeWindowInterop.SetBuffersGeometry(_nativeWindow, bitmap.Width, bitmap.Height, ANativeWindowInterop.WindowFormatRgba8888);
             _softwareGeometrySize = bitmap.Size;
         }
         ANativeWindowInterop.ANativeWindowBuffer buffer = default;
-        if (ANativeWindowInterop.Lock(_nativeWindow, &buffer, IntPtr.Zero) != 0)
-            return;
+        if (ANativeWindowInterop.Lock(_nativeWindow, &buffer, IntPtr.Zero) != 0) return;
         try
         {
-            if (buffer.Bits == IntPtr.Zero) return;
-            int rows = Math.Min(bitmap.Size.Height, buffer.Height);
-            if (rows <= 0) return;
-            int dstStrideBytes = buffer.Stride * 4;
-            int copyBytes = Math.Min(bitmap.RowBytes, dstStrideBytes);
-            if (copyBytes <= 0) return;
-            byte* src = (byte*)bitmap.Address;
+            if (buffer.Bits == IntPtr.Zero || buffer.Format is not
+                (ANativeWindowInterop.WindowFormatRgba8888 or ANativeWindowInterop.WindowFormatRgbx8888)) return;
+            int rows = Math.Min(bitmap.Height, buffer.Height);
+            int width = Math.Min(bitmap.Width, Math.Min(buffer.Width, buffer.Stride));
+            if (rows <= 0 || width <= 0) return;
+            int copyBytes = width * 4;
+            long dstStride = (long)buffer.Stride * 4;
             byte* dst = (byte*)buffer.Bits;
-            if (bitmap.RowBytes == dstStrideBytes && copyBytes == dstStrideBytes)
+            // 整帧连续写入，无需 ANativeWindow_lock 为部分更新回读旧缓冲。
+            if (copyBytes == bitmap.RowBytes && copyBytes == dstStride)
             {
-                long totalBytes = (long)rows * dstStrideBytes;
-                Buffer.MemoryCopy(src, dst, totalBytes, totalBytes);
+                int bytes = checked(rows * copyBytes);
+                FramebufferMemory.Move(new ReadOnlySpan<byte>((void*)bitmap.Address, bytes), new Span<byte>(dst, bytes));
             }
             else
             {
                 for (int y = 0; y < rows; y++)
-                {
-                    Buffer.MemoryCopy(src + (long)y * bitmap.RowBytes, dst + (long)y * dstStrideBytes, dstStrideBytes, copyBytes);
-                }
+                    FramebufferMemory.Move(bitmap.GetRow(y)[..copyBytes], new Span<byte>(dst + y * dstStride, copyBytes));
             }
         }
         finally
@@ -709,9 +720,9 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
     sealed class LockedFramebuffer : ILockedFramebuffer
     {
         readonly Bitmap _bitmap;
-        readonly AndroidSurface _surface;
+        readonly AndroidSurface? _surface;
 
-        public LockedFramebuffer(Bitmap bitmap, AndroidSurface surface)
+        public LockedFramebuffer(Bitmap bitmap, AndroidSurface? surface)
         {
             _bitmap = bitmap;
             _surface = surface;
@@ -721,7 +732,7 @@ internal sealed class AndroidSurface : NativeSurface, IFramebufferSurface, IAndr
         public PixelSize Size => _bitmap.Size;
         public int RowBytes => _bitmap.RowBytes;
         public PixelFormat Format => _bitmap.Format;
-        public void Dispose() => _surface.PresentSoftwareBitmap(_bitmap);
+        public void Dispose() => _surface?.PresentSoftwareBitmap(_bitmap);
     }
 }
 
@@ -829,7 +840,8 @@ internal sealed class AwAUISurfaceView : SurfaceView, ISurfaceHolderCallback, Vi
 internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrameCallback
 {
     readonly AndroidWindow _owner;
-    readonly Looper? _mainLooper;
+    readonly int _mainThreadId;
+    readonly AwAUI.Mobile.MobileFrameDemand _demand = new();
     readonly Handler? _mainHandler;
     readonly System.Action _requestAction;
     readonly System.Action _cancelAction;
@@ -840,29 +852,36 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     long _lastFrameNanos;
     bool _idleCheckPending;
     bool _pending;
-    bool _disposed;
+    volatile bool _disposed;
 
     public AndroidFrameClock(AndroidWindow owner)
     {
         _owner = owner;
-        _mainLooper = Looper.MainLooper;
-        _mainHandler = _mainLooper is not null ? new Handler(_mainLooper) : null;
-        _requestAction = Request;
-        _cancelAction = Cancel;
+        var mainLooper = Looper.MainLooper;
+        if (Looper.MyLooper() == mainLooper) _mainThreadId = System.Environment.CurrentManagedThreadId;
+        _mainHandler = mainLooper is not null ? new Handler(mainLooper) : null;
+        _demand.Pause(); // 在首次 SurfaceCreated 之前不能提交。
+        _requestAction = RequestOnMain;
+        _cancelAction = CancelOnMain;
         _idleCheckAction = CheckIdle;
     }
 
     public void Request()
     {
-        if (_disposed) return;
-        if (_mainLooper is not null && Looper.MyLooper() != _mainLooper)
+        if (_disposed || !_demand.TryRequest()) return;
+        if (System.Environment.CurrentManagedThreadId == _mainThreadId) RequestOnMain();
+        else if (_mainHandler?.Post(_requestAction) != true) _demand.TryConsume();
+    }
+
+    void RequestOnMain()
+    {
+        if (_disposed || _pending || !_demand.Requested) return;
+        var choreographer = _choreographer ??= Choreographer.Instance;
+        if (choreographer is null)
         {
-            _mainHandler?.Post(_requestAction);
+            _demand.TryConsume();
             return;
         }
-        if (_pending) return;
-        var choreographer = _choreographer ??= Choreographer.Instance;
-        if (choreographer is null) return;
         _pending = true;
         try
         {
@@ -871,19 +890,27 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
         catch
         {
             _pending = false;
+            _demand.TryConsume();
             throw;
         }
     }
 
+    public void Resume()
+    {
+        _demand.Resume();
+        Request();
+    }
+
     public void Cancel()
     {
-        if (_disposed) return;
-        if (_mainLooper is not null && Looper.MyLooper() != _mainLooper)
-        {
-            _mainHandler?.Post(_cancelAction);
-            return;
-        }
-        if (!_pending) return;
+        _demand.Pause();
+        if (System.Environment.CurrentManagedThreadId == _mainThreadId) CancelOnMain();
+        else _mainHandler?.Post(_cancelAction);
+    }
+
+    void CancelOnMain()
+    {
+        if (_disposed || !_pending || _demand.Requested) return;
         _pending = false;
         (_choreographer ??= Choreographer.Instance)?.RemoveFrameCallback(this);
     }
@@ -891,7 +918,7 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     public void DoFrame(long frameTimeNanos)
     {
         _pending = false;
-        if (_disposed) return;
+        if (_disposed || !_demand.TryConsume()) return;
         _lastFrameNanos = frameTimeNanos;
         if (_frameRate.OnFrame(frameTimeNanos)) _owner.VoteHighFrameRate(raise: true);
         ScheduleIdleCheck();
@@ -1126,6 +1153,7 @@ internal static unsafe class ANativeWindowInterop
 {
     const string LibAndroid = "android";
     public const int WindowFormatRgba8888 = 1;
+    public const int WindowFormatRgbx8888 = 2;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct ANativeWindowBuffer

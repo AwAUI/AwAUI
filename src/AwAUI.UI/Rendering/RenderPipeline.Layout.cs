@@ -60,12 +60,15 @@ public sealed partial class RenderPipeline
     /// <summary>排版或视口改变时更新。单独移动滚动偏移量不会改变布局版本。</summary>
     internal long LayoutRevision { get; private set; }
 
+    bool _committedLeafGeometry;
+
     /// <summary>
     /// 布局阶段：沿 Layout / Paint 脏路径同步布局树（结构、样式映射、段落），然后按需运行布局引擎、对齐像素并算出绝对几何。
     /// 返回重建的段落数。
     /// </summary>
     int LayoutPass(UIRoot root, out bool layoutRan, out bool geometryChanged)
     {
+        _committedLeafGeometry = false;
         _unchangedTextInk = null;
         _textColorDamage?.Clear();
         var rootEl = root.RootElement;
@@ -115,6 +118,12 @@ public sealed partial class RenderPipeline
         if (layoutRan || localRoundRan || _viewportChanged)
         {
             UpdateGeometry(rootEl);
+            LayoutRevision++;
+            geometryChanged = true;
+        }
+        else if (_committedLeafGeometry)
+        {
+            _lastGeometryFullWalk = false;
             LayoutRevision++;
             geometryChanged = true;
         }
@@ -239,7 +248,9 @@ public sealed partial class RenderPipeline
                     {
                         // 行内格式化上下文的根：盒树子节点、匿名段落与自身的伪元素一起同步（RenderPipeline.Inline.cs）
                         synced = structural || box.Flow is null || InlineContentDirty(e);
-                        if (synced) paragraphs += SyncInlineFlow(e, box, node, force);
+                        if (synced && (e.ChildCount != 0 || node.ChildCount != 0 || _markers.Count != 0 || _generated.Count != 0
+                            || box.Flow is { HasInlineContent: true } or { SplitPending: true } or { SplitElements.Count: > 0 }))
+                            paragraphs += SyncInlineFlow(e, box, node, force);
                     }
                     else
                     {
@@ -512,13 +523,41 @@ public sealed partial class RenderPipeline
         return hit.Mapped;
     }
 
+    // 在宽度叶子仍热时提交几何；不改变父级滚动范围，无须仅为这一项重走祖先链。
+    bool TryCommitLeafGeometry(RenderBox box, LayoutNode node)
+    {
+        var e = box.Element;
+        if (_viewportChanged || _geometryStale || ForceFullGeometryWalk || !box.HasBox || e.ChildCount != 0
+            || _markers.Count != 0 || _generated.Count != 0 || box.Flow is { HasInlineContent: true } || e._scroll is not null
+            || ScrollAxes(e) != 0 || !LayoutEngine.TryCommitBlockWidth(node, _scale)) return false;
+        var old = box.Border;
+        var abs = new Rect(old.X, old.Y, node.SnappedBorderBox.Width, old.Height);
+        e.BoundingRect = box.Border = abs;
+        box.ContentWidth = node.Width;
+        box.Geometry = LocalGeometry(abs, node, node.ContentBox, false);
+        OnGeometryChanged(box, self: true);
+        _committedLeafGeometry = true;
+        return true;
+    }
+
     void MapLayoutStyle(RenderBox box, LayoutNode node)
     {
         var s = box.Style;
         if (s is null) return;
         bool scaleSame = box.MappedScale == _scale;
         if (ReferenceEquals(box.MappedStyle, s) && !box.LayoutStyleDirty && scaleSame) return;
-        if (box.MappedStyle is null || box.LayoutStyleDirty || !scaleSame || !LayoutMapper.LayoutGroupsSame(box.MappedStyle, s)
+        if (box.WidthDelta && box.LayoutStyleDirty && scaleSame && node.ChildCount == 0 && node.Measure is null
+            && !node.IsDirty && node.Parent is not null && ReferenceEquals(node.Parent, box.Element.Parent?.Render?.Layout)
+            && box.Kind == BoxKind.Container && s.Position == CssPosition.Static && s.Display == CssDisplay.Block
+            && ScrollAxes(box.Element) == 0
+            && ReferenceEquals(node.Style, box.OwnedDynamicLayoutStyle))
+        {
+            var current = node.Style;
+            if (node.SetDynamicBox(ref box.OwnedDynamicLayoutStyle, LayoutMapper.ToDimension(s.Width), current.Height,
+                current.MinWidth, current.MinHeight, current.MaxWidth, current.MaxHeight, current.Inset, markDirty: false)
+                && !TryCommitLeafGeometry(box, node) && !_layoutEngine.TryRelayoutCleanParent(node)) node.MarkDirty();
+        }
+        else if (box.MappedStyle is null || box.LayoutStyleDirty || !scaleSame || !LayoutMapper.LayoutGroupsSame(box.MappedStyle, s)
             || (!ReferenceEquals(box.MappedStyle.BehaviorGroup, s.BehaviorGroup) && GutterStale(box.Element, box)))
         {
             if (box.MappedStyle is { } prevStyle && scaleSame && box.Kind == BoxKind.Container
@@ -543,7 +582,7 @@ public sealed partial class RenderPipeline
                     if (node.SetDynamicBox(ref box.OwnedDynamicLayoutStyle, w, h, minW, minH, maxW, maxH, inset, markDirty: false))
                     {
                         bool parentClips = box.Element.Parent?.Render?.Style is { OverflowX: CssOverflow.Hidden, OverflowY: CssOverflow.Hidden };
-                        if (!_layoutEngine.TryRelayoutCleanParent(node, parentClipsOverflow: parentClips))
+                        if (!TryCommitLeafGeometry(box, node) && !_layoutEngine.TryRelayoutCleanParent(node, parentClipsOverflow: parentClips))
                             node.MarkDirty();
                     }
                 }
@@ -963,7 +1002,9 @@ public sealed partial class RenderPipeline
         if (node is null) return true;
         if (box.Kind == BoxKind.Inline) return false; // 段落内的元素由段落的 SetInlineBounds 统一更新
         if (node.GeometryDirty || !box.HasBox) return true;
-        if (_denseTextPaintSerial == _paintSerial && box.InkDirty) return true;
+        // 宽度叶子已经提交自身几何。只有含 LiveText 的分支还需校正亚像素文本原点。
+        if (_denseTextPaintSerial == _paintSerial && box.InkDirty
+            && ((e.DirtyFlags | e.DescendantDirtyFlags) & ElementDirtyFlags.LiveText) != 0) return true;
         var style = box.Kind == BoxKind.AnonymousText ? e.Parent?.Render?.Style : box.Style;
         if (style is null || style.Display == CssDisplay.None) return true;
         var pos = box.Kind == BoxKind.AnonymousText ? CssPosition.Static : style.Position;
@@ -1186,6 +1227,8 @@ public sealed partial class RenderPipeline
                 // 简单文字叶可在父盒处直接更新，免去逐项构造、压入和弹出 GeomWork。
                 if (plainText && c is TextElement && c.ChildCount == 0
                     && TryPlaceTextLeaf(c, box, scrollOnly, ux, uy, sx, sy, csx, csy)) continue;
+                if (plainText && scrollOnly && c is not TextElement && sx == csx && sy == csy
+                    && TryScrollContainer(c, box, ux, uy, sx, sy, asx, asy, 0)) continue;
                 if (plainText && !scrollOnly && c.ChildCount == 1
                     && TryPlaceTextPair(c, box, ux, uy, sx, sy, csx, csy)) continue;
                 if (scrollOnly || NeedsGeometry(c, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy))
@@ -1207,6 +1250,47 @@ public sealed partial class RenderPipeline
                 && (scrollOnly || NeedsGeometry(im, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy)))
                 stack.Push(new GeomWork(im, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy));
         }
+    }
+
+    // 纯滚动时一串普通容器的子元素共享同一平移。直接在父盒就地放置，避免反复构造
+    // GeomWork。递归有界；仅未处理的分支交回工作栈，绝不对已经平移的墨迹再应用一次位移。
+    bool TryScrollContainer(Element e, RenderBox parent, float ux, float uy,
+        float sx, float sy, float asx, float asy, int depth)
+    {
+        if (depth == 8 || e._scroll is not null || e is AnonymousBlockElement
+            || e.Render is not { Kind: BoxKind.Container, HasBox: true, Layout: { } node, Style: { } style } box
+            || box.Flow?.OwnBoxes is not null || !ReferenceEquals(node.Parent, parent.Layout)
+            || parent.Element is AnonymousBlockElement || !ReferenceEquals(node.Parent?.Owner, parent)
+            || style.Position is CssPosition.Fixed or CssPosition.Sticky
+            || (style.Position == CssPosition.Absolute && (sx != asx || sy != asy))) return false;
+        // 保留通用路径的浮点求值顺序。相对偏移、尺寸变化、静止的绝对定位盒仍需通用的失效处理。
+        var p = parent.Border;
+        var snap = node.SnappedBorderBox;
+        float x = p.X + sx + snap.X - sx, y = p.Y + sy + snap.Y - sy;
+        if (x - p.X != box.OffsetX || y - p.Y != box.OffsetY
+            || snap.Width != e.BoundingRect.Width || snap.Height != e.BoundingRect.Height) return false;
+        float dx = x - box.Border.X, dy = y - box.Border.Y;
+        if (dx == 0 && dy == 0 && style.Position == CssPosition.Absolute) return false;
+        if ((dx != 0 || dy != 0) && (box.Ink.Width > 0 || box.Ink.Height > 0)) box.Ink = box.Ink.Offset(dx, dy);
+        ux = ux + sx + node.X - sx;
+        uy = uy + sy + node.Y - sy;
+        var content = node.ContentBox;
+        box.ContentX = ux + content.X;
+        box.ContentY = uy + content.Y;
+        box.Border = e.BoundingRect = new Rect(x, y, snap.Width, snap.Height);
+        if (style.Position != CssPosition.Static) { asx = sx; asy = sy; }
+        var children = e._children;
+        for (int i = children.Count - 1; i >= 0; i--)
+        {
+            var c = children[i];
+            if (c is TextElement)
+            {
+                if (c.ChildCount == 0 && TryPlaceTextLeaf(c, box, true, ux, uy, sx, sy, sx, sy)) continue;
+            }
+            else if (TryScrollContainer(c, box, ux, uy, sx, sy, asx, asy, depth + 1)) continue;
+            _geometryStack.Push(new GeomWork(c, x, y, ux, uy, sx, sy, sx, sy, asx, asy));
+        }
+        return true;
     }
 
     // 单项容器只因文字宽度发生变化而被访问时，验证父盒的绝对几何不变后直接放置叶子。

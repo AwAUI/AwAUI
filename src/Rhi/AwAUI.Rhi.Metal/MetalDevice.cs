@@ -81,6 +81,7 @@ public sealed class MetalDevice : GpuDevice
     readonly IntPtr _fragmentSolidFunction;
     // 显式启用，在支持着色器写入的 Apple Silicon 窗口上尝试低内存合成。
     readonly IntPtr _computeSolidFunction;
+    internal bool SupportsResidentRows { get; }
     IntPtr _computeSolidPipeline;
     bool _computeSolidAttempted;
     internal bool ComputeSolidEnabled => _computeSolidFunction != IntPtr.Zero;
@@ -95,9 +96,11 @@ public sealed class MetalDevice : GpuDevice
     readonly IntPtr _triangleMeshFragmentFunction;
     readonly bool _hasUnifiedMemory;
     readonly bool _useSharedTextureUploads;
-    readonly IntPtr _binaryArchive;
-    readonly IntPtr _binaryArchiveArray;
-    readonly string? _binaryArchivePath;
+    readonly uint _shaderFingerprint;
+    bool _archiveAttempted;
+    IntPtr _binaryArchive;
+    IntPtr _binaryArchiveArray;
+    string? _binaryArchivePath;
     bool _binaryArchiveLoadedFromDisk;
     bool _binaryArchiveDirty;
     bool _binaryArchiveFlushQueued;
@@ -177,11 +180,16 @@ public sealed class MetalDevice : GpuDevice
             _fragmentSolidFunction = TryNewFunction(MetalShaders.FragmentSolidFunction);
             if (OperatingSystem.IsMacOS() && _hasUnifiedMemory && hwFbFetch
                 && _fragmentSolidFunction != IntPtr.Zero && computeSolid)
-                _computeSolidFunction = TryNewFunction("quad_solid_tiles");
+            {
+                _computeSolidFunction = TryNewFunction("quad_solid_rows");
+                SupportsResidentRows = _computeSolidFunction != IntPtr.Zero;
+                if (!SupportsResidentRows) _computeSolidFunction = TryNewFunction("quad_solid_tiles");
+            }
             _fragmentFilterFunction = TryNewFunction(MetalShaders.FragmentFilterFunction);
             _fragmentGlassFunction = TryNewFunction(MetalShaders.FragmentGlassFunction);
             _fragmentFbFetchFunction = hwFbFetch ? TryNewFunction(MetalShaders.FragmentFbFetchFunction) : IntPtr.Zero;
-            TryOpenBinaryArchive(device, _name, shaderFingerprint, out _binaryArchive, out _binaryArchiveArray, out _binaryArchivePath, out _binaryArchiveLoadedFromDisk);
+            _shaderFingerprint = shaderFingerprint;
+            if (!ComputeSolidEnabled) EnsureRenderArchive();
         }
 
         _samplers[(int)GpuSamplerFilter.Nearest] = CreateSampler(Mtl.SamplerFilterNearest);
@@ -511,6 +519,17 @@ public sealed class MetalDevice : GpuDevice
             }
         }
         return Path.Combine(Path.GetTempPath(), "awaui-metal-cache");
+    }
+
+    // 分块合成只创建计算管线，不使用渲染管线归档。仅在首次请求光栅管线时
+    // 查询磁盘，与管线缓存共享锁；非计算设备仍在构造阶段打开。
+    void EnsureRenderArchive()
+    {
+        if (_archiveAttempted) return;
+        _archiveAttempted = true;
+        using (AutoreleasePool.Push())
+            TryOpenBinaryArchive(_device, _name, _shaderFingerprint,
+                out _binaryArchive, out _binaryArchiveArray, out _binaryArchivePath, out _binaryArchiveLoadedFromDisk);
     }
 
     static void TryOpenBinaryArchive(IntPtr device, string deviceName, uint shaderFingerprint,
@@ -1015,6 +1034,7 @@ public sealed class MetalDevice : GpuDevice
                 if ((uint)cacheIndex < (uint)_pipelineCache.Length) Volatile.Write(ref _pipelineCache[cacheIndex], p);
                 return p;
             }
+            EnsureRenderArchive();
             var desc = New("MTLRenderPipelineDescriptor");
             try
             {
@@ -1304,6 +1324,8 @@ internal sealed class UploadChunk
     public MetalBuffer Wrapper { get; }
     public int Used;
     public long LastUsedSeq;
+    // 随 MTLBuffer 一起归还；GPU 完成消费之前缓冲块不进入空闲池。
+    internal MetalCommandList.RowStamp[]? Rows;
 }
 
 internal sealed class MetalBuffer : GpuBuffer

@@ -33,7 +33,7 @@ internal static class Be
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static sbyte I8(ReadOnlySpan<byte> s, int offset) => (sbyte)U8(s, offset);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    // 交由调用点的预算决定，避免在大型 OpenType 表分支中反复展开边界检查。
     public static ushort U16(ReadOnlySpan<byte> s, int offset)
     {
         Check(s, offset, 2);
@@ -45,7 +45,7 @@ internal static class Be
 #endif
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static short I16(ReadOnlySpan<byte> s, int offset)
     {
         Check(s, offset, 2);
@@ -57,7 +57,7 @@ internal static class Be
 #endif
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static uint U32(ReadOnlySpan<byte> s, int offset)
     {
         Check(s, offset, 4);
@@ -69,7 +69,7 @@ internal static class Be
 #endif
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static int I32(ReadOnlySpan<byte> s, int offset)
     {
         Check(s, offset, 4);
@@ -88,6 +88,7 @@ internal static class Be
     public static float F2Dot14(ReadOnlySpan<byte> s, int offset) => I16(s, offset) / 16384f;
 
     /// <summary>把 32 位无符号偏移转换为 int，超出 int 范围时视为损坏。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static int Offset32(ReadOnlySpan<byte> s, int offset)
     {
         uint v = U32(s, offset);

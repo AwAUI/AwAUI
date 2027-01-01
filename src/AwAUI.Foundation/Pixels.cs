@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI;
 
@@ -37,6 +38,7 @@ public readonly struct PixelRect : IEquatable<PixelRect>
     public static PixelRect FromLTRB(int l, int t, int r, int b) => new(l, t, r - l, b - t);
 
     /// <summary>覆盖给定浮点矩形的最小像素矩形。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static PixelRect RoundOut(Rect r)
     {
         if (r.IsEmpty || !r.IsFinite) return default;
@@ -48,12 +50,14 @@ public readonly struct PixelRect : IEquatable<PixelRect>
     static int Ceil(float v) => (int)Clamp(Math.Ceiling(v));
     static double Clamp(double v) => Math.Min(int.MaxValue / 2, Math.Max(int.MinValue / 2, v));
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public PixelRect Intersect(PixelRect o)
     {
         int l = Math.Max(X, o.X), t = Math.Max(Y, o.Y), r = Math.Min(Right, o.Right), b = Math.Min(Bottom, o.Bottom);
         return r > l && b > t ? FromLTRB(l, t, r, b) : default;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public PixelRect Union(PixelRect o)
     {
         if (IsEmpty) return o;

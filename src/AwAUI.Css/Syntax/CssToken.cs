@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace AwAUI.Css.Syntax;
@@ -192,6 +193,7 @@ public sealed class CssToken : CssComponentValue
     /// </summary>
     public string Value
     {
+        [MethodImpl(MethodImplOptions.NoInlining)]
         get => Type == CssTokenType.Dimension ? string.Empty : _text;
         internal set => _text = value;
     }
@@ -219,9 +221,11 @@ public sealed class CssToken : CssComponentValue
     public CssHashType HashType { get; internal set; }
 
     /// <summary>是否为指定字符的 delim 记号。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public bool IsDelim(char c) => Type == CssTokenType.Delim && Delim == c;
 
     /// <summary>是否为与 <paramref name="name"/>（小写 ASCII）大小写不敏感匹配的 ident 记号。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public bool IsIdent(string name) => Type == CssTokenType.Ident && CssSerializer.EqualsIgnoreAsciiCase(Value, name);
 
     public override void WriteCss(StringBuilder sb)

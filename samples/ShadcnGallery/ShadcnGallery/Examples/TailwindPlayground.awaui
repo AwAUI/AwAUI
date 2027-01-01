@@ -52,6 +52,10 @@
     static readonly object s_lock = new();
     static TailwindRuntime? s_runtime;
     static AppStyleSheet? s_sheet;
+    // 同一张表可被多个预览使用。基线始终保有一份引用，实例只持有自己的去重集合。
+    static Dictionary<string, int>? s_references;
+    HashSet<string>? _current;
+    HashSet<string>? _next;
 
     readonly State<string> _classes = new(PresetEmerald);
     readonly State<int> _cssLength = new(0);
@@ -64,7 +68,7 @@
         if (s_runtime is not null)
         {
             s_runtime.Changed += OnRuntimeChanged;
-            _cssLength.Value = s_runtime.Css.Length;
+            _cssLength.Value = s_runtime.CssLength;
             _lastOffset.Value = s_runtime.LastChangeOffset;
         }
         ApplyClasses(_classes.Value);
@@ -73,10 +77,22 @@
     protected override void OnUnmount()
     {
         if (s_runtime is not null)
+        {
             s_runtime.Changed -= OnRuntimeChanged;
+            UpdatePreview(s_runtime, Array.Empty<string>());
+        }
     }
 
-    public static void EnsureRegistered() => EnsureRuntime();
+    // 此入口还覆盖 Gallery 的其他页面。启动时先登记构建期 CSS，不能把整张表推迟到示例挂载。
+    public static void EnsureRegistered()
+    {
+        lock (s_lock)
+        {
+            if (s_sheet is not null) return;
+            TailwindRuntime.Enabled = true;
+            s_sheet = AppStyleSheets.Register(PlaygroundTailwind.Css, PlaygroundTailwind.SourceName);
+        }
+    }
 
     static void EnsureRuntime()
     {
@@ -86,16 +102,22 @@
             {
                 TailwindRuntime.Enabled = true;
                 s_runtime = PlaygroundTailwind.CreateRuntime();
-                s_sheet = AppStyleSheets.Register(s_runtime.Css, PlaygroundTailwind.SourceName);
-                // 保持静态绑定无实例捕获，避免组件与 UIRoot 被静态回调永久保活。
-                s_runtime.BindIncremental(static (css, offset) => s_sheet!.Update(css, offset));
+                // 首次绑定用偏移 0 原位切换到逐条规则的基线，保留登记顺序；
+                // 单独挂载示例（未经过 Gallery 启动）时也只登记一次。
+                s_sheet ??= AppStyleSheets.Register(s_runtime.Css, PlaygroundTailwind.SourceName);
+                // 热重载保留已经订阅的 string 回调签名。普通运行只登记不可变快照，
+                // 同一帧中未被消费的编辑无需构造完整 CSS，回调也不捕获组件实例。
+                if (System.Reflection.Metadata.MetadataUpdater.IsSupported)
+                    s_runtime.BindIncremental(static (css, offset) => s_sheet!.Update(css, offset));
+                else
+                    s_runtime.BindDeferred(s_sheet.UpdateDeferred);
             }
         }
     }
 
     void OnRuntimeChanged(TailwindRuntime runtime)
     {
-        _cssLength.Value = runtime.Css.Length;
+        _cssLength.Value = runtime.CssLength;
         _lastOffset.Value = runtime.LastChangeOffset;
     }
 
@@ -112,19 +134,57 @@
         ApplyClasses(preset);
     }
 
+    void UpdatePreview(TailwindRuntime runtime, string[] tokens)
+    {
+        lock (s_lock)
+        {
+            // 热重载会保留已经挂载的实例和 Runtime，不会重新执行字段初始化或 OnMount。
+            if (s_references is null)
+            {
+                s_references = new(StringComparer.Ordinal);
+                foreach (string token in PlaygroundTailwind.Candidates) s_references[token] = 1;
+            }
+            _current ??= new(StringComparer.Ordinal);
+            _next ??= new(StringComparer.Ordinal);
+            foreach (string token in tokens)
+            {
+                if (!_next.Add(token) || _current.Contains(token)) continue;
+                s_references.TryGetValue(token, out int count);
+                s_references[token] = count + 1;
+            }
+            List<string>? removed = null;
+            foreach (string token in _current)
+            {
+                if (_next.Contains(token)) continue;
+                int remaining = s_references[token] - 1;
+                if (remaining > 0) s_references[token] = remaining;
+                else
+                {
+                    s_references.Remove(token);
+                    (removed ??= new()).Add(token);
+                }
+            }
+            (_current, _next) = (_next, _current);
+            _next.Clear();
+            // Runtime 自行跳过已活动的类；整批替换只发布一次，不暴露中间状态。
+            if (removed is not null) runtime.UpdateCandidates(tokens, removed);
+            else if (tokens.Length > 0) runtime.AddCandidates(tokens);
+        }
+    }
+
     void ApplyClasses(string raw)
     {
         if (s_runtime is null) return;
         string[] tokens = raw.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        if (tokens.Length > 0) s_runtime.AddCandidates(tokens);
+        UpdatePreview(s_runtime, tokens);
         List<string>? invalid = null;
         foreach (string token in tokens)
         {
-            if (s_runtime.InvalidCandidates.Contains(token))
+            if (s_runtime.IsInvalidCandidate(token))
                 (invalid ??= new List<string>()).Add(token);
         }
         _invalidClasses.Value = invalid is null ? Array.Empty<string>() : invalid;
-        _cssLength.Value = s_runtime.Css.Length;
+        _cssLength.Value = s_runtime.CssLength;
     }
 }
 

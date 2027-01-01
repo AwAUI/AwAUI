@@ -178,4 +178,58 @@ public class AppStyleSheetLiveTests
         Assert.Equal(C("#102030"), BackgroundOf(h.El("awaui-live-same")));
         Assert.NotSame(first, Assert.Single(Applied(h, sheet)));
     }
+
+    [Fact]
+    public void Multiple_tailwind_app_sheets_deduplicate_base_and_utility_duplicates_without_clobbering_responsive_or_theme_rules()
+    {
+        string tag = Guid.NewGuid().ToString("N");
+        string cBase = "tw-base-" + tag;
+        string cCustom = "tw-custom-" + tag;
+        string cHide = "tw-hide-" + tag;
+        string cShow = "tw-show-" + tag;
+        string cP6 = "tw-p6-" + tag;
+        string cP12 = "tw-p12-" + tag;
+        string cNew = "tw-new-" + tag;
+
+        var lib = AppStyleSheets.Register(
+            "@layer theme, base, components, utilities;\n" +
+            $"@layer base {{ .{cBase} {{ border-style: solid; border-width: 1px; border-color: #000000; }} .{cBase} {{ border-color: #123456; }} }}\n" +
+            $"@layer utilities {{ .{cHide} {{ display: none; }} .sm\\:{cShow} {{ @media (width >= 40rem) {{ display: block; }} }} .{cP6} {{ padding: 24px; }} .md\\:{cP12} {{ @media (width >= 48rem) {{ padding: 48px; }} }} }}\n",
+            "tailwind:TestLib/lib-" + tag + ".css");
+
+        AppStyleSheets.Register(
+            "@layer theme, base, components, utilities;\n" +
+            $"@layer base {{ .{cBase} {{ border-style: solid; border-width: 1px; border-color: #000000; }} .{cCustom} {{ color: #654321; }} }}\n" +
+            $"@layer utilities {{ .{cHide} {{ display: none; }} .{cP6} {{ padding: 24px; }} .{cNew} {{ background-color: #abcdef; }} }}\n",
+            "tailwind:TestApp/app-" + tag + ".css");
+
+        var h = new PipelineHarness(new Div
+        {
+            Children =
+            [
+                new Div { Id = "resp-vis", Class = $"{cHide} sm:{cShow}" },
+                new Div { Id = "resp-pad", Class = $"{cP6} md:{cP12}" },
+                new Div { Id = "base-box", Class = $"{cBase} {cCustom} {cNew}" },
+            ],
+        }, width: 1024, height: 600, includeAppStyleSheets: true);
+        h.Frame();
+
+        Assert.Equal(CssDisplay.Block, h.El("resp-vis").ComputedStyle!.Display);
+        Assert.Equal(48f, h.El("resp-pad").ComputedStyle!.PaddingTop.Resolve(0), precision: 1);
+        var baseStyle = h.El("base-box").ComputedStyle!;
+        Assert.Equal(C("#123456"), baseStyle.ResolveColor(baseStyle.BorderTopColor));
+        Assert.Equal(C("#654321"), baseStyle.ResolveColor(baseStyle.Color));
+        Assert.Equal(C("#abcdef"), BackgroundOf(h.El("base-box")));
+
+        // Updating the earlier tailwind sheet re-syncs deduplication for subsequent tailwind sheets
+        lib.Update(
+            "@layer theme, base, components, utilities;\n" +
+            $"@layer base {{ .{cBase} {{ border-style: solid; border-width: 1px; border-color: #000000; }} .{cBase} {{ border-color: #224466; }} }}\n" +
+            $"@layer utilities {{ .{cHide} {{ display: none; }} .sm\\:{cShow} {{ @media (width >= 40rem) {{ display: flex; }} }} .{cP6} {{ padding: 24px; }} .md\\:{cP12} {{ @media (width >= 48rem) {{ padding: 56px; }} }} }}\n");
+        h.Frame();
+
+        Assert.Equal(CssDisplay.Flex, h.El("resp-vis").ComputedStyle!.Display);
+        Assert.Equal(56f, h.El("resp-pad").ComputedStyle!.PaddingTop.Resolve(0), precision: 1);
+        Assert.Equal(C("#224466"), h.El("base-box").ComputedStyle!.ResolveColor(h.El("base-box").ComputedStyle!.BorderTopColor));
+    }
 }

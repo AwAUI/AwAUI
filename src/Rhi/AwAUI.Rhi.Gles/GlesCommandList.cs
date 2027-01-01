@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
@@ -37,11 +38,16 @@ internal sealed class GlesCommandList : GpuCommandList
     int _triangleMeshVertexArray;
     int _clipTexture;
     int _clipTextureHeight;
+    byte[]? _windowClipBytes;
+    int _validClipBytes;
     int _uniformBufferOffset;
     GpuBufferRange _instanceRange;
     GlesRenderPass? _pass;
     GlesSwapchain? _present;
     bool _currentTargetIsDefaultFramebuffer;
+    bool _androidWindowPass;
+    Vector4? _windowClear;
+    Vector4 _uniformTarget;
     bool _done;
 
     // GL 状态镜像缓存（在 BeginFrame / PassEnded / ReleaseGlObjects 时失效）
@@ -108,6 +114,8 @@ internal sealed class GlesCommandList : GpuCommandList
         _pass = null;
         _present = null;
         _currentTargetIsDefaultFramebuffer = false;
+        _androidWindowPass = false;
+        _windowClear = null;
         _done = false;
         InvalidateStateCache();
     }
@@ -411,6 +419,9 @@ internal sealed class GlesCommandList : GpuCommandList
         _gl.Disable(GL_DITHER);
         _gl.ColorMask(255, 255, 255, 255);
 
+        _androidWindowPass = target.IsAndroidWindow;
+        _windowClear = null;
+        _uniformTarget = default;
         if (desc.Load == GpuLoadAction.Clear)
         {
             // Clear 用预乘色
@@ -418,8 +429,13 @@ internal sealed class GlesCommandList : GpuCommandList
             float r = Clamp01(desc.ClearColor.R) * a;
             float g = Clamp01(desc.ClearColor.G) * a;
             float b = Clamp01(desc.ClearColor.B) * a;
-            _gl.ClearColor(r, g, b, a);
-            _gl.Clear(GL_COLOR_BUFFER_BIT);
+            // Android 直出时等首批实例就绪后再清屏，把不透明整屏背景合进同一次 clear。
+            if (_androidWindowPass) _windowClear = new(r, g, b, a);
+            else
+            {
+                _gl.ClearColor(r, g, b, a);
+                _gl.Clear(GL_COLOR_BUFFER_BIT);
+            }
         }
         else if (desc.Load == GpuLoadAction.DontCare)
         {
@@ -441,9 +457,21 @@ internal sealed class GlesCommandList : GpuCommandList
 
     static float Clamp01(float v) => v < 0 ? 0 : v > 1 ? 1 : v;
 
+    // 清屏必须早于第一条绘制、更改 scissor 或结束空通道，且不能在 Load 通道触发。
+    internal void FlushWindowClear()
+    {
+        if (_windowClear is not { } c) return;
+        _windowClear = null;
+        _gl.ClearColor(c.X, c.Y, c.Z, c.W);
+        _gl.Clear(GL_COLOR_BUFFER_BIT);
+    }
+
     internal void PassEnded(GlesRenderPass pass)
     {
-        if (ReferenceEquals(_pass, pass)) _pass = null;
+        if (!ReferenceEquals(_pass, pass)) return;
+        FlushWindowClear();
+        _pass = null;
+        _androidWindowPass = false;
         _currentTargetIsDefaultFramebuffer = false;
         InvalidateStateCache();
     }
@@ -463,22 +491,49 @@ internal sealed class GlesCommandList : GpuCommandList
             _pass.End();
             _pass = null;
         }
-        // eglSwapBuffers 本身就会冲刷 GL 命令流，无需再额外调用冗余的 glFlush
-        bool swapped = _present is { } swapchain && PresentToWindow(swapchain);
-        if (!swapped) _gl.Flush();
-        IntPtr fence = _gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        var window = _present is { } swapchain && PreparePresentation(swapchain) ? swapchain : null;
+        // fence 必须覆盖最后一次 blit / 读回，但要赶在 swap 的隐式 flush 之前。
+        // 否则它单独留在下一批命令里，下一帧查询时可能还没送到 GPU。
+        bool paced = window?.IsPacedAndroidWindow == true;
+        var sync = paced ? _device!.WindowSync : null;
+        IntPtr fence = sync?.TryCreate(_device) ?? IntPtr.Zero;
+        if (fence == IntPtr.Zero)
+        {
+            sync = null;
+            fence = _gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        }
+        if (fence == IntPtr.Zero)
+        {
+            _device?.CheckGl("glFenceSync");
+            throw new GpuException("glFenceSync failed.");
+        }
+        try
+        {
+            if (window is not null) _device!.SwapBuffers(window.EglSurface);
+            else _gl.Flush();
+        }
+        catch
+        {
+            // swap 失败会走重建表面 / 设备丢失路径；此时 fence 尚未交给设备队列。
+            if (_device is not { Disposed: true })
+            {
+                if (sync is not null) sync.Destroy(fence);
+                else if (_device is not { IsLost: true }) _gl.DeleteSync(fence);
+            }
+            throw;
+        }
         _done = true;
         if (_ownedByDevice)
             InvalidateStateCache();
         else
             ReleaseGlObjects();
-        var submission = new GlesSubmission(_device, _gl, fence);
+        var submission = new GlesSubmission(_device, _gl, fence, paced, sync);
         _device?.Track(submission);
         return submission;
     }
 
-    /// <summary>呈现窗口表面：直出模式直接 <c>eglSwapBuffers</c>（零 blit、零表面切回）；尺寸或有效呈现区域不匹配时走离屏 1:1 blit。</summary>
-    bool PresentToWindow(GlesSwapchain swapchain)
+    /// <summary>准备窗口默认帧缓冲。直出模式无需 blit；返回 true 时由提交路径执行一次 swap。</summary>
+    bool PreparePresentation(GlesSwapchain swapchain)
     {
         var texture = swapchain.CurrentTexture;
         if (texture is null || !swapchain.IsValid) return false;
@@ -491,7 +546,6 @@ internal sealed class GlesCommandList : GpuCommandList
             if (swapchain.CapturePresentedFrames)
                 swapchain.SetCapture(ReadDefaultFramebuffer(fullRect));
             swapchain.ApplySwapInterval();
-            _device!.SwapBuffers(swapchain.EglSurface);
             return true;
         }
 
@@ -508,7 +562,6 @@ internal sealed class GlesCommandList : GpuCommandList
         if (captured is not null)
             swapchain.SetCapture(captured);
         swapchain.ApplySwapInterval();
-        _device!.SwapBuffers(swapchain.EglSurface);
         return true;
     }
 
@@ -657,6 +710,16 @@ internal sealed class GlesCommandList : GpuCommandList
     void UploadClipShapes(int offset, int count)
     {
         if (count <= 0) return;
+        // 进度条等局部更新通常只改变实例，外层圆角裁剪不变。重复写同一张仍在被上一帧
+        // 采样的纹理会使驱动串行化。暂存区每帧复用，不能只比较 offset 或引用。
+        int length = count * GpuClipShape.SizeInBytes;
+        bool remember = _androidWindowPass && _ownedByDevice && length <= 4096;
+        if (remember && _validClipBytes == length
+            && _staging.AsSpan(offset, length).SequenceEqual(_windowClipBytes.AsSpan(0, length)))
+            return;
+
+        // 离屏通道也会改写这张私有纹理；只有实际上传成功后才能再次命中。
+        _validClipBytes = 0;
         SetActiveTexture(GL_TEXTURE0 + 4u);
         if (_clipTexture == 0)
         {
@@ -693,6 +756,12 @@ internal sealed class GlesCommandList : GpuCommandList
         _gl.BindTexture(GL_TEXTURE_2D, 0);
         _boundClipTexture = 0;
         _device?.CheckGl("clip shape upload");
+        if (remember)
+        {
+            if (_windowClipBytes is null || _windowClipBytes.Length < length) _windowClipBytes = new byte[length];
+            _staging.AsSpan(offset, length).CopyTo(_windowClipBytes);
+            _validClipBytes = length;
+        }
     }
 
     void SyncStaging()
@@ -866,13 +935,78 @@ internal sealed class GlesCommandList : GpuCommandList
     internal void Draw(int vertexCount, int instanceCount, int firstInstance)
     {
         if (vertexCount <= 0 || instanceCount <= 0) return;
+        if (_androidWindowPass)
+        {
+            if (_boundPipelineKind == GpuPipelineKind.QuadFast)
+            {
+                var batch = WindowBatch(vertexCount, firstInstance, instanceCount);
+                if (_windowClear.HasValue && _boundBlendState == GpuBlendState.PremultipliedOver && !batch.IsEmpty)
+                {
+                    int skip = BackgroundPrefix(batch, _pass!.Target.Size, _uniformTarget);
+                    if (skip > 0)
+                    {
+                        _windowClear = batch[skip - 1].Color;
+                        firstInstance += skip;
+                        instanceCount -= skip;
+                        batch = batch[skip..];
+                    }
+                }
+                if (instanceCount != 0)
+                    BindProgram(IsSolidWindowBatch(batch) ? GpuPipelineKind.QuadSolid : GpuPipelineKind.QuadFast);
+            }
+            FlushWindowClear();
+            if (instanceCount == 0) return;
+        }
         BindInstanceAttributes(firstInstance);
         BindClipShapeTexture();
         _gl.DrawArraysInstanced(GL_TRIANGLE_STRIP, 0, vertexCount, instanceCount);
     }
 
+    ReadOnlySpan<GpuQuadInstance> WindowBatch(int vertexCount, int first, int count)
+    {
+        if (vertexCount != GpuQuadUniforms.VertexCount || !ReferenceEquals(_instanceRange.Buffer, _buffer)
+            || first < 0 || _instanceRange.Offset < 0 || _instanceRange.Length <= 0
+            || _instanceRange.Length % GpuQuadInstance.SizeInBytes != 0
+            || _instanceRange.Offset > _uploaded - _instanceRange.Length
+            || first > _instanceRange.Length / GpuQuadInstance.SizeInBytes - count) return default;
+        unsafe
+        {
+            var bytes = _staging.AsSpan(_instanceRange.Offset, _instanceRange.Length);
+            return MemoryMarshal.Cast<byte, GpuQuadInstance>(bytes).Slice(first, count);
+        }
+    }
+
+    // 仅在标准窗口坐标下折叠连续的、无裁剪且完全不透明的整屏背景。
+    // 任意其他内容都终止匹配，不重排绘制。
+    internal static int BackgroundPrefix(ReadOnlySpan<GpuQuadInstance> items, PixelSize size, Vector4 target)
+    {
+        if (target != new Vector4(0, 0, 2f / size.Width, 2f / size.Height)) return 0;
+        var full = new Vector4(0, 0, size.Width, size.Height);
+        int n = 0;
+        foreach (ref readonly var q in items)
+        {
+            if (q.Kinds.Shape != QuadShape.Rect || q.Kinds.Paint != QuadPaint.Solid || q.Kinds.Blend != 0
+                || q.Clip.Z != 0 || q.Clip.W != 0 || q.Color.W != 1 || q.Bounds != full || q.Shape != full) break;
+            n++;
+        }
+        return n;
+    }
+
+    internal static bool IsSolidWindowBatch(ReadOnlySpan<GpuQuadInstance> items)
+    {
+        foreach (ref readonly var q in items)
+        {
+            if (q.Kinds.Paint != QuadPaint.Solid || q.Kinds.Blend != 0 || q.Clip.Z != 0 || q.Clip.W != 0) return false;
+            if (q.Kinds.Shape is QuadShape.Rect or QuadShape.RoundRect or QuadShape.Ring) continue;
+            if (q.Kinds.Shape != QuadShape.Mask || q.Texture.Z != 0) return false;
+        }
+        return !items.IsEmpty;
+    }
+
     internal void SetUniformBytes(ReadOnlySpan<byte> data)
     {
+        if (_androidWindowPass)
+            unsafe { _uniformTarget = data.Length >= 16 ? MemoryMarshal.Read<Vector4>(data) : default; }
         if (data.IsEmpty) return;
 
         // 默认帧缓冲（FBO 0）直出时把 u.target.w（偏移 12 的 float）取负，通知顶点/片元着色器做 Y 翻转。
@@ -955,7 +1089,7 @@ internal sealed class GlesCommandList : GpuCommandList
 
     internal void UsePipeline(GpuBlendState blend) => UsePipeline(GpuPipelineKind.Quad, blend);
 
-    internal void UsePipeline(GpuPipelineKind kind, GpuBlendState blend)
+    void BindProgram(GpuPipelineKind kind)
     {
         int program;
         if (_device is not null)
@@ -968,12 +1102,18 @@ internal sealed class GlesCommandList : GpuCommandList
         {
             program = kind == GpuPipelineKind.PerspectiveQuad ? _perspectiveProgram : _program;
         }
-        _boundPipelineKind = kind;
         if (_boundProgram != program)
         {
             _gl.UseProgram(program);
             _boundProgram = program;
         }
+    }
+
+    internal void UsePipeline(GpuPipelineKind kind, GpuBlendState blend)
+    {
+        _boundPipelineKind = kind;
+        // Android 直出窗口直到 Draw 才知道实例区间；只绑定最终选中的程序。
+        if (!_androidWindowPass || kind != GpuPipelineKind.QuadFast) BindProgram(kind);
         if (!_hasBlendState || _boundBlendState != blend)
         {
             var state = GlesFormats.Blend(blend);
@@ -998,13 +1138,16 @@ internal sealed class GlesCommandList : GpuCommandList
         _staging = Array.Empty<byte>();
         _staged = 0;
         _uploaded = 0;
-        if (_glBuffer != 0 && _glCapacity > 64 * 1024)
-        {
-            int buffer = _glBuffer;
-            _gl.DeleteBuffers(1, ref buffer);
-            _glBuffer = 0;
-            _glCapacity = 0;
-        }
+        // VAO 也持有 VBO 引用，先断开引用才能真正释放显存。
+        if (_glCapacity > 64 * 1024) ReleaseVertexObjects();
+        ReleaseClipTexture();
+        InvalidateStateCache();
+    }
+
+    void ReleaseClipTexture()
+    {
+        _windowClipBytes = null;
+        _validClipBytes = 0;
         if (_clipTexture != 0)
         {
             int texture = _clipTexture;
@@ -1012,7 +1155,6 @@ internal sealed class GlesCommandList : GpuCommandList
             _clipTexture = 0;
             _clipTextureHeight = 0;
         }
-        InvalidateStateCache();
     }
 
     internal Interop.GlesApi Gl => _gl;
@@ -1020,7 +1162,7 @@ internal sealed class GlesCommandList : GpuCommandList
     internal int DeviceSampler(GpuSamplerFilter filter) =>
         filter == GpuSamplerFilter.Linear ? _samplerLinear : _samplerNearest;
 
-    internal void ReleaseGlObjects()
+    void ReleaseVertexObjects()
     {
         if (_vertexArray != 0)
         {
@@ -1040,20 +1182,15 @@ internal sealed class GlesCommandList : GpuCommandList
             _gl.DeleteVertexArrays(1, ref vao);
             _triangleMeshVertexArray = 0;
         }
-        if (_glBuffer != 0)
-        {
-            int buffer = _glBuffer;
-            _gl.DeleteBuffers(1, ref buffer);
-            _glBuffer = 0;
-            _glCapacity = 0;
-        }
-        if (_clipTexture != 0)
-        {
-            int texture = _clipTexture;
-            _gl.DeleteTextures(1, ref texture);
-            _clipTexture = 0;
-            _clipTextureHeight = 0;
-        }
+        if (_glBuffer == 0) return;
+        _gl.DeleteBuffers(1, ref _glBuffer);
+        _glBuffer = _glCapacity = 0;
+    }
+
+    internal void ReleaseGlObjects()
+    {
+        ReleaseVertexObjects();
+        ReleaseClipTexture();
         _uploaded = 0;
         InvalidateStateCache();
     }
@@ -1074,6 +1211,8 @@ internal sealed class GlesCommandList : GpuCommandList
         _done = true;
         _pass = null;
         _currentTargetIsDefaultFramebuffer = false;
+        _androidWindowPass = false;
+        _windowClear = null;
         // 立即模式：已录制的 GL 命令无法撤回；非设备池化列表释放上传资源，池化列表保留待下一帧 orphan 复用
         if (_ownedByDevice)
             InvalidateStateCache();
@@ -1105,7 +1244,7 @@ internal sealed class GlesRenderPass : GpuRenderPass
     public override void SetPipeline(GpuPipelineKind kind, GpuBlendState blend)
     {
         ThrowIfEnded();
-        if (kind is not (GpuPipelineKind.Quad or GpuPipelineKind.QuadFast or GpuPipelineKind.QuadFilter
+        if (kind is not (GpuPipelineKind.Quad or GpuPipelineKind.QuadFast or GpuPipelineKind.QuadSolid or GpuPipelineKind.QuadFilter
             or GpuPipelineKind.QuadGlass or GpuPipelineKind.QuadFramebufferFetch or GpuPipelineKind.PerspectiveQuad
             or GpuPipelineKind.TriangleMesh))
             throw new NotSupportedException($"The GLES backend does not implement the {kind} pipeline.");
@@ -1115,6 +1254,7 @@ internal sealed class GlesRenderPass : GpuRenderPass
     public override void SetScissor(PixelRect rect)
     {
         ThrowIfEnded();
+        _owner.FlushWindowClear();
         rect = GlesCoordinates.Scissor(rect, _target.Size);
         int glY = _target.IsDefaultFramebuffer
             ? (rect.IsEmpty ? 0 : _target.Height - rect.Bottom)
@@ -1172,20 +1312,25 @@ internal sealed class GlesRenderPass : GpuRenderPass
     }
 }
 
-/// <summary>一次提交的完成状态：GL fence（<c>glFenceSync</c> / <c>glClientWaitSync</c>）。GPU 计时不可用。</summary>
+/// <summary>一次提交的完成状态：GL 或 EGL fence。GPU 计时不可用。</summary>
 internal sealed class GlesSubmission : GpuSubmission
 {
     readonly GlesDevice? _device;
     readonly Interop.GlesApi _gl;
     IntPtr _fence;
+    Interop.EglWindowSync? _sync;
     bool _finished;
 
-    public GlesSubmission(GlesDevice? device, Interop.GlesApi gl, IntPtr fence)
+    public GlesSubmission(GlesDevice? device, Interop.GlesApi gl, IntPtr fence, bool pacedAndroidWindow, Interop.EglWindowSync? sync = null)
     {
         _device = device;
         _gl = gl;
         _fence = fence;
+        _sync = sync;
+        IsPacedAndroidWindow = pacedAndroidWindow;
     }
+
+    internal bool IsPacedAndroidWindow { get; }
 
     public override bool IsCompleted
     {
@@ -1193,7 +1338,7 @@ internal sealed class GlesSubmission : GpuSubmission
         {
             if (_finished) return true;
             if (_fence == IntPtr.Zero) { Complete(); return true; }
-            uint status = _gl.ClientWaitSync(_fence, 0, 0);
+            uint status = ClientWait(0, 0);
             if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED || status == GL_WAIT_FAILED)
             {
                 Complete();
@@ -1205,22 +1350,47 @@ internal sealed class GlesSubmission : GpuSubmission
 
     public override TimeSpan? GpuTime => null;
 
-    public override void Wait() => WaitNoThrow();
-
-    internal void WaitNoThrow()
+    public override void Wait()
     {
         if (_finished) return;
         if (_fence == IntPtr.Zero) { Complete(); return; }
+        uint flags = 0;
         while (true)
         {
-            uint status = _gl.ClientWaitSync(_fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000UL);
+            // Submit 已经把 fence 与绘制一起 flush。只在异常超时后才要求驱动再次 flush。
+            uint status = ClientWait(flags, 1_000_000_000UL);
             if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED || status == GL_WAIT_FAILED)
             {
                 Complete();
                 return;
             }
             if (_device is { Disposed: true }) { Complete(); return; }
+            flags = GL_SYNC_FLUSH_COMMANDS_BIT;
         }
+    }
+
+    uint ClientWait(uint flags, ulong timeout)
+    {
+        if (_sync is null) return _gl.ClientWaitSync(_fence, flags, timeout);
+        int status = _sync.Wait(_fence, flags != 0, timeout);
+        if (status == Interop.EglWindowSync.EGL_CONDITION_SATISFIED_KHR) return GL_CONDITION_SATISFIED;
+        if (status == Interop.EglWindowSync.EGL_TIMEOUT_EXPIRED_KHR) return GL_TIMEOUT_EXPIRED;
+
+        // 扩展失效不能视为 GPU 已完成。相同上下文补一个覆盖之前全部命令的 GL fence，
+        // 不重复提交窗口，也不把非阻塞查询变成阻塞等待。
+        var failed = _sync;
+        var handle = _fence;
+        _sync = null;
+        _fence = IntPtr.Zero;
+        failed.Disable(_device, handle);
+        _fence = _gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (_fence == IntPtr.Zero)
+        {
+            _device?.MarkLost();
+            throw new GpuException("Could not recover the window submission fence.");
+        }
+        _gl.Flush();
+        return _gl.ClientWaitSync(_fence, 0, timeout);
     }
 
     /// <summary>释放 fence；可重复调用。</summary>
@@ -1232,7 +1402,11 @@ internal sealed class GlesSubmission : GpuSubmission
         _finished = true;
         if (_fence != IntPtr.Zero)
         {
-            if (_device is not { Disposed: true }) _gl.DeleteSync(_fence);
+            if (_device is not { Disposed: true })
+            {
+                if (_sync is not null) _sync.Destroy(_fence);
+                else _gl.DeleteSync(_fence);
+            }
             _fence = IntPtr.Zero;
         }
     }

@@ -235,6 +235,67 @@ public sealed partial class TextLayout
         return true;
     }
 
+    // 已经整形的等宽数字串：数字替换不会改变 ASCII 断行类别、空白折叠或分段。
+    // 必须验证实际字形、左右字距和最终 advance，不能仅凭 tabular-nums 假定等宽。
+    // 先暂存全部改动，失败时旧布局仍可使用；成功后调用方照常失效绘制数据。
+    bool TryReplaceDigits(ReadOnlySpan<char> text, LiveAsciiShapeCache cache, float spacing)
+    {
+        var old = SourceSpan;
+        int n = text.Length;
+        if (_pendingLiveText || n != old.Length || n != _unitCount || n > 64
+            || _directGlyphs is null || _directGlyphsShared || _directGlyphs.Length < n) return false;
+        Span<ushort> glyphs = stackalloc ushort[n];
+        for (int i = 0; i < n; i++)
+        {
+            char c = text[i];
+            if (c == old[i]) { glyphs[i] = _directGlyphs[i]; continue; }
+            if ((uint)(c - '0') > 9 || (uint)(old[i] - '0') > 9 || !cache.TryGetChar(c, out glyphs[i], out float advance)) return false;
+            int prev = i - 1, next = i + 1;
+            while (prev >= 0 && _units[prev].GlyphCount == 0) prev--;
+            while (next < n && _units[next].GlyphCount == 0) next++;
+            if (prev >= 0 && text[prev] == old[prev]
+                && (!cache.TryGetPairKern(text[prev], old[i], out float before)
+                    || !cache.TryGetPairKern(text[prev], c, out float after) || before != after)) return false;
+            advance += spacing;
+            if (next < n)
+            {
+                if ((uint)(text[next] - ' ') >= 95 || !cache.TryGetChar(text[next], out _, out _)
+                    || !cache.TryGetPairKern(c, text[next], out float kern)) return false;
+                advance += kern;
+            }
+            if (advance != _units[i].Advance) return false;
+        }
+        glyphs.CopyTo(_directGlyphs);
+        return true;
+    }
+
+    bool TryShapeNumber(ReadOnlySpan<char> text, LiveAsciiShapeCache cache, float spacing, ushort[] glyphs)
+    {
+        Span<ushort> ids = stackalloc ushort[32];
+        Span<float> advances = stackalloc float[32];
+        int n = text.Length;
+        float width = 0;
+        for (int i = 0; i < n; i++)
+        {
+            char c = text[i];
+            if ((uint)(c - '0') > 9 && !(c is '.' or ',' && i > 0 && i + 1 < n
+                && (uint)(text[i - 1] - '0') <= 9 && (uint)(text[i + 1] - '0') <= 9)) return false;
+            ref readonly var u = ref _units[i];
+            var flags = i + 1 == n ? UnitFlags.BreakAfter | UnitFlags.MandatoryBreakAfter : UnitFlags.None;
+            if (u.Piece != 0 || u.Start != i || u.End != i + 1 || u.GlyphStart != i || u.GlyphCount != 1 || u.Flags != flags
+                || !cache.TryGetChar(c, out ids[i], out float advance)) return false;
+            advances[i] = advance + spacing;
+            if (i == 0) continue;
+            if (!cache.TryGetPairKern(text[i - 1], c, out float kern)) return false;
+            advances[i - 1] += kern;
+            width += advances[i - 1];
+        }
+        ids[..n].CopyTo(glyphs);
+        for (int i = 0; i < n; i++) _units[i].Advance = advances[i];
+        _segments[0].Width = width + advances[n - 1];
+        return true;
+    }
+
     /// <summary>
     /// 支持可变字重（如 SF Pro <c>wght=500/700</c>）、OpenType 特性（如 <c>tabular-nums</c>）及 CSS 空白折叠的可打印 ASCII 原位零分配快更：
     /// 复用经真实 <see cref="TextShaper"/> 验证的 <see cref="LiveAsciiShapeCache"/>，直接原位刷新
@@ -271,6 +332,27 @@ public sealed partial class TextLayout
 
         var cache = _liveAsciiCache ??= LiveAsciiShapeCache.GetOrCreate(
             _engine.Shaper, face, info0.Size, info0.Style.Locale, prevItem.Variation, info0.Features);
+
+        if (_directGlyphsHasSkipped && TryReplaceDigits(text, cache, info0.LetterSpacing))
+        {
+            unitCountOut = _unitCount;
+            segCountOut = _segmentCount;
+            hasSkippedOut = true;
+            return true;
+        }
+
+        // 连续数值更新：只复用已有的单段、每字符一个字形的缓冲。使用和完整整形相同的
+        // 实际字距（包括比例数字和小数点），先验证完整串，再一次写入，失败不污染旧布局。
+        if (canReuseDirectGlyphs && n is > 0 and <= 32 && n == _unitCount && _segmentCount == 1
+            && prevItem.Start == 0 && prevItem.End == n && !_directGlyphsHasSkipped && prevItem.Script == Script.Common
+            && _directGlyphs is { } digits && digits.Length >= n && _segments[0].HangStart == n
+            && _segments[0].Mandatory && _segments[0].UnitStart == 0 && _segments[0].UnitEnd == n
+            && TryShapeNumber(text, cache, info0.LetterSpacing, digits))
+        {
+            unitCountOut = n;
+            segCountOut = 1;
+            return true;
+        }
 
         bool afterSpace = collapsesSpaces;
         char prevKeptChar = '\0';

@@ -145,11 +145,8 @@ internal static class Optimizer
                 bool isCustom = node.Property.Length > 1 && node.Property[0] == '-' && node.Property[1] == '-';
                 if (ctx.Theme && isCustom)
                 {
-                    if (node.Value == "initial")
-                    {
-                        node.Value = null;
-                        return;
-                    }
+                    // 不修改输入节点：入口 AST 和已验证的工具规则可以被下一次构建复用。
+                    if (node.Value == "initial") return;
                     if (!ctx.Keyframes)
                     {
                         if (!state.ThemeVariablesByParent.TryGetValue(parent, out var list))

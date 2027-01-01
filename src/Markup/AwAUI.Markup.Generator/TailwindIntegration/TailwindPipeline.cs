@@ -107,9 +107,23 @@ internal static class TailwindPipeline
             .Select(static (c, ct) => Build(c, ct))
             .WithTrackingName(BuildStep);
 
+        // 存储方式只影响最后的源码发射，切换开关不应使扫描、验证和 CSS 编译缓存失效。
+        var compressCss = context.AnalyzerConfigOptionsProvider.Select(static (provider, _) =>
+        {
+            var options = provider.GlobalOptions;
+            // Runtime 入口仍需要原始 EntryCss 重建编译器，只有启动时使用的静态 Css 可以压缩。
+            // 两个选项独立，避免开启静态库压缩的项目升级后额外付出 Runtime 首次解压成本。
+            string option = IsTrue(Get(options, "AwAUITailwindRuntime"))
+                ? "AwAUITailwindCompressRuntimeCss" : "AwAUITailwindCompressGeneratedCss";
+            return IsTrue(Get(options, option))
+                && string.Equals(Get(options, "Configuration")?.Trim(), "Release", StringComparison.OrdinalIgnoreCase)
+                && !IsTrue(Get(options, "AwAUIHotReloadHooks"))
+                && !IsTrue(Get(options, "HotReloadEnabled"))
+                && !IsTrue(Get(options, "DotNetWatchBuild"));
+        });
         var compilationInfo = context.CompilationProvider
-            .Combine(context.ParseOptionsProvider)
-            .Select(static (pair, _) => ReadCompilationInfo(pair.Left, pair.Right));
+            .Combine(context.ParseOptionsProvider).Combine(compressCss)
+            .Select(static (pair, _) => ReadCompilationInfo(pair.Left.Left, pair.Left.Right, pair.Right));
 
         context.RegisterSourceOutput(results.Combine(compilationInfo), static (spc, pair) => Produce(spc, pair.Left, pair.Right));
 
@@ -255,13 +269,25 @@ internal static class TailwindPipeline
         return normalized.Substring(normalized.LastIndexOf('/') + 1);
     }
 
-    static TailwindCompilationInfo ReadCompilationInfo(Compilation compilation, ParseOptions parseOptions)
+    static TailwindCompilationInfo ReadCompilationInfo(Compilation compilation, ParseOptions parseOptions, bool compressCss)
     {
         bool hasSheets = compilation.GetTypeByMetadataName("AwAUI.UI.AppStyleSheets") is { } t && compilation.IsSymbolAccessibleWithin(t, compilation.Assembly);
         var attr = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.ModuleInitializerAttribute");
         bool attrAvailable = attr is not null && compilation.IsSymbolAccessibleWithin(attr, compilation.Assembly);
         bool language = parseOptions is CSharpParseOptions p && p.LanguageVersion >= LanguageVersion.CSharp9;
-        return new TailwindCompilationInfo(hasSheets, HotReloadFeatureDetection.SupportsGeneratedStyleUpdates(compilation), attrAvailable, language);
+        return new TailwindCompilationInfo(hasSheets, HotReloadFeatureDetection.SupportsGeneratedStyleUpdates(compilation),
+            attrAvailable, language, compressCss && language && SupportsCssCompression(compilation));
+    }
+
+    static bool SupportsCssCompression(Compilation compilation)
+    {
+        // 检查目标引用而非运行生成器的宿主版本。ReadExactly(Span<byte>) 自 .NET 7 提供。
+        if (compilation.GetTypeByMetadataName("System.IO.Compression.DeflateStream") == null
+            || compilation.GetTypeByMetadataName("System.Runtime.InteropServices.MemoryMarshal") == null
+            || compilation.GetTypeByMetadataName("System.IO.Stream") is not { } stream) return false;
+        foreach (var member in stream.GetMembers("ReadExactly"))
+            if (member is IMethodSymbol { DeclaredAccessibility: Accessibility.Public, Parameters.Length: 1 }) return true;
+        return false;
     }
 
     // ------------------------------------------------------------ 入口
@@ -342,9 +368,8 @@ internal static class TailwindPipeline
     internal static FileScan ScanMarkup(FileInput input, CancellationToken ct)
     {
         string text = input.Text;
-        var candidates = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        CandidateScanner.Extract(text, seen, candidates);
+        var candidates = new HashSet<string>(StringComparer.Ordinal);
+        CandidateScanner.Extract(text, candidates, null);
         ct.ThrowIfCancellationRequested();
         var tokens = new List<ClassToken>();
         var tree = Compiler.MarkupSyntaxTree.Parse(text, input.Path);
@@ -363,7 +388,7 @@ internal static class TailwindPipeline
                 if (style.IsGlobal) CollectClassSelectors(style.Content, globalClasses ??= new HashSet<string>(StringComparer.Ordinal));
             }
             // 属性值里的 @@ 与字符引用在运行时是解码后的文本（class="@@container/card" 即类名 @container/card）：解码后的值也要扫描
-            if (node is AttributeLiteralSyntax literal && literal.Text != literal.Value) CandidateScanner.Extract(literal.Value, seen, candidates);
+            if (node is AttributeLiteralSyntax literal && literal.Text != literal.Value) CandidateScanner.Extract(literal.Value, candidates, null);
             if (node is ElementSyntax element)
             {
                 foreach (var a in element.Attributes)
@@ -452,8 +477,26 @@ internal static class TailwindPipeline
     {
         var root = tree.GetRoot(ct);
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var token in root.DescendantTokens())
+        // 用值类型枚举器迭代遍历，跳过 trivia，与 DescendantTokens() 相同。深表达式只增加显式栈，不递归。
+        var stack = new ChildSyntaxList.Enumerator[32];
+        int depth = 0, visited = 0;
+        stack[0] = root.ChildNodesAndTokens().GetEnumerator();
+        while (depth >= 0)
         {
+            if (!stack[depth].MoveNext())
+            {
+                depth--;
+                continue;
+            }
+            if ((visited++ & 255) == 0) ct.ThrowIfCancellationRequested();
+            var child = stack[depth].Current;
+            if (child.IsNode)
+            {
+                if (++depth == stack.Length) Array.Resize(ref stack, depth * 2);
+                stack[depth] = child.AsNode()!.ChildNodesAndTokens().GetEnumerator();
+                continue;
+            }
+            var token = child.AsToken();
             switch (token.Kind())
             {
                 case SyntaxKind.StringLiteralToken:
@@ -473,7 +516,8 @@ internal static class TailwindPipeline
 
     static FileScan ScanText(TailwindFile file, CancellationToken ct)
     {
-        var candidates = CandidateScanner.Extract(file.Text);
+        var candidates = new HashSet<string>(StringComparer.Ordinal);
+        CandidateScanner.Extract(file.Text, candidates, null);
         ct.ThrowIfCancellationRequested();
         return new FileScan(file.Path, ScanKind.Explicit, SortedStrings.Of(candidates), EquatableArray<ClassToken>.Empty, EquatableArray<string>.Empty);
     }
@@ -548,16 +592,14 @@ internal static class TailwindPipeline
         return rel.StartsWith("obj/", StringComparison.OrdinalIgnoreCase) || rel.StartsWith("bin/", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>编译入口：新建编译器（<c>Build</c> 会在实例上累积候选，所以每次都新建），生成 CSS。</summary>
+    /// <summary>从已验证入口生成独立快照；不调用会累积候选的公开 Build。</summary>
     internal static EntryResult Build(EntryBuildInput input, CancellationToken ct)
     {
         var entry = input.Parsed.Entry;
         if (input.Parsed.Error != null) return new EntryResult(entry, null, EquatableArray<string>.Empty, input.Parsed.Error);
         try
         {
-            var compiler = TailwindCompiler.Create(entry.File.Text, Options(entry));
-            ct.ThrowIfCancellationRequested();
-            string css = compiler.Build(input.Candidates);
+            string css = input.Parsed.Validator!.BuildSnapshot(input.Candidates, ct);
             ct.ThrowIfCancellationRequested();
             // 运行时补全的基线：生成了样式的类名，以及输出中出现的主题变量引用（--x）
             var used = new List<string>(input.Candidates.Count);

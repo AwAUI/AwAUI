@@ -26,7 +26,7 @@ public sealed record DatePickerPreset(string Label, DateTime? Date = null, Calen
 public sealed partial class DatePicker : Component
 {
     const string TriggerClass =
-        "w-full min-w-0 justify-start gap-2 px-3 py-2 text-left font-normal " +
+        "w-full min-w-0 justify-start gap-2 py-2 text-start font-normal " +
         "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40";
     const string PlaceholderClass = "text-muted-foreground";
     const string ContentClass = "w-auto p-0";
@@ -36,9 +36,9 @@ public sealed partial class DatePicker : Component
         "hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 " +
         "disabled:pointer-events-none disabled:opacity-50";
     const string InlineClearClass =
-        "absolute top-1/2 right-2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-xs text-muted-foreground " +
+        "absolute top-1/2 end-2 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-xs text-muted-foreground " +
         "hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 outline-none";
-    const string PresetsClass = "flex flex-col gap-1 border-b p-2 sm:border-r sm:border-b-0";
+    const string PresetsClass = "flex flex-col gap-1 border-b p-2 sm:border-e sm:border-b-0";
     const string PresetButtonClass =
         "inline-flex h-8 w-full items-center justify-start rounded-md px-2.5 text-sm font-normal whitespace-nowrap " +
         "hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 outline-none";
@@ -269,11 +269,14 @@ public sealed partial class DatePicker : Component
                 : selected is null;
         bool showInlineClear = ShowClear && !empty && !Disabled;
 
+        var (wrapperClasses, triggerClasses) = showInlineClear
+            ? Combobox.SplitWrapperAndInputClasses(Class)
+            : (null, Class);
         var trigger = TabsParts.Style(new UIButton { Id = Id, Disabled = Disabled, Ref = Ref },
             "date-picker-trigger",
             Button.VariantsClass(ButtonVariant.Outline, ButtonSize.Default,
-                TriggerClass + (empty ? " " + PlaceholderClass : "") + (showInlineClear ? " pr-8" : "")),
-            Class, Rest);
+                TriggerClass + (showInlineClear ? " ps-3 pe-8 has-[>svg]:ps-3 has-[>svg]:pe-8" : " px-3") + (empty ? " " + PlaceholderClass : "")),
+            triggerClasses, Rest);
         trigger.Attributes["type"] = "button";
         trigger.Attributes["data-state"] = open ? "open" : "closed";
         trigger.Attributes["data-placeholder"] = empty ? "" : null;
@@ -396,7 +399,11 @@ public sealed partial class DatePicker : Component
             };
             inlineClear.Attributes["type"] = "button";
             inlineClear.Attributes["data-slot"] = "date-picker-trigger-clear";
-            var wrapper = new Div { Class = "relative w-full", Children = new NodeList { triggerNode, inlineClear } };
+            var wrapper = new Div
+            {
+                Class = AwAUI.Tailwind.TailwindMerge.Cn("relative w-full", wrapperClasses),
+                Children = new NodeList { triggerNode, inlineClear },
+            };
             wrapper.Attributes["data-slot"] = "date-picker-trigger-wrapper";
             triggerNode = wrapper;
         }

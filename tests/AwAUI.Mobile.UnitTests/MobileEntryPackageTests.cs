@@ -11,6 +11,18 @@ namespace AwAUI.Mobile.UnitTests;
 public unsafe class MobileEntryPackageTests
 {
     [Theory]
+    [InlineData("templates/awaui-ios-app/Info.plist")]
+    [InlineData("templates/awaui-cross/src/AwAUICrossApp.iOS/Info.plist")]
+    [InlineData("samples/MobileBench/iOS/Info.plist")]
+    [InlineData("samples/MobileServices/iOS/Info.plist")]
+    public void Ios_apps_allow_the_display_link_to_request_more_than_60_hz(string path)
+    {
+        var dict = XDocument.Load(Path.Combine(FindRepoRoot(), path)).Root!.Element("dict")!;
+        var key = Assert.Single(dict.Elements("key"), k => k.Value == "CADisableMinimumFrameDurationOnPhone");
+        Assert.Equal("true", key.ElementsAfterSelf().First().Name.LocalName);
+    }
+
+    [Theory]
     [InlineData("src/Mobile/AwAUI.iOS.App/AwAUI.iOS.App.csproj", "net10.0-ios", "AwAUI.iOS", "AwAUI.Rhi.Metal")]
     [InlineData("src/Mobile/AwAUI.Android.App/AwAUI.Android.App.csproj", "net10.0-android", "AwAUI.Android", "AwAUI.Rhi.Gles", "AwAUI.Rhi.Vulkan")]
     [InlineData("src/Mobile/AwAUI.HarmonyOS.App/AwAUI.HarmonyOS.App.csproj", "net10.0", "AwAUI.HarmonyOS", "AwAUI.Rhi.Gles")]

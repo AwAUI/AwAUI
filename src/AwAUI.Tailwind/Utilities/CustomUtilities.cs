@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
+using System.Text;
 using AwAUI.Tailwind.Ast;
 using AwAUI.Tailwind.Candidates;
 using AwAUI.Tailwind.Internal;
@@ -11,7 +11,6 @@ namespace AwAUI.Tailwind.Compilation;
 internal static class CustomUtilities
 {
     static readonly string[] s_bareTypes = { "number", "integer", "ratio", "percentage" };
-    static readonly Regex s_leadingIdent = new("^-?[a-z][a-zA-Z0-9_-]*", RegexOptions.CultureInvariant);
 
     /// <summary>返回注册动作；名称非法时返回 null。</summary>
     public static Action<DesignSystem>? Create(AstNode node)
@@ -43,10 +42,7 @@ internal static class CustomUtilities
                         args[i] = arg;
                         continue;
                     }
-                    arg = arg.Replace("\\*", "*");
-                    arg = Regex.Replace(arg, @"--(.*?)\s--(.*?)", "--$1-*--$2");
-                    arg = Regex.Replace(arg, @"\s+", "");
-                    arg = Regex.Replace(arg, @"(-\*){2,}", "-*");
+                    arg = NormalizeArgument(arg);
                     if (arg.Length > 1 && arg[0] == '-' && arg[1] == '-' && arg.IndexOf('(') < 0 && arg.IndexOf("-*", StringComparison.Ordinal) < 0) arg += "-*";
                     args[i] = arg;
                 }
@@ -224,23 +220,62 @@ internal static class CustomUtilities
         return null;
     }
 
+    // --text --line-height → --text-*--line-height。空白边界按原文判定，再去空白并合并连续 -*。
+    static string NormalizeArgument(string arg)
+    {
+        arg = arg.Replace("\\*", "*");
+        var result = new StringBuilder(arg.Length);
+        bool inVariable = false;
+        for (int i = 0; i < arg.Length; i++)
+        {
+            char c = arg[i];
+            if (char.IsWhiteSpace(c))
+            {
+                if (inVariable && i + 2 < arg.Length && arg[i + 1] == '-' && arg[i + 2] == '-')
+                {
+                    result.Append("-*--");
+                    i += 2;
+                    inVariable = false;
+                }
+                else if (c == '\n') inVariable = false;
+                continue;
+            }
+            if (c == '-' && i + 1 < arg.Length && arg[i + 1] == '-') inVariable = true;
+            result.Append(c);
+        }
+        int n = 0;
+        for (int i = 0; i < result.Length; i++)
+        {
+            if (result[i] == '*' && n >= 3 && result[n - 3] == '-' && result[n - 2] == '*' && result[n - 1] == '-') n--;
+            else result[n++] = result[i];
+        }
+        return result.ToString(0, n);
+    }
+
+    internal static bool IsIdentifierChar(char c) => c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-';
+
+    static int IdentifierLength(string name)
+    {
+        int i = name.Length > 0 && name[0] == '-' ? 1 : 0;
+        if (i == name.Length || name[i] is < 'a' or > 'z') return 0;
+        while (++i < name.Length && IsIdentifierChar(name[i])) { }
+        return i;
+    }
+
     static bool IsValidFunctionalUtilityName(string name)
     {
         if (!name.EndsWith("-*", StringComparison.Ordinal)) return false;
         name = name.Substring(0, name.Length - 2);
-        var m = s_leadingIdent.Match(name);
-        return m.Success && m.Index == 0 && m.Length == name.Length;
+        return name.Length > 0 && IdentifierLength(name) == name.Length;
     }
 
     /// <summary>静态工具名：标识符，可带 <c>/</c>、<c>.5</c>、<c>%</c>（Tailwind <c>isValidStaticUtilityName</c>）。</summary>
     static bool IsValidStaticUtilityName(string name)
     {
-        var m = s_leadingIdent.Match(name);
-        if (!m.Success || m.Index != 0) return false;
-        string head = m.Value;
-        string rest = name.Substring(head.Length);
-        if (rest.Length == 0 && head.EndsWith("-", StringComparison.Ordinal)) return false;
-        if (rest.Length == 0) return true;
+        int length = IdentifierLength(name);
+        if (length == 0) return false;
+        if (length == name.Length) return name[length - 1] != '-';
+        var rest = name.AsSpan(length);
         bool seenSlash = false;
         for (int i = 0; i < rest.Length; i++)
         {
@@ -250,7 +285,7 @@ internal static class CustomUtilities
                 case '%':
                 {
                     if (i != rest.Length - 1) return false;
-                    char prev = i > 0 ? rest[i - 1] : head[head.Length - 1];
+                    char prev = i > 0 ? rest[i - 1] : name[length - 1];
                     if (prev < '0' || prev > '9') return false;
                     break;
                 }
@@ -260,7 +295,7 @@ internal static class CustomUtilities
                     break;
                 case '.':
                 {
-                    char prev = i > 0 ? rest[i - 1] : head[head.Length - 1];
+                    char prev = i > 0 ? rest[i - 1] : name[length - 1];
                     if (prev < '0' || prev > '9') return false;
                     char next = i + 1 < rest.Length ? rest[i + 1] : '\0';
                     if (next < '0' || next > '9') return false;

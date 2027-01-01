@@ -718,7 +718,10 @@ internal sealed partial class FrameRecorder
     {
         if (output.Length < source.Count) return false;
         var cache = _horizontalRuns ??= new HorizontalRun?[32];
-        ref var entry = ref cache[System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(source) & 31];
+        // 两路组相联，命中后放在组首。长文本交替落入同一个槽时也能复用，
+        // 槽位总数不增长，仍然只弱引用源串。
+        int index = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(source) & 15;
+        ref var entry = ref cache[index];
         if (entry is not { } run)
         {
             entry = new HorizontalRun(source);
@@ -726,9 +729,21 @@ internal sealed partial class FrameRecorder
         }
         if (!run.Run.TryGetTarget(out var previous) || !ReferenceEquals(previous, source))
         {
-            run.Run.SetTarget(source);
-            run.Scale = 0;
-            return false;
+            ref var other = ref cache[index + 16];
+            var second = other;
+            other = run;
+            if (second is null)
+            {
+                entry = new HorizontalRun(source);
+                return false;
+            }
+            run = entry = second;
+            if (!run.Run.TryGetTarget(out previous) || !ReferenceEquals(previous, source))
+            {
+                run.Run.SetTarget(source);
+                run.Scale = 0;
+                return false;
+            }
         }
         if ((scale != run.Scale || tx != run.Tx || style != run.Style)
             && !run.Prepare(source, style, bucket, scale, tx)) return false;

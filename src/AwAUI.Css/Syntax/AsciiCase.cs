@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.Css.Syntax;
 
@@ -12,6 +13,7 @@ internal static class AsciiCase
     static char Lower(char c) => c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
 
     /// <summary>两个任意字符串是否 ASCII 大小写不敏感相等。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static bool EqualsIgnoreCase(string? a, string? b)
     {
         if (ReferenceEquals(a, b)) return true;

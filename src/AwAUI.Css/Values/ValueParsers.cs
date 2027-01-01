@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using AwAUI.Css.Syntax;
 
 namespace AwAUI.Css.Values;
@@ -61,6 +62,7 @@ internal static class ValueParsers
 
     // ================= 按属性类型 =================
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static CssValue? Keyword(ref ValueReader r, KeywordTable table)
     {
         if (r.Next() is CssToken { Type: CssTokenType.Ident } t && table.TryGet(t.Value, out int v)) return KeywordValue.Of(v);

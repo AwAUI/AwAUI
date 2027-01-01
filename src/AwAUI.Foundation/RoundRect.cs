@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace AwAUI;
@@ -37,7 +38,11 @@ public readonly struct RoundRect : IEquatable<RoundRect>
     public Size BottomRight { get; }
     public Size BottomLeft { get; }
 
-    public bool IsRect => TopLeft.IsEmpty && TopRight.IsEmpty && BottomRight.IsEmpty && BottomLeft.IsEmpty;
+    public bool IsRect
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        get => TopLeft.IsEmpty && TopRight.IsEmpty && BottomRight.IsEmpty && BottomLeft.IsEmpty;
+    }
 
     RoundRect(Rect rect, Size topLeft, Size topRight, Size bottomRight, Size bottomLeft, bool preclamped)
     {
@@ -64,8 +69,10 @@ public readonly struct RoundRect : IEquatable<RoundRect>
         return new RoundRect(Rect.Inflate(d), Grow(TopLeft, d), Grow(TopRight, d), Grow(BottomRight, d), Grow(BottomLeft, d));
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public bool Equals(RoundRect o) => Rect == o.Rect && TopLeft == o.TopLeft && TopRight == o.TopRight &&
                                        BottomRight == o.BottomRight && BottomLeft == o.BottomLeft;
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public override bool Equals(object? obj) => obj is RoundRect r && Equals(r);
     public override int GetHashCode() => HashCodeCompat.Combine(Rect.GetHashCode(), TopLeft.GetHashCode(), BottomRight.GetHashCode());
 }

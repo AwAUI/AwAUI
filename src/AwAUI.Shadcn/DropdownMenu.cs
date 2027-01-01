@@ -211,7 +211,7 @@ public sealed partial class DropdownMenuLabel : Component
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
     protected override Node Build() => TabsParts.Style(new UI.Text { Children = Children ?? [] },
-            "dropdown-menu-label", "px-1.5 py-1 text-xs font-medium text-muted-foreground" + (Inset ? " pl-8" : ""), Class,
+            "dropdown-menu-label", (Inset ? "ps-8 pe-1.5" : "px-1.5") + " py-1 text-xs font-medium text-muted-foreground", Class,
             Inset ? WithInset(Rest) : Rest);
 
     static AttributeDictionary WithInset(AttributeDictionary? rest)
@@ -236,7 +236,7 @@ public sealed partial class DropdownMenuShortcut : Component
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
     protected override Node Build() => TabsParts.Style(new Span { Children = Children ?? [] },
-        "dropdown-menu-shortcut", "ml-auto text-xs tracking-widest text-muted-foreground", Class, Rest);
+        "dropdown-menu-shortcut", "ms-auto text-xs tracking-widest text-muted-foreground", Class, Rest);
 }
 
 internal static class DropdownMenuParts
@@ -389,14 +389,16 @@ internal static class DropdownMenuParts
     }
 
     internal static UIButton ItemButton(string slot, bool disabled, bool inset, string? classes,
-        AttributeDictionary? rest, NodeList? children, bool destructive = false, bool openHighlight = false)
+        AttributeDictionary? rest, NodeList? children, bool destructive = false, bool openHighlight = false, bool hasIndicator = false)
     {
+        string padding = hasIndicator
+            ? (inset ? "ps-8 pe-8" : "ps-1.5 pe-8")
+            : (inset ? "ps-8 pe-1.5" : "px-1.5");
         var button = TabsParts.Style(new UIButton { Role = Role.MenuItem, TabIndex = -1, Disabled = disabled,
             Children = new NodeList(children) }, slot,
-            "relative flex w-full cursor-default items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-1 text-left text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 data-[disabled]:pointer-events-none data-[disabled]:opacity-50 " +
+            "relative flex w-full cursor-default items-center gap-1.5 rounded-md border-0 bg-transparent " + padding + " py-1 text-start text-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground disabled:pointer-events-none disabled:opacity-50 data-[disabled]:pointer-events-none data-[disabled]:opacity-50 " +
             "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground " +
             "data-[variant=destructive]:text-destructive data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-destructive dark:data-[variant=destructive]:focus:bg-destructive/20 data-[variant=destructive]:*:[svg]:text-destructive!" +
-            (inset ? " data-[inset]:pl-8" : "") +
             (openHighlight ? " data-[state=open]:bg-accent data-[state=open]:text-accent-foreground" : ""), classes, rest);
         button.Attributes["type"] = "button";
         button.Attributes["data-variant"] = destructive ? "destructive" : "default";
@@ -412,11 +414,10 @@ internal static class DropdownMenuParts
         AttributeDictionary? rest, NodeList? children, Action<PointerEvent>? select, string? role = null,
         bool? selected = null, bool destructive = false, bool indeterminate = false)
     {
-        var button = ItemButton(slot, disabled, inset, classes, rest, children, destructive);
+        var button = ItemButton(slot, disabled, inset, classes, rest, children, destructive, hasIndicator: selected is not null);
         if (role is not null) button.Attributes["role"] = role;
         if (selected is { } isSelected)
         {
-            button.Class = Tailwind.TailwindMerge.Cn(button.Class.Text, "pr-8 rtl:pl-8 rtl:pr-1.5");
             button.Attributes["aria-checked"] = indeterminate ? "mixed" : TabsParts.Bool(isSelected);
             button.Attributes["data-state"] = indeterminate ? "indeterminate" : isSelected ? "checked" : "unchecked";
             button.Children.Add(new Span

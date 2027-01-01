@@ -84,7 +84,7 @@ internal sealed class FrameEncoder : IDisposable
         if (_fastPipeline == GpuPipelineKind.QuadSolid && mainLoad == GpuLoadAction.Clear
             && commands is ISolidFrameEncoder encoder
             && GetSingleSolidDraw(graph, mainTexture.Size) is { } draw
-            && encoder.TryEncodeSolidFrame(mainTexture, draw.Coverage.Texture ?? _placeholder!, clear, graph.Instances, out int bytes))
+            && encoder.TryEncodeSolidFrame(mainTexture, draw.Coverage.Texture ?? _placeholder!, clear, graph.Instances, graph.TextRows, out int bytes))
         {
             DrawCalls = RenderPasses = 1;
             UploadBytes = uploaded + bytes;

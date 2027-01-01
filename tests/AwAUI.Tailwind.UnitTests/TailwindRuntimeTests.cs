@@ -47,6 +47,182 @@ public class TailwindRuntimeTests
     }
 
     [Fact]
+    public void Invalid_lookup_checks_only_reported_names_without_allocating_or_altering_history()
+    {
+        using var enabled = RuntimeEnabled();
+        var runtime = new TailwindRuntime(Entry, null, Options());
+        Assert.Throws<ArgumentNullException>(() => runtime.IsInvalidCandidate(null!));
+        Assert.False(runtime.TryAddCandidates(["unknown-a"]));
+        Assert.False(runtime.IsInvalidCandidate("unknown-a"));
+        int events = 0;
+        runtime.InvalidCandidate += (rt, c) => { Assert.True(rt.IsInvalidCandidate(c)); events++; };
+        runtime.AddCandidates(["unknown-a", "p-4", "unknown-b", "unknown-a"]);
+        var snapshot = runtime.InvalidCandidates;
+        runtime.AddCandidates(["unknown-c"]);
+        Assert.False(runtime.IsInvalidCandidate("UNKNOWN-A"));
+        Assert.False(runtime.IsInvalidCandidate("p-4"));
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        int hits = 0;
+        for (int i = 0; i < 1000; i++)
+            if (runtime.IsInvalidCandidate("unknown-a") && !runtime.IsInvalidCandidate("unknown-d")) hits++;
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(0, bytes);
+        Assert.Equal(1000, hits);
+        Assert.Equal(3, events);
+        Assert.Equal(new[] { "unknown-a", "unknown-b" }, snapshot);
+        Assert.Equal(new[] { "unknown-a", "unknown-b", "unknown-c" }, runtime.InvalidCandidates);
+    }
+
+    [Fact]
+    public void Deferred_bindings_retain_immutable_versions_and_share_one_materialization()
+    {
+        using var enabled = RuntimeEnabled();
+        var runtime = new TailwindRuntime(Entry, ["grid", "p-2"], Options());
+        var snapshots = new List<(Lazy<string> Text, int Offset)>();
+        var expected = new List<string>();
+        using var token = runtime.BindDeferred((text, offset) =>
+        {
+            Assert.False(text.IsValueCreated);
+            Assert.Equal(runtime.Recompose().Length, runtime.CssLength);
+            snapshots.Add((text, offset));
+            expected.Add(runtime.Recompose());
+        });
+        Assert.Equal(0, snapshots[0].Offset);
+        runtime.AddCandidates(["mt-1", "shadow-md", "animate-spin"]);
+        runtime.UpdateCandidates(["hover:w-8"], ["grid", "p-2"]);
+        runtime.RemovedCandidateCacheSize = 0;
+        runtime.AddCandidates(["p-2", "grid"]);
+        Assert.Equal(4, snapshots.Count);
+        Assert.All(snapshots, x => Assert.False(x.Text.IsValueCreated));
+        Parallel.For(0, 100, i => Assert.Same(runtime.Css, snapshots[^1].Text.Value));
+        for (int i = snapshots.Count - 1; i >= 0; i--)
+        {
+            Assert.Equal(expected[i], snapshots[i].Text.Value);
+            if (i > 0) Assert.True(expected[i].AsSpan(0, snapshots[i].Offset).SequenceEqual(expected[i - 1].AsSpan(0, snapshots[i].Offset)));
+        }
+        token.Dispose();
+        runtime.AddCandidates(["italic"]);
+        Assert.Equal(4, snapshots.Count);
+    }
+
+    [Fact]
+    public void Lazy_css_and_immediate_bindings_keep_reference_identity_and_error_behavior()
+    {
+        using var enabled = RuntimeEnabled();
+        var r = new TailwindRuntime("@tailwind utilities;");
+        Assert.Throws<ArgumentNullException>(() => r.BindDeferred(null!));
+        Assert.Throws<InvalidOperationException>(() => r.BindDeferred((_, _) => throw new InvalidOperationException()));
+        string? direct = null;
+        using var immediate = r.BindIncremental((text, _) => direct = text);
+        using var lazy = r.BindDeferred((snapshot, _) => Assert.Same(direct, snapshot.Value));
+        r.AddCandidates(["grid"]);
+        string grid = r.Css;
+        Assert.Same(grid, direct);
+        Assert.False(r.AddCandidates(["grid"]));
+        Assert.Same(grid, r.Css);
+        r.RemoveCandidates(["grid"]);
+        Assert.Equal(r.Recompose(), r.Css);
+        Assert.Contains(".grid", grid);
+    }
+
+    [Theory]
+    [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(128)]
+    public void Reversed_batch_restores_original_slots_and_mixes_new_rules(int count)
+    {
+        using var enabled = RuntimeEnabled();
+        const string css = Entry + " @utility paired { padding: 1px; } @utility paired { margin: 2px; }";
+        string[] names = ["paired", ..Enumerable.Range(0, count - 1).Select(i => $"hover:mt-[{i}px]")];
+        var r = new TailwindRuntime(css, ["animate-spin", "p-2", "shadow-xs", "grid", ..names], Options());
+        var expected = new TailwindRuntime(css, ["animate-spin", "p-2", "shadow-xs", "grid", ..names], Options());
+        string original = r.Css;
+        Assert.True(r.RemoveCandidates(names));
+        Assert.True(r.AddCandidates(names.Reverse()));
+        Assert.Equal(original, r.Css);
+        Assert.True(r.RemoveCandidates([..names, "grid"]));
+        expected.RemoveCandidates(["grid", "p-2"]);
+        expected.AddCandidates(["focus:w-[317px]", "text-blue-500"]);
+        string before = r.Css;
+        Assert.True(r.UpdateCandidates(["focus:w-[317px]", ..names.Reverse(), "paired", "text-blue-500"], ["p-2"]));
+        Assert.Equal(expected.Css, r.Css);
+        Assert.Equal(r.Recompose(), r.Css);
+        Assert.True(before.AsSpan(0, r.LastChangeOffset).SequenceEqual(r.Css.AsSpan(0, r.LastChangeOffset)));
+        Assert.True(r.AddCandidates(["grid"]));
+        Assert.Equal(r.Recompose(), r.Css);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(3)]
+    [InlineData(1024)]
+    public void Frame_delta_matches_two_operations_but_publishes_only_once(int capacity)
+    {
+        using var _ = RuntimeEnabled();
+        var runtime = new TailwindRuntime(Entry, ["p-2", "shadow-xs", "animate-spin"], Options()) { RemovedCandidateCacheSize = capacity };
+        var expected = new TailwindRuntime(Entry, ["p-2", "shadow-xs", "animate-spin"], Options()) { RemovedCandidateCacheSize = capacity };
+        int changes = 0, offsets = 0, reports = 0;
+        runtime.Changed += r => { changes++; Assert.Equal(expected.Css, r.Css); };
+        runtime.ChangedFrom += (r, offset) => { offsets++; Assert.Equal(r.LastChangeOffset, offset); };
+        runtime.InvalidCandidate += (_, _) => reports++;
+        string[] removed = ["p-2", "shadow-xs", "animate-spin", "p-2"];
+        string[] added = ["hover:p-4", "m-2", "ring-2", "bad-utility", "bad-utility"];
+        for (int i = 0; i < 12; i++)
+        {
+            string before = runtime.Css;
+            expected.RemoveCandidates(removed);
+            expected.AddCandidates(added);
+            Assert.True(runtime.UpdateCandidates(added, removed));
+            Assert.Equal(i + 1, changes);
+            Assert.Equal(changes, offsets);
+            Assert.Equal(expected.Css, runtime.Css);
+            Assert.Equal(runtime.Recompose(), runtime.Css);
+            Assert.True(before.AsSpan(0, runtime.LastChangeOffset).SequenceEqual(runtime.Css.AsSpan(0, runtime.LastChangeOffset)));
+            // 新增优先：同一批同时出现的不撤回，不发事件。
+            string current = runtime.Css;
+            Assert.False(runtime.UpdateCandidates(added, added));
+            Assert.Same(current, runtime.Css);
+            (added, removed) = (removed, added);
+        }
+        Assert.Equal(1, reports);
+        Assert.False(runtime.UpdateCandidates(["another-fake"], [], reportInvalid: false));
+        Assert.Equal(new[] { "bad-utility" }, runtime.InvalidCandidates);
+    }
+
+    [Fact]
+    public void A_throwing_batch_iterator_does_not_publish_partial_edits()
+    {
+        using var _ = RuntimeEnabled();
+        var runtime = new TailwindRuntime(Entry, ["p-4"], Options());
+        string css = runtime.Css;
+        static IEnumerable<string> Fails()
+        {
+            yield return "bad-utility";
+            yield return "text-red-500";
+            throw new InvalidOperationException();
+        }
+        Assert.Throws<InvalidOperationException>(() => runtime.UpdateCandidates(Fails(), ["p-4"]));
+        Assert.Same(css, runtime.Css);
+        Assert.Equal(css, runtime.Recompose());
+        Assert.Empty(runtime.InvalidCandidates);
+        Assert.False(runtime.AddCandidates(["p-4"]));
+    }
+
+    [Fact]
+    public void Repeating_active_arrays_does_not_allocate_or_publish()
+    {
+        using var _ = RuntimeEnabled();
+        string[] names = ["m-1", "text-green-500", "w-[15px]", "m-1"];
+        var runtime = new TailwindRuntime(Entry, names, Options());
+        string before = runtime.Css;
+        Assert.False(runtime.AddCandidates(names));
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++) runtime.AddCandidates(names);
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - start < 1024);
+        Assert.Same(before, runtime.Css);
+    }
+
+    [Fact]
     public void Baseline_candidates_are_part_of_the_stylesheet()
     {
         using var _ = RuntimeEnabled();
@@ -185,6 +361,118 @@ public class TailwindRuntimeTests
         Assert.True(runtime.AddCandidates(new[] { "m-2" }));
         Assert.Equal(before, runtime.Css);
         Assert.Equal(runtime.Recompose(), runtime.Css);
+    }
+
+    [Fact]
+    public void Inline_sources_keep_legacy_insertion_order_unless_bounded_history_is_requested()
+    {
+        using var _ = RuntimeEnabled();
+        const string css = "@import \"tailwindcss/utilities.css\"; @source inline(\"fixed\");";
+        var legacy = new TailwindRuntime(css, ["relative"]);
+        var bounded = new TailwindRuntime(css, ["relative"]) { RemovedCandidateCacheSize = 0 };
+        foreach (var name in new[] { "absolute", "sticky", "static", "grid", "flex" })
+        {
+            legacy.AddCandidates([name]);
+            bounded.AddCandidates([name]);
+        }
+        // 旧版本把固定基线的 fixed 也计入下标；该顺序会影响同时声明 grid、flex 的元素。
+        Assert.True(legacy.Css.IndexOf(".grid {", StringComparison.Ordinal) < legacy.Css.IndexOf(".flex {", StringComparison.Ordinal));
+        Assert.True(bounded.Css.IndexOf(".flex {", StringComparison.Ordinal) < bounded.Css.IndexOf(".grid {", StringComparison.Ordinal));
+        string before = bounded.Css;
+        bounded.RemoveCandidates(["flex", "static"]);
+        bounded.AddCandidates(["static", "flex"]);
+        Assert.Equal(before, bounded.Css);
+        Assert.False(bounded.AddCandidates(["fixed"]));
+        Assert.False(bounded.RemoveCandidates(["fixed"]));
+    }
+
+    [Fact]
+    public void Lowering_history_limit_compacts_without_changing_text_or_reloading_the_entry()
+    {
+        using var _ = RuntimeEnabled();
+        var resolver = new CountingResolver();
+        var options = Options();
+        options.Resolver = resolver;
+        string[] classes = ["shadow-xs", "animate-spin", "text-blue-500", "w-10", "w-2", "hover:w-2"];
+        var runtime = new TailwindRuntime(Entry + "@import './theme.css';", classes, options);
+        Assert.Equal(int.MaxValue, runtime.RemovedCandidateCacheSize);
+        Assert.Throws<ArgumentOutOfRangeException>(() => runtime.RemovedCandidateCacheSize = -1);
+        string before = runtime.Css;
+        Assert.False(runtime.RemoveCandidates(["flex"])); // @source inline 在固定基线里
+        int changes = 0, invalid = 0;
+        runtime.ChangedFrom += (_, _) => changes++;
+        runtime.InvalidCandidate += (_, _) => invalid++;
+        Assert.False(runtime.AddCandidates(["not-a-class"]));
+        Assert.True(runtime.RemoveCandidates(classes));
+        string empty = runtime.Css;
+        int offset = runtime.LastChangeOffset;
+        runtime.RemovedCandidateCacheSize = 0;
+        Assert.Same(empty, runtime.Css);
+        Assert.Equal(runtime.Css, runtime.Recompose());
+        Assert.Equal(offset, runtime.LastChangeOffset);
+        Assert.Equal(1, changes);
+        Assert.False(runtime.RemoveCandidates(classes));
+        Assert.False(runtime.AddCandidates(["not-a-class", "flex"]));
+        Assert.Equal(1, invalid);
+        Assert.True(runtime.AddCandidates(["w-10", "animate-spin", "hover:w-2"]));
+        Assert.True(runtime.AddCandidates(classes));
+        Assert.Equal(before, runtime.Css);
+        Assert.Equal(1, Occurrences(runtime.Css, "@property --tw-ring-shadow "));
+        Assert.Equal(1, Occurrences(runtime.Css, "@keyframes spin"));
+        Assert.Equal(1, Occurrences(runtime.Css, "--color-blue-500:"));
+        Assert.Equal(1, resolver.Calls);
+    }
+
+    sealed class CountingResolver : StylesheetResolver
+    {
+        public int Calls;
+        public override ResolvedStylesheet Resolve(string id, string? baseDirectory)
+        {
+            Calls++;
+            return new ResolvedStylesheet("@source inline(\"flex\");");
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public void Bounded_history_matches_retaining_all_rules_across_mixed_updates(int limit)
+    {
+        using var _ = RuntimeEnabled();
+        const string css = Entry + "@utility paired { margin: 1px; } @utility paired { padding: 2px; }";
+        var bounded = new TailwindRuntime(css, ["p-4", "w-2"], Options()) { RemovedCandidateCacheSize = limit };
+        var reference = new TailwindRuntime(css, ["p-4", "w-2"], Options()) { RemovedCandidateCacheSize = int.MaxValue };
+        string[] pool = ["p-4", "m-1", "w-2", "w-12", "w-[02px]", "w-[2px]", "hover:w-2", "shadow-sm", "paired",
+            "md:text-lg", "focus:underline", "hover:bg-blue-500", "data-[state=open]:p-2", "[&>p]:text-sm",
+            "animate-spin", "animate-pulse", "ring-2", "mt-2", "bg-red-500", "not-a-class", "", "--spacing"];
+        var random = new Random(718);
+        for (int step = 0; step < 200; step++)
+        {
+            var batch = Enumerable.Range(0, random.Next(1, 9)).Select(_ => pool[random.Next(pool.Length)]).ToArray();
+            if (random.Next(2) == 0) Assert.Equal(reference.AddCandidates(batch), bounded.AddCandidates(batch));
+            else Assert.Equal(reference.RemoveCandidates(batch), bounded.RemoveCandidates(batch));
+            Assert.Equal(reference.LastChangeOffset, bounded.LastChangeOffset);
+            Assert.Equal(reference.Css, bounded.Css);
+            Assert.Equal(bounded.Css, bounded.Recompose());
+        }
+        Assert.Equal(reference.InvalidCandidates, bounded.InvalidCandidates);
+    }
+
+    [Fact]
+    public void Default_history_compaction_keeps_active_rules_and_orders_recompiled_candidates()
+    {
+        using var _ = RuntimeEnabled();
+        var runtime = new TailwindRuntime(Entry, ["w-4", "md:w-3"], Options());
+        Assert.Equal(1024, runtime.RemovedCandidateCacheSize);
+        var batch = Enumerable.Range(0, 1100).Select(i => $"w-[{i}px]").ToArray();
+        string before = runtime.Css;
+        Assert.True(runtime.AddCandidates(batch));
+        string all = runtime.Css;
+        Assert.True(runtime.RemoveCandidates(batch));
+        Assert.Equal(before, runtime.Css);
+        Assert.True(runtime.AddCandidates(batch.Reverse()));
+        Assert.Equal(all, runtime.Css);
+        Assert.Equal(runtime.Css, runtime.Recompose());
     }
 
     [Fact]

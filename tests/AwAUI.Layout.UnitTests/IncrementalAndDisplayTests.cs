@@ -5,6 +5,36 @@ namespace AwAUI.Layout.UnitTests;
 /// <summary>display:none/contents、缓存与增量重排、像素对齐、滚动尺寸。</summary>
 public class IncrementalAndDisplayTests
 {
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(8f)]
+    public void Committed_block_width_matches_full_relayout_and_rejects_overflow(float height)
+    {
+        var bar = N(Block with { Width = 14, Height = 6 });
+        var track = N(Block with { Width = 100, Height = height }, bar);
+        var root = N(Block with { Padding = new(0.4f) }, track);
+        var engine = Run(root, 160, 120);
+        LayoutEngine.RoundToPixels(root, 1.5f);
+        LayoutStyle? owned = null;
+        foreach (float w in new[] { 58.4f, 0f, 99.9f, 124f })
+        {
+            var style = bar.Style;
+            Assert.True(bar.SetDynamicBox(ref owned, w, style.Height, style.MinWidth, style.MinHeight,
+                style.MaxWidth, style.MaxHeight, style.Inset, markDirty: false));
+            bool fast = LayoutEngine.TryCommitBlockWidth(bar, 1.5f);
+            Assert.Equal(w <= 100, fast);
+            if (!fast) { bar.MarkDirty(); engine.Compute(root, new Size(160, 120)); LayoutEngine.RoundToPixels(root, 1.5f); }
+            var expected = N(Block with { Width = w, Height = 6 });
+            var parent = N(track.Style, expected);
+            var reference = N(root.Style, parent);
+            Run(reference, 160, 120);
+            LayoutEngine.RoundToPixels(reference, 1.5f);
+            Assert.Equal(expected.SnappedBorderBox, bar.SnappedBorderBox);
+            Assert.Equal(expected.ScrollSize, bar.ScrollSize);
+            Assert.Equal(parent.ScrollSize, track.ScrollSize);
+        }
+    }
+
     [Fact]
     public void Display_none_subtree_produces_zero_boxes_and_is_skipped()
     {

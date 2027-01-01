@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using AwAUI.Svg.Xml;
 
 namespace AwAUI.Svg.Model;
@@ -60,6 +61,7 @@ internal sealed class SvgNode
         Children.Add(child);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public string? Attr(string name) => Xml.GetAttribute(name);
 
     /// <summary>href 或 xlink:href（SVG 2 中前者优先）。</summary>

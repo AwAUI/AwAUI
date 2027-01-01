@@ -595,7 +595,7 @@ public sealed partial class Toaster : Component
 internal sealed partial class ToastRow : Component
 {
     const string ToastBase =
-        "group pointer-events-auto relative flex w-full items-start gap-3 overflow-hidden rounded-md border bg-popover p-4 " +
+        "group pointer-events-auto relative flex w-full items-start gap-3 overflow-hidden rounded-md border bg-popover py-4 ps-4 " +
         "text-popover-foreground shadow-lg transition-[transform,opacity] duration-200 ease-out motion-reduce:animate-none! motion-reduce:transition-none " +
         "data-[variant=error]:border-destructive/50";
 
@@ -659,7 +659,7 @@ internal sealed partial class ToastRow : Component
             ToastBase,
             RichColors ? RichColorsClasses : null,
             swiping ? "transition-none" : null,
-            showClose ? "pr-10" : "pr-4");
+            showClose ? "pe-10" : "pe-4");
         var root = new Div { Class = classes, Style = StackStyle(_liveSwipeX) };
         root.Attributes["data-slot"] = "sonner-toast";
         root.Attributes["data-variant"] = VariantName(options.Variant);

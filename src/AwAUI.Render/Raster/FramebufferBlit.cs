@@ -5,7 +5,7 @@ namespace AwAUI.Render.Raster;
 
 /// <summary>
 /// 在目标位图内搬移一块像素（design/18「滚动：位块搬移已有像素 + 重画新露出的条带」）。
-/// 源与目的可以重叠：行内用 <see cref="Span{T}.CopyTo(Span{T})"/>（memmove 语义），行间按位移方向选择自顶向下 / 自底向上，
+/// 源与目的可以重叠：行内用 <see cref="FramebufferMemory.Move"/>（memmove 语义），行间按位移方向选择自顶向下 / 自底向上，
 /// 所以任意方向、任意重叠都正确，不需要临时缓冲。
 /// </summary>
 internal static class FramebufferBlit
@@ -33,18 +33,18 @@ internal static class FramebufferBlit
             // 整行连续且右侧未滚动部分将被完全重画，一次 memmove 处理重叠区域。
             int bytes = target.RowBytes * source.Height;
             var origin = (byte*)target.Address;
-            new ReadOnlySpan<byte>(origin + (long)source.Y * target.RowBytes, bytes)
-                .CopyTo(new Span<byte>(origin + (long)dest.Y * target.RowBytes, bytes));
+            FramebufferMemory.Move(new ReadOnlySpan<byte>(origin + (long)source.Y * target.RowBytes, bytes),
+                new Span<byte>(origin + (long)dest.Y * target.RowBytes, bytes));
         }
         else if (dy < 0)
         {
             for (int y = source.Y; y < source.Bottom; y++)
-                target.GetRow(y).Slice(source.X * 4, width).CopyTo(target.GetRow(y + dy).Slice((source.X + dx) * 4, width));
+                FramebufferMemory.Move(target.GetRow(y).Slice(source.X * 4, width), target.GetRow(y + dy).Slice((source.X + dx) * 4, width));
         }
         else
         {
             for (int y = source.Bottom - 1; y >= source.Y; y--)
-                target.GetRow(y).Slice(source.X * 4, width).CopyTo(target.GetRow(y + dy).Slice((source.X + dx) * 4, width));
+                FramebufferMemory.Move(target.GetRow(y).Slice(source.X * 4, width), target.GetRow(y + dy).Slice((source.X + dx) * 4, width));
         }
         target.Invalidate();
         return (long)source.Width * source.Height;

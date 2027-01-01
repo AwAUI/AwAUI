@@ -70,11 +70,81 @@ public class MergeTests
     }
 
     [Fact]
+    public void Multi_argument_hits_skip_temporary_strings_and_arrays()
+    {
+        var flag = ClassValue.When(true, "p-4");
+        ClassValue[] parts = ["px-1", "py-2", flag, "hover:p-0", "p-8"];
+        Assert.Equal("p-4", Cn("px-1", "py-2", "p-4"));
+        Assert.Equal("p-4 hover:p-0", Cn("px-1", "py-2", flag, "hover:p-0"));
+        Assert.Equal("hover:p-0 p-8", Cn(parts));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+        {
+            _ = Cn("px-1", "py-2", "p-4");
+            _ = Cn("px-1", "py-2", flag, "hover:p-0");
+            _ = Cn(parts);
+        }
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 1024);
+    }
+
+    [Fact]
+    public void Segments_keep_full_list_semantics_and_promote_previous_cache_keys()
+    {
+        Assert.Equal("", Cn((ClassValue[])null!));
+        Assert.Equal("", Cn(" \t", "\r\n", "\u00a0"));
+        Assert.Equal("plain p-4", Cn(" \nplain\tp-2\u2003", "p-4\r", "\n"));
+        Assert.Equal("px-3", Cn(null, "", ClassValue.When(false, "p-1"), "px-3"));
+        Assert.Equal("a c", Cn("a", ClassValue.When(false, "b"), "c"));
+        var huge = new string('a', 50_000);
+        Assert.Equal(huge + " p-3", Cn(huge, "px-1", "py-2", "p-3"));
+        var m = new TailwindMerger(new TailwindMergeOptions { Prefix = "tw", CacheSize = 1 });
+        ClassValue[] values = [" tw:-mt-2", "tw:mt-[var(--x-y)]\t", "tw:mt-3", "\n-foo--"];
+        var result = m.MergeSegments(values);
+        Assert.Equal("tw:mt-3 -foo--", result);
+        m.Merge("a");
+        Assert.Same(result, m.MergeSegments(values));
+        m.Merge("b");
+        Assert.Same(result, m.MergeSegments(values));
+    }
+
+    [Fact]
     public void Extended_config_merges_custom_groups()
     {
         var merger = new TailwindMerger(new TailwindMergeOptions().AddClassGroup("scroll-fade", "scroll-fade", "scroll-fade-x", "scroll-fade-y").AddThemeValues("text", "2xs"));
         Assert.Equal("scroll-fade-x", merger.Merge("scroll-fade scroll-fade-x"));
         Assert.Equal("text-2xs", merger.Merge("text-sm text-2xs"));
+    }
+
+    [Fact]
+    public void Extensions_keep_default_and_custom_registration_order()
+    {
+        var options = new TailwindMergeOptions()
+            .AddThemeValues("text", "left", "card-title")
+            .AddClassGroup("display", "absolute", "custom-flex")
+            .AddClassGroup("brand", "brand-a")
+            .AddClassGroup("brand-alt", "brand-b", "accent-a")
+            .AddClassGroup("brand", "brand-b", "brand-c");
+        var merger = new TailwindMerger(options);
+        // text-alignment 和 position 均在对应的扩展点之后注册，必须覆盖早先的同名字面量。
+        Assert.Equal("text-left text-card-title", merger.Merge("text-right text-left text-sm text-card-title"));
+        Assert.Equal("custom-flex absolute", merger.Merge("block custom-flex relative absolute"));
+        Assert.Equal("brand-b brand-c", merger.Merge("brand-a accent-a brand-b brand-c"));
+    }
+
+    [Fact]
+    public void Extensions_are_snapshotted_and_do_not_mutate_the_shared_default_tree()
+    {
+        string[] extra = ["unit-one", "unit-two"];
+        var options = new TailwindMergeOptions().AddClassGroup("unit", extra);
+        extra[0] = "not-a-unit";
+        var first = new TailwindMerger(options);
+        options.AddConflict("p", "unit").AddThemeValues("spacing", "panel-gap");
+        var second = new TailwindMerger(options);
+        const string input = "unit-one unit-two px-4 p-panel-gap";
+        Assert.Equal("unit-two px-4 p-panel-gap", first.Merge(input));
+        Assert.Equal("p-panel-gap", second.Merge(input));
+        Assert.Equal(input, new TailwindMerger(new TailwindMergeOptions { CacheSize = 0 }).Merge(input));
+        Assert.Equal(input, Cn(input));
     }
 
     [Fact]

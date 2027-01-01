@@ -58,6 +58,7 @@ public sealed partial class StyleEngine
 
     void MarkGlobalDirty()
     {
+        _utilityEdit = null; // 尚未编译又发生增删时，原槽位不再有效
         _dirty = true;
         _inputGeneration++;
     }
@@ -173,6 +174,7 @@ public sealed partial class StyleEngine
     {
         if (_batchDepth++ == 0)
         {
+            _inlineSamples = 0;
             _replays?.Clear();
             _hasCache.BatchActive = true;
             _hasCache.Clear();
@@ -249,7 +251,12 @@ public sealed partial class StyleEngine
         if (i < 0) return null;
         var cs = new CascadeStyleSheet(replacement, sheet.Origin);
         ParseDeclarations(cs);
-        if (!TryRebindDeclarations(sheet, cs, out sameFeatures)) MarkGlobalDirty();
+        if (!TryRebindDeclarations(sheet, cs, out sameFeatures))
+        {
+            var edit = PlanUtilityEdit(sheet, cs);
+            MarkGlobalDirty();
+            _utilityEdit = edit;
+        }
         _sheets[i] = cs;
         return cs;
     }
@@ -372,12 +379,25 @@ public sealed partial class StyleEngine
     {
         if (!_dirty) return;
         _dirty = false;
-        _compiledRules.Clear();
-        IndexBuilds++;
-        _index = new SelectorIndex<CompiledRule>();
-        _startingIndex = new SelectorIndex<CompiledRule>();
-        _scopedIndex = new SelectorIndex<CompiledRule>();
-        _startingScopedIndex = new SelectorIndex<CompiledRule>();
+        _inlineVariants = null;
+        if (_utilityEdit is { } edit)
+        {
+            for (int i = 0; i < edit.Removed; i++)
+            {
+                var old = _compiledRules[edit.First + i];
+                _index.RemoveSimpleClass(old.Selectors[0], old);
+            }
+            _compiledRules.RemoveRange(edit.First, edit.Removed);
+        }
+        else
+        {
+            _compiledRules.Clear();
+            IndexBuilds++;
+            _index = new SelectorIndex<CompiledRule>();
+            _startingIndex = new SelectorIndex<CompiledRule>();
+            _scopedIndex = new SelectorIndex<CompiledRule>();
+            _startingScopedIndex = new SelectorIndex<CompiledRule>();
+        }
         ClearScopeRoots();
         _counterStyleRules = null;
         _gates.Clear();
@@ -396,7 +416,7 @@ public sealed partial class StyleEngine
         foreach (var sheet in _sheets)
         {
             var root = _layerRoots[(int)sheet.Origin];
-            sheet.CompiledStart = _compiledRules.Count;
+            sheet.CompiledStart = _utilityEdit?.Cursor ?? _compiledRules.Count;
             CompileRules(sheet.Sheet.Rules, sheet, root, null, null, null, starting: false, registry, has, ref order);
         }
         foreach (var root in _layerRoots) root.AssignRanks();
@@ -407,7 +427,8 @@ public sealed partial class StyleEngine
         _counterStyles = _counterStyleRules is null ? CssCounterStyleRegistry.Predefined : CssCounterStyleRegistry.WithRules(_counterStyleRules);
         registry.Seal();
         _registry = registry;
-        _hasInvalidation = has.Build();
+        if (_utilityEdit == null) _hasInvalidation = has.Build();
+        _utilityEdit = null;
     }
 
     void CompileRules(IReadOnlyList<CssRule> rules, CascadeStyleSheet sheet, LayerNode layer, MediaGate? media, ContainerGate? container, ScopeGate? scope,
@@ -507,6 +528,21 @@ public sealed partial class StyleEngine
                 || HasCommentedDeclaration(sheet.Sheet.Text, rule);
             if (!keepForDevTools) return;
             block ??= PropertyDeclarationBlock.Empty;
+        }
+        if (_utilityEdit is { } edit)
+        {
+            int slot = edit.Cursor++;
+            if (slot >= edit.First && slot < edit.End)
+            {
+                var added = new CompiledRule(rule, selectors, block, sheet, layer, null) { Order = order++ };
+                _compiledRules.Insert(slot, added);
+                _index.AddSimpleClass(selectors[0], added);
+            }
+            else
+            {
+                _compiledRules[slot].RebindContext(sheet, rule, block, layer, media, container, scope, order++);
+            }
+            return;
         }
         var compiled = new CompiledRule(rule, selectors, block, sheet, layer, media) { Order = order++, Container = container, Scope = scope };
         _compiledRules.Add(compiled);
@@ -687,7 +723,42 @@ public sealed partial class StyleEngine
     }
 
     internal bool TryApplySimpleInlineFast(ComputedStyle baseStyle, string inlineText, out ComputedStyle result)
-        => CssInlineStyle.TryApplySimpleFast(baseStyle, inlineText, _inlineDeltaBuilder, out result);
+    {
+        // 大批同构元素（进度条等）重复使用离散尺寸。按基础样式身份和完整声明核验，
+        // 冲突直接替换；小批次不分配表，避免普通页面为动态面板承担常驻成本。
+        if (inlineText.Length > 64 || _batchDepth == 0 || (_inlineVariants is null && ++_inlineSamples < 128))
+            return CssInlineStyle.TryApplySimpleFast(baseStyle, inlineText, _inlineDeltaBuilder, out result);
+
+        var cache = _inlineVariants ??= new InlineVariant[4096];
+        int hash = inlineText.GetHashCode() ^ RuntimeHelpers.GetHashCode(baseStyle);
+        int first = hash & (cache.Length - 1);
+        int index = first;
+        // 有界双散列：高频离散值不因单槽冲突反复构造同一分组。步长为奇数。
+        for (int i = 0; ; i++)
+        {
+            ref var hit = ref cache[index];
+            if (hit.Base is null) break;
+            if (ReferenceEquals(hit.Base, baseStyle) && hit.Text == inlineText)
+            {
+                result = hit.Result!;
+                return true;
+            }
+            if (i == 7) { index = first; break; }
+            index = (index + ((hash >> 16) | 1)) & (cache.Length - 1);
+        }
+        if (!CssInlineStyle.TryApplySimpleFast(baseStyle, inlineText, _inlineDeltaBuilder, out result)) return false;
+        cache[index] = new InlineVariant { Base = baseStyle, Text = inlineText, Result = result };
+        return true;
+    }
+
+    struct InlineVariant
+    {
+        public ComputedStyle? Base, Result;
+        public string? Text;
+    }
+
+    InlineVariant[]? _inlineVariants;
+    int _inlineSamples;
 
     readonly StyleBuilder _inlineDeltaBuilder = new();
 
@@ -834,29 +905,16 @@ public sealed partial class StyleEngine
         }
         var mediaFilter = new MediaFilter(checkMedia: true);
         bool recording = record is not null;
-        if (recording)
+        _index.CollectMatchesUnordered(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out _evaluatedHas);
+        if (startingStyle && _startingIndex.Count > 0)
         {
-            // 记录模式按出现顺序处理：同一规则的多个选择器命中时，特异性相同取先出现的那个（DevTools 的显示保持确定）
-            _index.CollectMatches(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out _evaluatedHas);
-            if (startingStyle && _startingIndex.Count > 0)
-            {
-                int before = _entries.Count;
-                _startingIndex.CollectMatches(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out bool h2);
-                _evaluatedHas |= h2;
-                // 两个索引的出现顺序是同一个全局计数：合并后按出现顺序排序
-                if (_entries.Count > before) _entries.Sort(static (a, b) => a.Value.Order != b.Value.Order ? a.Value.Order.CompareTo(b.Value.Order) : a.Order.CompareTo(b.Order));
-            }
+            _startingIndex.CollectMatchesUnordered(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out bool h2);
+            _evaluatedHas |= h2;
         }
-        else
-        {
-            // 块最终按（层级, 层, 特异性, 近似度, 出现顺序）排序，候选不必先按出现顺序排好
-            _index.CollectMatchesUnordered(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out _evaluatedHas);
-            if (startingStyle && _startingIndex.Count > 0)
-            {
-                _startingIndex.CollectMatchesUnordered(element, _entries, pseudo, _hasCache, bloom, ref mediaFilter, out bool h2);
-                _evaluatedHas |= h2;
-            }
-        }
+        // 局部插入后物理桶顺序不代表 CSS 顺序。DevTools 按本轮规则顺序排列，
+        // 同一规则的多个选择器仍按其原始顺序打破平局。普通匹配最终按级联键排序。
+        if (recording && _entries.Count > 1)
+            _entries.Sort(static (a, b) => a.Value.Order != b.Value.Order ? a.Value.Order.CompareTo(b.Value.Order) : a.Order.CompareTo(b.Order));
         long stamp = ++_matchStamp;
         var entries = CollectionsMarshal.AsSpan(_entries);
         for (int ei = 0; ei < entries.Length; ei++)
@@ -1063,11 +1121,17 @@ public sealed partial class StyleEngine
     /// <summary>为一次解析中命中的规则创建 DevTools 记录（只在记录模式下调用）。</summary>
     static MatchedRule CreateRecord(CompiledRule rule, Specificity specificity, ComplexSelector selector)
     {
-        if (rule.Source is CssStyleRule source && !ReferenceEquals(source.Selectors, rule.Selectors))
+        var current = rule.Source switch
+        {
+            CssStyleRule style => style.Selectors,
+            CssNestedDeclarationsRule nested => nested.Selectors,
+            _ => null,
+        };
+        if (current != null && !ReferenceEquals(current, rule.Selectors))
         {
             var indexed = rule.Selectors.Selectors;
             for (int i = 0; i < indexed.Count; i++)
-                if (ReferenceEquals(indexed[i], selector)) { selector = source.Selectors.Selectors[i]; break; }
+                if (ReferenceEquals(indexed[i], selector)) { selector = current.Selectors[i]; break; }
         }
         var media = new List<MediaQueryList>();
         rule.Media?.CollectChain(media);

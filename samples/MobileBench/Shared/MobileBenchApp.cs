@@ -10,6 +10,7 @@ using AwAUI.Platform;
 using AwAUI.Text;
 using AwAUI.UI;
 using UiText = AwAUI.UI.Text;
+using static AwAUI.Samples.MobileBench.FramePacing;
 
 namespace AwAUI.Samples.MobileBench;
 
@@ -27,14 +28,40 @@ internal sealed class MobileBenchResult
     public double RasterP50Ms { get; init; }
     public double AllocP50Kb { get; init; }
     public double WallFps { get; init; }
+    public double RenderedFps { get; init; }
+    public int Rendered { get; init; }
+    public long TargetDrops { get; init; }
+    public int OverBudget { get; init; }
+    public long MissedTicks { get; init; }
+    public int InvalidIntervals { get; init; }
+    public long StartTickNs { get; init; }
+    public long EndTickNs { get; init; }
+    public double IntervalP50Ms { get; init; }
+    public double IntervalP95Ms { get; init; }
+    public double IntervalP99Ms { get; init; }
+    public double IntervalP999Ms { get; init; }
+    public double IntervalMaxMs { get; init; }
+    public double DriveP95Ms { get; init; }
+    public double WorkP99Ms { get; init; }
+    public double WorkP999Ms { get; init; }
+    public double WorkMaxMs { get; init; }
+    public double[]? WorkSamplesMs { get; init; }
+    public double ScrollDistance { get; init; }
+    public int Gen0Collections { get; init; }
     public double PipelineFps { get; init; }
     public int Commands { get; init; }
 }
 
 internal sealed partial class MobileBenchRunner : IDisposable
 {
-    const int WarmupFrames = 20;
-    const int MeasureFrames = 80;
+    const int FastScrollPhase = 4;
+    readonly int? _onlyPhase;
+    readonly bool _includeSamples;
+    readonly int _warmupFrames;
+    const int LastPhase = 6;
+    readonly int _measureFrames;
+    readonly int _targetHz;
+    readonly FramePacing _pacing;
 
     readonly PlatformBackend _platform;
     readonly RenderBackend _backend;
@@ -49,20 +76,21 @@ internal sealed partial class MobileBenchRunner : IDisposable
 
     UIHost? _host;
     BenchRootComponent? _root;
-    int _phaseIndex; // 0: wait first frame, 1: counter, 2: feed scroll, 3: grid anim, 4: done
+    int _phaseIndex;
     int _phaseFrame;
     bool _firstFrameRecorded;
     double _firstFrameColdMs;
     HostFrameStatistics _firstFrameStats;
     long _allocBeforeFrame;
     long _measureStartTimestamp;
-    readonly List<double> _totalSamples = new(MeasureFrames);
-    readonly List<double> _buildSamples = new(MeasureFrames);
-    readonly List<double> _styleSamples = new(MeasureFrames);
-    readonly List<double> _layoutSamples = new(MeasureFrames);
-    readonly List<double> _paintSamples = new(MeasureFrames);
-    readonly List<double> _rasterSamples = new(MeasureFrames);
-    readonly List<double> _allocSamplesKb = new(MeasureFrames);
+    long _dropsAtStart;
+    int _gen0AtStart;
+    double _driveMs;
+    Element? _feed;
+    double _lastOffset;
+    double _scrollDistance;
+    readonly List<double> _totalSamples, _buildSamples, _styleSamples, _layoutSamples, _paintSamples,
+        _rasterSamples, _allocSamplesKb, _driveSamples, _workSamples;
     int _lastCommands;
     bool _disposed;
 
@@ -73,7 +101,12 @@ internal sealed partial class MobileBenchRunner : IDisposable
         string platformLabel,
         string requestedBackend,
         Action<string> log,
-        Action<string>? onCompleteJson = null)
+        Action<string>? onCompleteJson = null,
+        int targetHz = 60,
+        int measureFrames = 80,
+        bool fastOnly = false,
+        bool counterOnly = false,
+        bool includeSamples = false)
     {
         _platform = platform;
         _backend = backend;
@@ -84,6 +117,21 @@ internal sealed partial class MobileBenchRunner : IDisposable
         _requestedBackend = requestedBackend;
         _log = log;
         _onCompleteJson = onCompleteJson;
+        _targetHz = Math.Clamp(targetHz, 24, 480);
+        _measureFrames = Math.Clamp(measureFrames, 30, 36000);
+        _onlyPhase = fastOnly ? FastScrollPhase : counterOnly ? 1 : null;
+        _includeSamples = includeSamples;
+        _warmupFrames = _onlyPhase.HasValue ? 120 : 20;
+        _pacing = new(_targetHz, _measureFrames);
+        _totalSamples = new(_measureFrames);
+        _buildSamples = new(_measureFrames);
+        _styleSamples = new(_measureFrames);
+        _layoutSamples = new(_measureFrames);
+        _paintSamples = new(_measureFrames);
+        _rasterSamples = new(_measureFrames);
+        _allocSamplesKb = new(_measureFrames);
+        _driveSamples = new(_measureFrames);
+        _workSamples = new(_measureFrames);
     }
 
     public UIHost Start()
@@ -96,7 +144,7 @@ internal sealed partial class MobileBenchRunner : IDisposable
         _host.FrameCompleted += OnFrameCompleted;
         _allocBeforeFrame = GC.GetAllocatedBytesForCurrentThread();
         _host.RequestFrame();
-        _log($"[AWAUI_MOBILE_BENCH] START platform={_platformLabel} requested={_requestedBackend} actual={_host.BackendName} fonts={_systemFontCount} viewport={_host.Window.ClientSize.Width:F0}x{_host.Window.ClientSize.Height:F0}@{_host.Window.RenderScale:F2}x");
+        _log($"[AWAUI_MOBILE_BENCH] START platform={_platformLabel} requested={_requestedBackend} actual={_host.BackendName} target_hz={_targetHz} frames={_measureFrames} fonts={_systemFontCount} viewport={_host.Window.ClientSize.Width:F0}x{_host.Window.ClientSize.Height:F0}@{_host.Window.RenderScale:F2}x");
         return _host;
     }
 
@@ -118,20 +166,36 @@ internal sealed partial class MobileBenchRunner : IDisposable
             _firstFrameStats = stats;
             _log(FormattableString.Invariant(
                 $"[AWAUI_MOBILE_BENCH] FIRST_FRAME cold_ms={_firstFrameColdMs:F2} backend={host.BackendName} viewport={host.Window.ClientSize.Width:F0}x{host.Window.ClientSize.Height:F0}@{host.Window.RenderScale:F2}x build={stats.BuildMs:F2} style={stats.Pipeline.StyleMs:F2} layout={stats.Pipeline.LayoutMs:F2} paint={stats.Pipeline.PaintMs:F2} raster={stats.RasterMs:F2} total={stats.TotalMs:F2} cmds={stats.Pipeline.CommandCount}"));
-            EnterPhase(1);
+            EnterPhase(_onlyPhase ?? 1);
             return;
         }
 
-        if (_phaseIndex is < 1 or > 3) return;
+        if (_phaseIndex is < 1 or > LastPhase) return;
 
         long allocNow = GC.GetAllocatedBytesForCurrentThread();
         double allocKb = Math.Max(0, allocNow - _allocBeforeFrame) / 1024.0;
 
-        if (_phaseFrame >= WarmupFrames)
+        if (_phaseFrame == _warmupFrames - 1)
         {
-            if (_phaseFrame == WarmupFrames)
-                _measureStartTimestamp = Stopwatch.GetTimestamp();
-
+            _pacing.Begin(stats.Timestamp);
+            _measureStartTimestamp = Stopwatch.GetTimestamp();
+            _dropsAtStart = host.DroppedFrames;
+            _gen0AtStart = GC.CollectionCount(0);
+            _lastOffset = _feed?.ScrollController.OffsetY ?? 0;
+        }
+        else if (_phaseFrame >= _warmupFrames)
+        {
+            // 驱动下一帧的触摸/状态更新发生在 RunFrame 之外，单独计时，避免把输入成本藏掉。
+            double workMs = stats.TotalMs + _driveMs;
+            _pacing.Add(stats.Timestamp, workMs, stats.Rendered);
+            _driveSamples.Add(_driveMs);
+            _workSamples.Add(workMs);
+            if (_feed is not null)
+            {
+                double offset = _feed.ScrollController.OffsetY;
+                _scrollDistance += Math.Abs(offset - _lastOffset);
+                _lastOffset = offset;
+            }
             _totalSamples.Add(stats.TotalMs);
             _buildSamples.Add(stats.BuildMs);
             _styleSamples.Add(stats.Pipeline.StyleMs);
@@ -143,21 +207,28 @@ internal sealed partial class MobileBenchRunner : IDisposable
         }
 
         _phaseFrame++;
-        if (_phaseFrame >= WarmupFrames + MeasureFrames)
+        if (_phaseFrame >= _warmupFrames + _measureFrames)
         {
             FinishCurrentPhase();
-            EnterPhase(_phaseIndex + 1);
+            if (_phaseIndex == 5) SendTouch(host, RawPointerEventType.Cancel, _phaseFrame * 2);
+            EnterPhase(_onlyPhase.HasValue ? LastPhase + 1 : _phaseIndex + 1);
             return;
         }
 
         _allocBeforeFrame = GC.GetAllocatedBytesForCurrentThread();
+        long start = Stopwatch.GetTimestamp();
         DriveCurrentPhaseTick();
+        _driveMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     }
 
     void EnterPhase(int nextPhase)
     {
         _phaseIndex = nextPhase;
         _phaseFrame = 0;
+        _feed = null;
+        _scrollDistance = 0;
+        _driveSamples.Clear();
+        _workSamples.Clear();
         _totalSamples.Clear();
         _buildSamples.Clear();
         _styleSamples.Clear();
@@ -168,7 +239,7 @@ internal sealed partial class MobileBenchRunner : IDisposable
 
         if (_root is null || _host is null) return;
 
-        if (nextPhase <= 3)
+        if (nextPhase <= LastPhase)
         {
             _root.SetScenario(nextPhase, 0);
             _allocBeforeFrame = GC.GetAllocatedBytesForCurrentThread();
@@ -177,7 +248,7 @@ internal sealed partial class MobileBenchRunner : IDisposable
         else
         {
             EmitFinalSummary();
-            _root.ShowSummary(_platformLabel, _host.BackendName, _systemFontCount, _firstFrameColdMs, _results);
+            _root.ShowSummary(_platformLabel, _host.BackendName, _firstFrameColdMs, _targetHz, _results);
             _host.RequestFrame();
         }
     }
@@ -185,34 +256,64 @@ internal sealed partial class MobileBenchRunner : IDisposable
     void DriveCurrentPhaseTick()
     {
         if (_root is null || _host is null) return;
-        if (_phaseIndex == 2)
+        if (_phaseIndex is 2 or FastScrollPhase or 5)
         {
-            // 列表滚动场景：直接驱动滚动容器平滑滚动，不重建 200 张卡片组件
-            var scroller = FindById(_host.Root.RootElement, "bench-feed");
-            if (scroller is not null)
+            _feed ??= FindById(_host.Root.RootElement, "bench-feed")
+                ?? throw new InvalidOperationException("Missing feed scroll container.");
+            var controller = _feed.ScrollController;
+            double maxY = controller.MaxOffset.Y;
+            if (maxY <= 0) throw new InvalidOperationException("Feed does not overflow.");
+            if (_phaseIndex == 5)
             {
-                double maxY = Math.Max(1, scroller.ScrollController.MaxOffset.Y);
-                double nextY = (_phaseFrame * 24.0) % maxY;
-                scroller.ScrollController.JumpTo(0, nextY);
-                _host.RequestFrame();
-                return;
+                if (_phaseFrame == 1)
+                {
+                    controller.JumpTo(0, maxY / 2);
+                    SendTouch(_host, RawPointerEventType.Down, 0);
+                }
+                SendTouch(_host, RawPointerEventType.Move, _phaseFrame * 2 - 1);
+                SendTouch(_host, RawPointerEventType.Move, _phaseFrame * 2);
             }
+            else
+            {
+                double y = (_phaseFrame * (_phaseIndex == 2 ? 24.0 : 120.0)) % (2 * maxY);
+                controller.JumpTo(0, y <= maxY ? y : 2 * maxY - y);
+            }
+            _host.RequestFrame();
+            return;
         }
         _root.SetScenario(_phaseIndex, _phaseFrame);
+    }
+
+    // 每帧两个合成触点采样，往返拖动。走窗口命中测试、手势仲裁和滚动，不模拟平台 JNI/UIKit 的采样成本。
+    void SendTouch(UIHost host, RawPointerEventType type, int sample)
+    {
+        var rect = _feed!.BoundingRect;
+        float phase = Math.Abs(sample % 64 - 32) / 32f;
+        var point = new Point(rect.Center.X, rect.Y + rect.Height * (0.2f + 0.6f * phase));
+        ((IWindowEvents)host).OnPointer(new RawPointerEvent(type, PointerType.Touch, 1, point,
+            type == RawPointerEventType.Move ? PointerButtons.None : PointerButtons.Left,
+            type == RawPointerEventType.Cancel ? PointerButtons.None : PointerButtons.Left,
+            KeyModifiers.None, TimeSpan.FromSeconds((sample + 1) / (2.0 * _targetHz))));
     }
 
     void FinishCurrentPhase()
     {
         double elapsedSec = Math.Max(0.0001, (Stopwatch.GetTimestamp() - _measureStartTimestamp) / (double)Stopwatch.Frequency);
-        double totalP50 = Percentile(_totalSamples, 0.50);
-        double totalP95 = Percentile(_totalSamples, 0.95);
-        double totalP99 = Percentile(_totalSamples, 0.99);
+        int gen0 = GC.CollectionCount(0) - _gen0AtStart;
+        var total = Statistics(_totalSamples);
+        var intervals = _pacing.IntervalStats();
+        // 只在场景结束后复制已有样本，保留排序前的时间顺序，便于跨轮合并长尾。
+        var workSamples = _includeSamples ? _workSamples.ToArray() : null;
+        var work = Statistics(_workSamples);
 
         string name = _phaseIndex switch
         {
             1 => "counter_incremental",
             2 => "feed_scroll_200",
             3 => "grid_anim_60",
+            FastScrollPhase => "feed_fast_200",
+            5 => "feed_touch_200",
+            6 => "grid_bound_60",
             _ => "unknown",
         };
 
@@ -220,23 +321,43 @@ internal sealed partial class MobileBenchRunner : IDisposable
         {
             Scenario = name,
             Frames = _totalSamples.Count,
-            TotalP50Ms = totalP50,
-            TotalP95Ms = totalP95,
-            TotalP99Ms = totalP99,
-            BuildP50Ms = Percentile(_buildSamples, 0.50),
-            StyleP50Ms = Percentile(_styleSamples, 0.50),
-            LayoutP50Ms = Percentile(_layoutSamples, 0.50),
-            PaintP50Ms = Percentile(_paintSamples, 0.50),
-            RasterP50Ms = Percentile(_rasterSamples, 0.50),
-            AllocP50Kb = Percentile(_allocSamplesKb, 0.50),
+            TotalP50Ms = total.P50,
+            TotalP95Ms = total.P95,
+            TotalP99Ms = total.P99,
+            BuildP50Ms = Statistics(_buildSamples).P50,
+            StyleP50Ms = Statistics(_styleSamples).P50,
+            LayoutP50Ms = Statistics(_layoutSamples).P50,
+            PaintP50Ms = Statistics(_paintSamples).P50,
+            RasterP50Ms = Statistics(_rasterSamples).P50,
+            AllocP50Kb = Statistics(_allocSamplesKb).P50,
             WallFps = _totalSamples.Count / elapsedSec,
-            PipelineFps = totalP50 > 0.001 ? 1000.0 / totalP50 : 0,
+            RenderedFps = _pacing.Rendered / elapsedSec,
+            Rendered = _pacing.Rendered,
+            TargetDrops = _host!.DroppedFrames - _dropsAtStart,
+            OverBudget = _pacing.OverBudget,
+            MissedTicks = _pacing.MissedTicks,
+            InvalidIntervals = _pacing.InvalidIntervals,
+            StartTickNs = _pacing.Start.Ticks * 100,
+            EndTickNs = _pacing.End.Ticks * 100,
+            IntervalP50Ms = intervals.P50,
+            IntervalP95Ms = intervals.P95,
+            IntervalP99Ms = intervals.P99,
+            IntervalP999Ms = intervals.P999,
+            IntervalMaxMs = intervals.Max,
+            DriveP95Ms = Statistics(_driveSamples).P95,
+            WorkP99Ms = work.P99,
+            WorkP999Ms = work.P999,
+            WorkMaxMs = work.Max,
+            WorkSamplesMs = workSamples,
+            ScrollDistance = _scrollDistance,
+            Gen0Collections = gen0,
+            PipelineFps = total.P50 > 0.001 ? 1000.0 / total.P50 : 0,
             Commands = _lastCommands,
         };
         _results.Add(res);
 
         _log(FormattableString.Invariant(
-            $"[AWAUI_MOBILE_BENCH] SCENARIO={res.Scenario} frames={res.Frames} p50={res.TotalP50Ms:F2}ms p95={res.TotalP95Ms:F2}ms p99={res.TotalP99Ms:F2}ms build={res.BuildP50Ms:F2} style={res.StyleP50Ms:F2} layout={res.LayoutP50Ms:F2} paint={res.PaintP50Ms:F2} raster={res.RasterP50Ms:F2} alloc_p50={res.AllocP50Kb:F1}KB wall_fps={res.WallFps:F1} pipe_fps={res.PipelineFps:F1} cmds={res.Commands}"));
+            $"[AWAUI_MOBILE_BENCH] SCENARIO={res.Scenario} frames={res.Frames} p50={res.TotalP50Ms:F2}ms p95={res.TotalP95Ms:F2}ms p99={res.TotalP99Ms:F2}ms build={res.BuildP50Ms:F2} style={res.StyleP50Ms:F2} layout={res.LayoutP50Ms:F2} paint={res.PaintP50Ms:F2} raster={res.RasterP50Ms:F2} alloc_p50={res.AllocP50Kb:F1}KB wall_fps={res.WallFps:F1} pipe_fps={res.PipelineFps:F1} cmds={res.Commands} rendered={res.Rendered} target_drops={res.TargetDrops} missed_ticks={res.MissedTicks} over_budget={res.OverBudget} p99_interval={res.IntervalP99Ms:F2}ms scroll_px={res.ScrollDistance:F0}"));
     }
 
     void EmitFinalSummary()
@@ -244,7 +365,7 @@ internal sealed partial class MobileBenchRunner : IDisposable
         if (_host is null) return;
         var sb = new StringBuilder();
         sb.Append('{');
-        sb.Append(FormattableString.Invariant($"\"platform\":\"{_platformLabel}\","));
+        sb.Append(FormattableString.Invariant($"\"platform\":\"{Escape(_platformLabel)}\",\"targetHz\":{_targetHz},\"warmupFrames\":{_warmupFrames},"));
         sb.Append(FormattableString.Invariant($"\"requestedBackend\":\"{_requestedBackend}\","));
         sb.Append(FormattableString.Invariant($"\"actualBackend\":\"{Escape(_host.BackendName)}\","));
         sb.Append(FormattableString.Invariant($"\"systemFonts\":{_systemFontCount},"));
@@ -260,11 +381,29 @@ internal sealed partial class MobileBenchRunner : IDisposable
             if (i > 0) sb.Append(',');
             var r = _results[i];
             sb.Append(FormattableString.Invariant(
-                $"{{\"name\":\"{r.Scenario}\",\"frames\":{r.Frames},\"p50Ms\":{r.TotalP50Ms:F2},\"p95Ms\":{r.TotalP95Ms:F2},\"p99Ms\":{r.TotalP99Ms:F2},\"buildMs\":{r.BuildP50Ms:F2},\"styleMs\":{r.StyleP50Ms:F2},\"layoutMs\":{r.LayoutP50Ms:F2},\"paintMs\":{r.PaintP50Ms:F2},\"rasterMs\":{r.RasterP50Ms:F2},\"allocKb\":{r.AllocP50Kb:F1},\"wallFps\":{r.WallFps:F1},\"pipelineFps\":{r.PipelineFps:F1},\"commands\":{r.Commands}}}"));
+                $"{{\"name\":\"{r.Scenario}\",\"frames\":{r.Frames},\"p50Ms\":{r.TotalP50Ms:F2},\"p95Ms\":{r.TotalP95Ms:F2},\"p99Ms\":{r.TotalP99Ms:F2},\"buildMs\":{r.BuildP50Ms:F2},\"styleMs\":{r.StyleP50Ms:F2},\"layoutMs\":{r.LayoutP50Ms:F2},\"paintMs\":{r.PaintP50Ms:F2},\"rasterMs\":{r.RasterP50Ms:F2},\"allocKb\":{r.AllocP50Kb:F1},\"wallFps\":{r.WallFps:F1},\"pipelineFps\":{r.PipelineFps:F1},\"commands\":{r.Commands},"));
+            sb.Append(FormattableString.Invariant(
+                $"\"rendered\":{r.Rendered},\"renderedFps\":{r.RenderedFps:F2},\"targetDrops\":{r.TargetDrops},\"overBudget\":{r.OverBudget},\"missedTicks\":{r.MissedTicks},\"invalidIntervals\":{r.InvalidIntervals},"));
+            sb.Append(FormattableString.Invariant(
+                $"\"startTickNs\":{r.StartTickNs},\"endTickNs\":{r.EndTickNs},\"intervalP50Ms\":{r.IntervalP50Ms:F3},\"intervalP95Ms\":{r.IntervalP95Ms:F3},\"intervalP99Ms\":{r.IntervalP99Ms:F3},\"intervalMaxMs\":{r.IntervalMaxMs:F3},"));
+            sb.Append(FormattableString.Invariant(
+                $"\"intervalP999Ms\":{r.IntervalP999Ms:F3},\"workP999Ms\":{r.WorkP999Ms:F3},\"workMaxMs\":{r.WorkMaxMs:F3},"));
+            if (r.WorkSamplesMs is { } samples)
+            {
+                sb.Append("\"workSamplesUs\":[");
+                for (int j = 0; j < samples.Length; j++)
+                {
+                    if (j > 0) sb.Append(',');
+                    sb.Append((long)Math.Round(samples[j] * 1000));
+                }
+                sb.Append("],");
+            }
+            sb.Append(FormattableString.Invariant(
+                $"\"driveP95Ms\":{r.DriveP95Ms:F3},\"workP99Ms\":{r.WorkP99Ms:F3},\"scrollPx\":{r.ScrollDistance:F1},\"gen0\":{r.Gen0Collections}}}"));
         }
         sb.Append("]}");
         string json = sb.ToString();
-        _log("[AWAUI_MOBILE_BENCH] DONE " + json);
+        _log(_includeSamples ? "[AWAUI_MOBILE_BENCH] DONE (samples in JSON)" : "[AWAUI_MOBILE_BENCH] DONE " + json);
         _onCompleteJson?.Invoke(json);
     }
 
@@ -281,16 +420,6 @@ internal sealed partial class MobileBenchRunner : IDisposable
     }
 
     static string Escape(string s) => s.Replace("\\", "\\\\").Replace("\"", "\\\"");
-
-    static double Percentile(List<double> values, double p)
-    {
-        if (values.Count == 0) return 0;
-        var sorted = new double[values.Count];
-        values.CopyTo(sorted);
-        Array.Sort(sorted);
-        int index = (int)Math.Clamp(Math.Ceiling(p * sorted.Length) - 1, 0, sorted.Length - 1);
-        return sorted[index];
-    }
 
     public void Dispose()
     {
@@ -373,6 +502,7 @@ internal sealed partial class MobileBenchRunner : IDisposable
         }
         .tile-num { font-size: 14px; font-weight: 700; color: #f8fafc; }
         .tile-bar { height: 6px; background-color: #38bdf8; border-radius: 3px; }
+        .summary { overflow-y: auto; }
         .summary-row {
             background-color: #1e293b;
             border: 1px solid #334155;
@@ -390,28 +520,34 @@ internal sealed partial class MobileBenchRunner : IDisposable
     {
         int _scenario;
         int _tick;
+        readonly State<int> _gridTick = new(0);
         bool _done;
         string _platformLabel = "";
         string _backendName = "";
-        int _fontCount;
+        int _targetHz;
         double _coldMs;
         IReadOnlyList<MobileBenchResult> _summary = Array.Empty<MobileBenchResult>();
 
         public void SetScenario(int scenario, int tick)
         {
+            if (scenario == 6)
+            {
+                _gridTick.Value = tick;
+                if (_scenario == scenario) return;
+            }
             _done = false;
             _scenario = scenario;
             _tick = tick;
             Invalidate();
         }
 
-        public void ShowSummary(string platformLabel, string backendName, int fontCount, double coldMs, IReadOnlyList<MobileBenchResult> results)
+        public void ShowSummary(string platformLabel, string backendName, double coldMs, int targetHz, IReadOnlyList<MobileBenchResult> results)
         {
             _done = true;
             _platformLabel = platformLabel;
             _backendName = backendName;
-            _fontCount = fontCount;
             _coldMs = coldMs;
+            _targetHz = targetHz;
             _summary = results;
             Invalidate();
         }
@@ -422,8 +558,8 @@ internal sealed partial class MobileBenchRunner : IDisposable
             return _scenario switch
             {
                 1 => BuildCounter(),
-                2 => BuildFeed(),
-                3 => BuildGrid(),
+                2 or 4 or 5 => BuildFeed(),
+                3 or 6 => BuildGrid(),
                 _ => new Div
                 {
                     Class = "bench-root",
@@ -521,11 +657,46 @@ internal sealed partial class MobileBenchRunner : IDisposable
             };
         }
 
+        // 和 grid_anim_60 一样的文字、颜色、宽度与节点数，但每帧不再重建 180 个节点、拼接 120 条内联样式。
+        static readonly string[] TileColors = ["background-color: #1e3a5f", "background-color: #1e293b", "background-color: #312e81"];
+        static readonly string[] TileWidths = CreateTileWidths();
+
+        static string[] CreateTileWidths()
+        {
+            var widths = new string[100];
+            for (int i = 0; i < widths.Length; i++)
+                widths[i] = FormattableString.Invariant($"width: {Math.Max(8, i)}%");
+            return widths;
+        }
+
+        Node BoundTile(int index)
+        {
+            int Value() => (_gridTick.Value * 7 + index * 13) % 100;
+            var number = UiText.BindFormatted(Value, FormattableString.Invariant($"'#{index + 1}: '0'%'"), CultureInfo.InvariantCulture);
+            number.Class = "tile-num";
+            return new Div
+            {
+                Class = "tile",
+                BindStyle = () => TileColors[(index + _gridTick.Value) % 3],
+                Children =
+                {
+                    number,
+                    new Div { Class = "tile-bar", BindStyle = () => TileWidths[Value()] },
+                },
+            };
+        }
+
         Node BuildGrid()
         {
+            bool bound = _scenario == 6;
             var tiles = new NodeList(60);
             for (int i = 0; i < 60; i++)
             {
+                if (bound)
+                {
+                    tiles.Add(BoundTile(i));
+                    continue;
+                }
                 int v = (_tick * 7 + i * 13) % 100;
                 string bg = (i + _tick) % 3 == 0 ? "#1e3a5f" : (i + _tick) % 3 == 1 ? "#1e293b" : "#312e81";
                 tiles.Add(new Div
@@ -540,6 +711,10 @@ internal sealed partial class MobileBenchRunner : IDisposable
                 });
             }
 
+            var subtitle = bound
+                ? UiText.BindFormatted(() => _gridTick.Value, "'Tick '0' | 60 animated cards'", CultureInfo.InvariantCulture)
+                : new UiText(FormattableString.Invariant($"Tick {_tick} | 60 animated cards"));
+            subtitle.Class = "subtitle";
             return new Div
             {
                 Class = "bench-root",
@@ -551,7 +726,7 @@ internal sealed partial class MobileBenchRunner : IDisposable
                         Children =
                         {
                             new UiText("AwAUI MobileBench - 60-Tile Grid") { Class = "title" },
-                            new UiText(FormattableString.Invariant($"Tick {_tick} | 60 animated cards")) { Class = "subtitle" },
+                            subtitle,
                         },
                     },
                     new Div { Class = "grid", Children = tiles },
@@ -568,7 +743,7 @@ internal sealed partial class MobileBenchRunner : IDisposable
                 Children =
                 {
                     new UiText(FormattableString.Invariant($"AwAUI MobileBench ({_platformLabel})")) { Class = "title" },
-                    new UiText(FormattableString.Invariant($"Backend: {_backendName} | Fonts: {_fontCount} | Cold 1st: {_coldMs:F1} ms")) { Class = "subtitle" },
+                    new UiText(FormattableString.Invariant($"{_backendName} | Target: {_targetHz} Hz | Cold: {_coldMs:F1} ms")) { Class = "subtitle" },
                 },
             });
 
@@ -582,7 +757,7 @@ internal sealed partial class MobileBenchRunner : IDisposable
                     {
                         new UiText(r.Scenario) { Class = "summary-name" },
                         new UiText(FormattableString.Invariant(
-                            $"P50: {r.TotalP50Ms:F2}ms | P95: {r.TotalP95Ms:F2}ms | Wall: {r.WallFps:F1}fps | Pipe: {r.PipelineFps:F0}fps"))
+                            $"{r.RenderedFps:F1} fps | P99: {r.WorkP99Ms:F2} ms | Missed ticks: {r.MissedTicks}"))
                         { Class = "summary-metrics" },
                         new UiText(FormattableString.Invariant(
                             $"B:{r.BuildP50Ms:F2} S:{r.StyleP50Ms:F2} L:{r.LayoutP50Ms:F2} P:{r.PaintP50Ms:F2} R:{r.RasterP50Ms:F2} ms | Alloc:{r.AllocP50Kb:F1}KB"))
@@ -591,7 +766,7 @@ internal sealed partial class MobileBenchRunner : IDisposable
                 });
             }
 
-            return new Div { Class = "bench-root", Children = rows };
+            return new Div { Class = "bench-root summary", Children = rows };
         }
     }
 }

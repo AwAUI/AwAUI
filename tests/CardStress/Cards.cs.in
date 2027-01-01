@@ -1,0 +1,100 @@
+    private Div? _boundCards;
+    private int _boundSelection;
+
+    // F1 rounds the binary value to tenths, ties to even. Cache the actual
+    // formatted string, not a rounded meter value (the dB band can change first).
+    private string?[]? _widths;
+    private string?[]? _labels;
+    private int[]? _bands;
+
+    private string MeterWidth(float v)
+    {
+        float width = MathF.Max(4f, v * 195f);
+        int index = (int)Math.Round((double)width * 10);
+        return _widths![index] ??= string.Create(CultureInfo.InvariantCulture, $"width: {width:F1}px;");
+    }
+
+    private string ValueLabel(float v)
+    {
+        float percent = v * 100f;
+        double db = 20.0 * Math.Log10(Math.Max(v, 0.001f));
+        int band = (int)Math.Round(db * 10);
+        int index = (int)Math.Round((double)percent * 10) * 8 + (band & 7);
+        if (_bands![index] == band && _labels![index] is { } label) return label;
+        _bands[index] = band;
+        return _labels![index] = string.Create(CultureInfo.InvariantCulture, $"{percent,5:F1}%   {db,+5:F1} dB");
+    }
+
+    private Div BuildCards(int selectedCard)
+    {
+        if (_boundCards != null && selectedCard == _boundSelection) return _boundCards;
+        // Only allocate on entering Grid/Stress. Card values are clamped to [0.02, 0.99].
+        _widths ??= new string?[1951];
+        _labels ??= new string?[1001 * 8];
+        _bands ??= new int[1001 * 8];
+        _boundSelection = selectedCard;
+        var rows = new Div { Key = "card-rows", Class = "card-rows" };
+        for (int r = 0; r < _cards.Length / 4; r++)
+        {
+            var line = new Div { Key = $"crow-{r}", Class = "card-row" };
+            for (int c = 0; c < 4; c++)
+            {
+                int idx = r * 4 + c;
+                var item = _cards[idx];
+                bool selected = selectedCard == idx;
+                line.Children.Add(new Div
+                {
+                    Key = $"card-{idx}",
+                    Class = selected ? "card card-sel" : "card",
+                    OnClick = _ => _selectedCard.Value = idx,
+                    Children =
+                    [
+                        new Div
+                        {
+                            Class = "card-top",
+                            Children =
+                            [
+                                new Div { BindClass = () => { _ = _frameIdx.Value; return item.Active ? "dot dot-on" : "dot dot-off"; } },
+                                new Text(item.Name) { Class = "card-name" },
+                                new Div { Class = "grow" },
+                                new Text(item.Tag) { Class = "card-tag" },
+                            ],
+                        },
+                        new Div
+                        {
+                            Class = "bar-track",
+                            Children =
+                            [
+                                new Div
+                                {
+                                    BindClass = () =>
+                                    {
+                                        _ = _frameIdx.Value;
+                                        return item.Value >= .9f ? "bar-fill m-red" : item.Value >= .7f ? "bar-fill m-amber" : "bar-fill m-green";
+                                    },
+                                    BindStyle = () =>
+                                    {
+                                        _ = _frameIdx.Value;
+                                        return MeterWidth(item.Value);
+                                    },
+                                },
+                            ],
+                        },
+                        new Text
+                        {
+                            BindContent = () => { _ = _frameIdx.Value; return ValueLabel(item.Value); },
+                            Class = "card-val",
+                        },
+                    ],
+                });
+            }
+            rows.Children.Add(line);
+        }
+
+        return _boundCards = new Div
+        {
+            Key = "card-scroll",
+            Class = "card-scroll",
+            Children = [rows],
+        };
+    }

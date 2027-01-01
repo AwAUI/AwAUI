@@ -2324,6 +2324,7 @@ internal sealed partial class RasterContext
         MathF.Max(0, MathF.Min(a1, b1) - MathF.Max(a0, b0));
 
     /// <summary>局部空间包围盒变换到设备空间后是否与当前裁剪范围相交（非有限值保守返回 true）。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     bool IntersectsClip(Rect localBounds)
     {
         if (!localBounds.IsFinite) return true;

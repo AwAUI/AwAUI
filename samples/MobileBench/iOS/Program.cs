@@ -26,8 +26,11 @@ public static class Program
                 platform,
                 backend,
                 fontProvider,
-                platformLabel: "iOS-Simulator-iPhone17",
+                platformLabel: "iOS-" + (Environment.GetEnvironmentVariable("SIMULATOR_MODEL_IDENTIFIER") ?? "device"),
                 requestedBackend: requested,
+                targetHz: int.TryParse(Environment.GetEnvironmentVariable("AWAUI_BENCH_HZ"), out int hz)
+                    ? hz : (int)(platform.WindowScene?.Screen.MaximumFramesPerSecond ?? 60),
+                measureFrames: int.TryParse(Environment.GetEnvironmentVariable("AWAUI_BENCH_FRAMES"), out int frames) ? frames : 360,
                 log: msg => Console.WriteLine(msg),
                 onCompleteJson: json =>
                 {
@@ -49,7 +52,7 @@ public static class Program
     static string ResolveBackend(string[] args)
     {
         string? env = Environment.GetEnvironmentVariable("AWAUI_BENCH_BACKEND");
-        if (!string.IsNullOrWhiteSpace(env)) return env!.Trim().ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(env)) return env.Trim().Equals("software", StringComparison.OrdinalIgnoreCase) ? "software" : "gpu";
         if (args is not null)
         {
             for (int i = 0; i < args.Length; i++)

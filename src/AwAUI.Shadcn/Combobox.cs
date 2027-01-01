@@ -24,7 +24,7 @@ namespace AwAUI.Shadcn;
 public sealed partial class Combobox : Component
 {
     const string InputClass =
-        "h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-1 pr-8 text-base shadow-xs " +
+        "h-9 w-full min-w-0 rounded-md border border-input bg-transparent py-1 ps-3 pe-8 text-base shadow-xs " +
         "transition-[color,box-shadow] outline-none selection:bg-primary selection:text-primary-foreground " +
         "file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground " +
         "placeholder:text-muted-foreground " +
@@ -37,7 +37,7 @@ public sealed partial class Combobox : Component
     const string ChipRemoveClass =
         "inline-flex size-3.5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground outline-none";
     const string ClearButtonClass =
-        "absolute top-1/2 right-7 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-xs text-muted-foreground hover:text-foreground outline-none";
+        "absolute top-1/2 end-7 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-xs text-muted-foreground hover:text-foreground outline-none";
 
     readonly ComboboxScope _scope = new();
     readonly ControllableState<bool> _open = new();
@@ -166,6 +166,7 @@ public sealed partial class Combobox : Component
 
         bool hasSelection = Multiple ? values.Count > 0 : !string.IsNullOrEmpty(value);
         bool showClear = Clearable && !Disabled && hasSelection;
+        var (wrapperClasses, inputClasses) = SplitWrapperAndInputClasses(Class);
 
         var input = TabsParts.Style(new UI.Input
         {
@@ -174,7 +175,7 @@ public sealed partial class Combobox : Component
             Placeholder = Multiple && values.Count > 0 ? "" : Placeholder,
             Disabled = Disabled,
             Ref = inputRef,
-        }, "combobox-input", showClear ? TailwindMerge.Cn(InputClass, "pr-14") : InputClass, Class, Rest);
+        }, "combobox-input", showClear ? TailwindMerge.Cn(InputClass, "pe-14") : InputClass, inputClasses, Rest);
 
         if (Invalid) input.Attributes["aria-invalid"] = "true";
 
@@ -220,7 +221,11 @@ public sealed partial class Combobox : Component
         input.OnKeyDown = EventComposition.Chain(input.OnKeyDown, e => HandleKey(e, open));
 
         var trigger = new PopoverPrimitive.Trigger { AsChild = true, Children = [input] };
-        var triggerWrapper = new Div { Class = "relative w-full" };
+        bool hasChips = Multiple && values.Count > 0;
+        var triggerWrapper = new Div
+        {
+            Class = hasChips ? "relative w-full" : TailwindMerge.Cn("relative w-full", wrapperClasses),
+        };
         triggerWrapper.Attributes["data-slot"] = "combobox-input-wrapper";
         triggerWrapper.Children.Add(trigger);
         if (showClear)
@@ -245,10 +250,10 @@ public sealed partial class Combobox : Component
             triggerWrapper.Children.Add(clearButton);
         }
         triggerWrapper.Children.Add(SelectParts.Glyph(LucideIcons.ChevronsUpDown, "combobox-trigger-icon",
-            "pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-muted-foreground opacity-50"));
+            "pointer-events-none absolute top-1/2 end-2.5 size-4 -translate-y-1/2 text-muted-foreground opacity-50"));
 
         Node triggerNode = triggerWrapper;
-        if (Multiple && values.Count > 0)
+        if (hasChips)
         {
             var chips = new Div { Class = "mb-1.5 flex flex-wrap items-center gap-1" };
             chips.Attributes["data-slot"] = "combobox-chips";
@@ -284,7 +289,11 @@ public sealed partial class Combobox : Component
                 chip.Attributes["data-value"] = itemVal;
                 chips.Children.Add(chip);
             }
-            var host = new Div { Class = "flex w-full flex-col", Children = [chips, triggerWrapper] };
+            var host = new Div
+            {
+                Class = TailwindMerge.Cn("flex w-full flex-col", wrapperClasses),
+                Children = [chips, triggerWrapper],
+            };
             host.Attributes["data-slot"] = "combobox-multi-wrapper";
             triggerNode = host;
         }
@@ -306,6 +315,50 @@ public sealed partial class Combobox : Component
             OnOpenChange = next => { if (!next || !Disabled) _open.Set(next); },
             Children = [Context.Provide(_scope, Context.Provide(new ComboboxTreeRevision(_scope.TreeVersion), new Fragment { Children = [triggerNode, popup] }))],
         };
+    }
+
+    internal static (string? Wrapper, string? Input) SplitWrapperAndInputClasses(string? classList)
+    {
+        if (string.IsNullOrWhiteSpace(classList)) return (null, null);
+        StringBuilder? wrapper = null;
+        StringBuilder? input = null;
+        foreach (var token in classList.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string bare = token.LastIndexOf(':') is int idx and >= 0 ? token.Substring(idx + 1) : token;
+            bool isWrapper = bare is "flex-1" or "flex-auto" or "flex-initial" or "flex-none" or "grow" or "shrink" or "shrink-0"
+                || bare.StartsWith("w-", StringComparison.Ordinal)
+                || bare.StartsWith("min-w-", StringComparison.Ordinal)
+                || bare.StartsWith("max-w-", StringComparison.Ordinal)
+                || bare.StartsWith("grow-", StringComparison.Ordinal)
+                || bare.StartsWith("shrink-", StringComparison.Ordinal)
+                || bare.StartsWith("basis-", StringComparison.Ordinal)
+                || bare.StartsWith("self-", StringComparison.Ordinal)
+                || bare.StartsWith("justify-self-", StringComparison.Ordinal)
+                || bare.StartsWith("col-", StringComparison.Ordinal)
+                || bare.StartsWith("row-", StringComparison.Ordinal)
+                || bare.StartsWith("m-", StringComparison.Ordinal)
+                || bare.StartsWith("mx-", StringComparison.Ordinal)
+                || bare.StartsWith("my-", StringComparison.Ordinal)
+                || bare.StartsWith("mt-", StringComparison.Ordinal)
+                || bare.StartsWith("mr-", StringComparison.Ordinal)
+                || bare.StartsWith("mb-", StringComparison.Ordinal)
+                || bare.StartsWith("ml-", StringComparison.Ordinal)
+                || bare.StartsWith("ms-", StringComparison.Ordinal)
+                || bare.StartsWith("me-", StringComparison.Ordinal);
+            if (isWrapper)
+            {
+                wrapper ??= new StringBuilder();
+                if (wrapper.Length > 0) wrapper.Append(' ');
+                wrapper.Append(token);
+            }
+            else
+            {
+                input ??= new StringBuilder();
+                if (input.Length > 0) input.Append(' ');
+                input.Append(token);
+            }
+        }
+        return (wrapper?.ToString(), input?.ToString());
     }
 
     void OpenList()

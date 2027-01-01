@@ -791,6 +791,8 @@ public sealed partial class RenderPipeline : FramePipeline
                     var old = box.MaterializeLeaf();
                     bool repeatPaint = false;
                     bool inlineFastUsed = false;
+                    bool widthOnly = false, widthDelta = false;
+                    var previousBasis = box.WidthVariant ? box.BaseStyleNoInline : null;
                     bool inlineOnlyDirty = box.InlineStyleOnlyDirty;
                     box.InlineStyleOnlyDirty = false;
                     if (w.Mode != 0 || box.RestyleSubtree || full)
@@ -822,7 +824,12 @@ public sealed partial class RenderPipeline : FramePipeline
                             && TryResolveSimpleInlineOnly(e, box, w.Parent, rawInline, out var inlineNext))
                         {
                             count++;
-                            next = ComputedStyle.ValueEquals(old, inlineNext) ? old : inlineNext;
+                            // 严格语法已由 CSS 引擎验证；只标记规范的单条 width，不猜测复合声明。
+                            widthOnly = rawInline.StartsWith("width:", StringComparison.Ordinal)
+                                && rawInline.AsSpan(0, rawInline.Length - 1).IndexOf(';') < 0;
+                            widthDelta = widthOnly && previousBasis is not null && ReferenceEquals(previousBasis, box.BaseStyleNoInline)
+                                && inlineOnlyDirty && e.ChildCount == 0 && box.Kind == BoxKind.Container;
+                            next = (widthDelta ? old.Width.Equals(inlineNext.Width) : ComputedStyle.ValueEquals(old, inlineNext)) ? old : inlineNext;
                             inlineFastUsed = true;
                         }
                         else
@@ -847,7 +854,14 @@ public sealed partial class RenderPipeline : FramePipeline
                         ForgetVariableChildren(e.Parent);
                     }
                     box.StyledClasses = e.Classes;
-                    if (!ReferenceEquals(old, next))
+                    if (widthDelta && !ReferenceEquals(old, next))
+                    {
+                        bool mapped = !box.LayoutStyleDirty && ReferenceEquals(box.MappedStyle, old);
+                        box.Style = next;
+                        box.NoteWidthVariant(mapped);
+                        ApplyStyleDifference(e, box, StyleDifference.Layout, old, next);
+                    }
+                    else if (!ReferenceEquals(old, next))
                     {
                         changed = true;
                         box.Style = next;
@@ -873,6 +887,7 @@ public sealed partial class RenderPipeline : FramePipeline
                         if (old is not null && (DecorationChanged(old, next) || (_inlineFormatting && (DecorationColorChanged(old, next) || DecorationBarrierChanged(old, next)))))
                             MarkDecoratedText(e);
                     }
+                    if (widthOnly && !widthDelta) box.NoteWidthVariant(false);
                     if (!inlineFastUsed)
                     {
                         // 伪元素（::before / ::after / ::marker / ::placeholder / ::selection）随原始元素一起重算（RenderPipeline.Pseudo.cs）

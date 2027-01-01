@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Text.RegularExpressions;
 using AwAUI.Tailwind.Ast;
 using AwAUI.Tailwind.Internal;
 using AwAUI.Tailwind.Resources;
@@ -27,9 +26,6 @@ internal sealed class CompiledStylesheet
 /// </summary>
 internal static class StylesheetCompiler
 {
-    static readonly Regex s_variantName = new(@"^@?[a-z0-9][a-zA-Z0-9_-]*$", RegexOptions.CultureInvariant);
-    static readonly Regex s_prefix = new("^[a-z]+$", RegexOptions.CultureInvariant);
-
     public static CompiledStylesheet Compile(string css, TailwindOptions options)
     {
         var parsed = CssParser.Parse(css);
@@ -253,7 +249,7 @@ internal static class StylesheetCompiler
                 if (context.Reference) themeOptions |= ThemeOptions.Reference;
                 if (prefix != null)
                 {
-                    if (!s_prefix.IsMatch(prefix)) throw new TailwindException($"The prefix \"{prefix}\" is invalid. Prefixes must be lowercase ASCII letters (a-z) only.");
+                    if (!IsValidPrefix(prefix)) throw new TailwindException($"The prefix \"{prefix}\" is invalid. Prefixes must be lowercase ASCII letters (a-z) only.");
                     theme.Prefix = prefix;
                 }
                 AstNode.Walk(node.Nodes, (child, _) =>
@@ -331,7 +327,21 @@ internal static class StylesheetCompiler
 
     static bool IsQuoted(string p) => p.Length >= 2 && ((p[0] == '"' && p[p.Length - 1] == '"') || (p[0] == '\'' && p[p.Length - 1] == '\''));
 
-    static bool IsValidVariantName(string name) => s_variantName.IsMatch(name) && name[name.Length - 1] != '_' && name[name.Length - 1] != '-';
+    static bool IsValidPrefix(string prefix)
+    {
+        var text = DataTypes.WithoutFinalLf(prefix);
+        foreach (char c in text) if (c is < 'a' or > 'z') return false;
+        return !text.IsEmpty;
+    }
+
+    static bool IsValidVariantName(string name)
+    {
+        var text = DataTypes.WithoutFinalLf(name);
+        int i = text.Length > 0 && text[0] == '@' ? 1 : 0;
+        if (i == text.Length || text[i++] is not (>= 'a' and <= 'z' or >= '0' and <= '9')) return false;
+        for (; i < text.Length; i++) if (!CustomUtilities.IsIdentifierChar(text[i])) return false;
+        return name[name.Length - 1] is not ('_' or '-');
+    }
 
     static (ThemeOptions, string?) ParseThemeOptions(string p)
     {
@@ -499,7 +509,33 @@ internal static class StylesheetCompiler
 internal static class BraceExpansion
 {
     const int MaxResults = 10_000;
-    static readonly Regex s_sequence = new(@"^(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?$", RegexOptions.CultureInvariant);
+
+    // 先验证完整序列再转 long：非序列仍按逗号列表处理；合法语法的溢出保持原异常。
+    static bool TrySequence(string inner, out long start, out long end, out long step)
+    {
+        start = end = step = 0;
+        if (inner.IndexOf("..", StringComparison.Ordinal) < 0) return false;
+        var text = DataTypes.WithoutFinalLf(inner);
+        Span<int> ends = stackalloc int[3];
+        int count = 0, pos = 0;
+        while (true)
+        {
+            if (pos < text.Length && text[pos] == '-') pos++;
+            int digits = pos;
+            while (pos < text.Length && char.IsDigit(text[pos])) pos++;
+            if (digits == pos) return false;
+            ends[count++] = pos;
+            if (pos == text.Length) break;
+            if (count == 3 || pos + 1 >= text.Length || text[pos] != '.' || text[pos + 1] != '.') return false;
+            pos += 2;
+        }
+        if (count < 2) return false;
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        start = long.Parse(inner.Substring(0, ends[0]), culture);
+        end = long.Parse(inner.Substring(ends[0] + 2, ends[1] - ends[0] - 2), culture);
+        step = count == 3 ? long.Parse(inner.Substring(ends[1] + 2, ends[2] - ends[1] - 2), culture) : start <= end ? 1 : -1;
+        return true;
+    }
 
     public static List<string> Expand(string pattern)
     {
@@ -535,12 +571,8 @@ internal static class BraceExpansion
         string inner = rest.Substring(1, close - 1);
         string post = rest.Substring(close + 1);
         var parts = new List<string>();
-        var seq = s_sequence.Match(inner);
-        if (seq.Success)
+        if (TrySequence(inner, out long start, out long end, out long step))
         {
-            long start = long.Parse(seq.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
-            long end = long.Parse(seq.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
-            long step = seq.Groups[3].Success ? long.Parse(seq.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture) : (start <= end ? 1 : -1);
             if (step == 0) throw new TailwindException("Step cannot be zero in sequence expansion.");
             bool up = start < end;
             if (up && step < 0) step = -step;

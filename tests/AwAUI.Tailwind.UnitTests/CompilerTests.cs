@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using AwAUI.Tailwind.Resources;
 using AwAUI.Tests.Shared;
 using Xunit.Abstractions;
 
@@ -108,6 +109,24 @@ public class CompilerApiTests
         Assert.DoesNotContain("html", css);
         string original = TailwindCompiler.CreateDefault(new TailwindOptions { Preflight = PreflightKind.Tailwind }).Build(Array.Empty<string>());
         Assert.Contains("::file-selector-button", original);
+    }
+
+    [Theory]
+    [InlineData(PreflightKind.AwAUI)]
+    [InlineData(PreflightKind.Tailwind)]
+    public void Builtin_index_reuses_text_but_not_compilation_state(PreflightKind kind)
+    {
+        string GetIndex() => kind == PreflightKind.Tailwind ? EmbeddedCss.Index : EmbeddedCss.IndexAwAUI;
+        string index = GetIndex();
+        var options = new TailwindOptions { Preflight = kind };
+        var first = TailwindCompiler.CreateDefault(options);
+        first.Build(["bg-red-500", "animate-spin"]);
+        var second = TailwindCompiler.Create("@import \"tailwindcss/index.css\";", options);
+        string css = second.Build(["p-4"]);
+        Assert.Same(index, GetIndex());
+        Assert.DoesNotContain("--color-red-500:", css);
+        Assert.DoesNotContain("@keyframes spin", css);
+        Assert.Equal(TailwindCompiler.Create(index.Replace("\r\n", "\n"), options).Build(["p-4"]), css);
     }
 
     [Fact]

@@ -124,6 +124,24 @@ public sealed partial class LayoutEngine
         node._mCount = 0;
 
         var cache = node._cache;
+        // 同一已知宽度先求高再拉伸放置。两次 ComputeLeaf 的测量约束相同，
+        // 只需一次 Measure 和一次基线查询；尺寸、溢出有变化时仍交回正常重排。
+        if (count == 1 && !node._hasOwnSize && node._basisFlags == 0 && !node.Style.IsReplaced
+            && node._scrollW == node._w && node._scrollH == node._h
+            && node._padding == default && node._border == default && node._margin == default
+            && node._finalInput.KnownWidth == node._w && node._finalInput.KnownHeight == node._h
+            && !node._finalInput.RequestLastBaseline && !node._finalInput.WidthOnly)
+        {
+            ref readonly var q = ref cache![0];
+            if (q.Input.KnownWidth == node._w && float.IsNaN(q.Input.KnownHeight)
+                && !q.Input.RequestBaseline && !q.Input.RequestLastBaseline && !q.Input.WidthOnly
+                && q.Width == node._w && q.Height == node._h)
+            {
+                var size = MeasureLeaf(node, new MeasureConstraints(AvailableSpace.Definite(node._w), AvailableSpace.MaxContent));
+                return size.Width <= node._w && size.Height == node._h
+                    && SameFloat(LeafBaseline(node.Measure.GetBaseline(node, new Size(node._w, node._h)), default, default), node._baseline);
+            }
+        }
         for (int i = 0; i < count; i++)
         {
             ref readonly var entry = ref cache![i];
@@ -158,6 +176,41 @@ public sealed partial class LayoutEngine
         if (leaf is null || leaf.ChildCount != 0 || IsInlineContent(leaf))
             return false;
         return TryRelayoutSingleFlexLeaf(leaf) || TryRelayoutCleanParentCore(leaf, parentClipsOverflow);
+    }
+
+    /// <summary>
+    /// 仅供独占布局树的帧管线在 SetDynamicBox(markDirty: false) 后调用。单个常规流子块仅变宽、
+    /// 无横向溢出且纵向范围不变时直接提交尺寸与像素边。调用方同步绝对几何，失败则走常规重排。
+    /// </summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public static bool TryCommitBlockWidth(LayoutNode leaf, float scale)
+    {
+        if (leaf is null || leaf.Parent is not { ChildCount: 1, Parent: not null } parent || parent._isDirty || !parent._hasFinal
+            || parent.Measure is not null || parent._cacheCount != 0 || parent._cacheNext != 0
+            || parent.Style.Display != Display.Block || parent.Style.AspectRatio is not null
+            || parent._finalInput.RequestBaseline || parent._finalInput.RequestLastBaseline
+            || parent._subtreeNeedsRound || leaf._subtreeNeedsRound || leaf.ChildCount != 0
+            || leaf._roundScale != scale || !(scale > 0) || float.IsNaN(leaf._roundAbsX)
+            || leaf._hidden || parent._hidden || leaf._hasCollapsedBorder || parent._hasCollapsedBorder) return false;
+        if (leaf.Measure is not null || leaf._isDirty || !leaf._hasFinal || leaf._cacheCount != 0
+            || leaf._cacheNext != 0 || parent.Style.Direction != Direction.Ltr
+            || parent._border != default || parent._padding != default
+            || parent._scrollW != parent._w || parent._scrollH != Math.Max(parent._h, leaf._h)
+            || leaf._x != 0 || leaf._y != 0 || leaf._finalInput.KnownWidth != leaf._w
+            || leaf._scrollW != leaf._w || leaf._scrollH != leaf._h) return false;
+        var s = leaf.Style;
+        float w = s.Width.Value;
+        if (s.Display != Display.Block || s.Position != Position.Static || s.IsReplaced
+            || s.Width.Kind != DimensionKind.Length || !(w >= 0 && w <= parent._w && w == Lim(w))
+            || s.Height.Kind != DimensionKind.Length || s.Height.Value != leaf._h
+            || s.AspectRatio is not null || !s.MinWidth.IsAuto || !s.MaxWidth.IsAuto
+            || !s.MinHeight.IsAuto || !s.MaxHeight.IsAuto || s.Margin != default
+            || s.Border != default || s.Padding != default || leaf._basisFlags != 0) return false;
+        leaf._finalInput.KnownWidth = leaf._scrollW = leaf._w = w;
+        // 原点不变，按两条绝对边取整。祖先稍后若移动，RoundNode 的原点校验会重新对齐。
+        float x = leaf._roundAbsX;
+        leaf._snapW = (DevicePixel(x + w, scale) - DevicePixel(x, scale)) / scale;
+        return true;
     }
 
     // 完整重排需在栈上备份父盒约束缓存。频繁变化的单行文字通常不需要这块栈帧。

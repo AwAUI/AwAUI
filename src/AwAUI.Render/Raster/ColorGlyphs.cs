@@ -444,8 +444,10 @@ internal sealed class ColorGlyphTables
         return null;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static ushort ReadU16(ReadOnlySpan<byte> s, int o) => (ushort)((s[o] << 8) | s[o + 1]);
     static short ReadI16(ReadOnlySpan<byte> s, int o) => (short)((s[o] << 8) | s[o + 1]);
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static uint ReadU32(ReadOnlySpan<byte> s, int o) => (uint)((s[o] << 24) | (s[o + 1] << 16) | (s[o + 2] << 8) | s[o + 3]);
     static int ReadOffset32(ReadOnlySpan<byte> s, int o) => (int)ReadU32(s, o);
 

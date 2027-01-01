@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace AwAUI.Svg;
 
@@ -108,6 +109,7 @@ internal sealed class DiagnosticBag
         _max = Math.Max(0, max);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public void Add(SvgDiagnosticCode code, string message, int offset = -1)
     {
         if (_items.Count >= _max) { _dropped++; return; }

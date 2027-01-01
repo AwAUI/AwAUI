@@ -330,6 +330,7 @@ public class Element
     internal bool HasCustomAttribute(string name) =>
         _rare is { } r && (r.AttributeOverrides?[name] is not null || r.Attributes?[name] is not null);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public string? GetAttribute(string name)
     {
         if (_rare is { } r)
@@ -691,6 +692,7 @@ public class Element
     }
 
     /// <summary>是否为祖先（或自身）。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public bool IsInclusiveAncestorOf(Element? other)
     {
         for (var e = other; e is not null; e = e._parent)
@@ -754,6 +756,7 @@ public class Element
 
     internal PseudoStates RealStates => _states;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal void SetState(PseudoStates state, bool on)
     {
         var next = on ? _states | state : _states & ~state;
@@ -851,7 +854,11 @@ public class Element
     }
 
     /// <summary>当前能否获得焦点：已挂载、未禁用、且有 TabIndex 或默认可聚焦。</summary>
-    public bool IsFocusable => _root is not null && !IsDisabled && !IsTextNode && !IsInert && (TabIndex.HasValue || IsFocusableByDefault);
+    public bool IsFocusable
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        get => _root is not null && !IsDisabled && !IsTextNode && !IsInert && (TabIndex.HasValue || IsFocusableByDefault);
+    }
 
     /// <summary>是否参与 Tab 顺序（可聚焦且 TabIndex 不为负）。</summary>
     public bool IsTabStop => IsFocusable && (TabIndex ?? 0) >= 0;

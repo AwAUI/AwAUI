@@ -1412,7 +1412,10 @@ fragment float4 triangle_mesh_fragment(TriangleMeshVOut in [[stage_in]],
 #if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
 // Bgra8Unorm 窗口上的整帧纯色批次。每个像素只由一个线程按原始绘制顺序写一次。
 // 每块 16×16，tiles 的前缀是各块的链头，其余项为 (实例下标 << 16) | 下一项。
-kernel void quad_solid_tiles(const device QuadInstance* instances [[buffer(0)]],
+// 与 MetalCommandList.Rows 的 32 B 紧凑字形对应。行槽在已完成提交的共享 MTLBuffer 后半部，
+// 只在实例下标最高位被设置时读取；旧的纯色批次仍只读取前半部的普通实例和 tiles。
+struct ResidentMask { ushort4 bounds; int2 uv; float4 color; };
+kernel void quad_solid_rows(const device QuadInstance* instances [[buffer(0)]],
                              const device uint* tiles [[buffer(1)]],
                              constant float4& clear [[buffer(2)]],
                              texture2d<float, access::read> mask [[texture(0)]],
@@ -1427,15 +1430,30 @@ kernel void quad_solid_tiles(const device QuadInstance* instances [[buffer(0)]],
     for (uint node = tiles[tile] & 65535u; node != 0u; ) {
         uint pair = tiles[node];
         node = pair & 65535u;
-        const device QuadInstance& q = instances[pair >> 16];
-        float4 bounds = q.bounds;
-        if (any(p < bounds.xy) || any(p >= bounds.zw)) continue;
+        uint refId = pair >> 16;
         float cov;
-        if (q.kinds.x == 3u) cov = mask.read(uint2(int2(xy) + int2(q.tex.xy))).r;
-        else if (q.kinds.x == 1u) cov = roundRectCoverage(q.shape, q.radiiX, q.radiiY, p);
-        else cov = rectCoverage(q.shape, p);
+        float4 color;
+        if ((refId & 0x8000u) != 0u) {
+            uint slot = (refId >> 7) & 31u;
+            const device uchar* base = (const device uchar*)instances;
+            int dy = ((const device int*)(base + 98176))[slot];
+            const device ResidentMask& g = ((const device ResidentMask*)(base + 98304))[slot * 96u + (refId & 127u)];
+            int2 at = int2(xy) - int2(0, dy);
+            int4 bounds = int4(g.bounds);
+            if (any(at < bounds.xy) || any(at >= bounds.zw)) continue;
+            cov = mask.read(uint2(at + g.uv)).r;
+            color = g.color;
+        } else {
+            const device QuadInstance& q = instances[refId];
+            float4 bounds = q.bounds;
+            if (any(p < bounds.xy) || any(p >= bounds.zw)) continue;
+            if (q.kinds.x == 3u) cov = mask.read(uint2(int2(xy) + int2(q.tex.xy))).r;
+            else if (q.kinds.x == 1u) cov = roundRectCoverage(q.shape, q.radiiX, q.radiiY, p);
+            else cov = rectCoverage(q.shape, p);
+            color = q.color;
+        }
         // BGRA8Unorm 光栅混合在计算因子前钳制片元输出，含超出 sRGB 范围的自绘颜色。
-        float4 src = saturate(q.color * cov);
+        float4 src = saturate(color * cov);
         dst = rint(saturate(src + dst * (1.0f - src.a)) * 255.0f) / 255.0f;
     }
     target.write(dst, xy);

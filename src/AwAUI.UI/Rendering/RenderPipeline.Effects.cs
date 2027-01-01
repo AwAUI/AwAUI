@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using AwAUI.Css;
 using AwAUI.Css.Values;
 using AwAUI.Graphics;
@@ -388,16 +389,18 @@ public sealed partial class RenderPipeline
             && MathF.Abs(m.M44 - 1f) <= eps;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static bool IsFinite(in Matrix4x4 m) =>
         IsFinite(m.M11) && IsFinite(m.M12) && IsFinite(m.M13) && IsFinite(m.M14)
         && IsFinite(m.M21) && IsFinite(m.M22) && IsFinite(m.M23) && IsFinite(m.M24)
         && IsFinite(m.M31) && IsFinite(m.M32) && IsFinite(m.M33) && IsFinite(m.M34)
         && IsFinite(m.M41) && IsFinite(m.M42) && IsFinite(m.M43) && IsFinite(m.M44);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static bool IsFinite(in Matrix3x2 m) =>
         IsFinite(m.M11) && IsFinite(m.M12) && IsFinite(m.M21) && IsFinite(m.M22) && IsFinite(m.M31) && IsFinite(m.M32);
 
-    static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+    static bool IsFinite(float v) => float.IsFinite(v);
 
     /// <summary>
     /// 计算局部平面 z = 0 上 3×3 单应性矩阵 H = [M11 M12 M14; M21 M22 M24; M41 M42 M44] 的行列式（双精度防大坐标抵消）。

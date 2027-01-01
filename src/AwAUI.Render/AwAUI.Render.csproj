@@ -11,6 +11,7 @@
     <RootNamespace>AwAUI.Render</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="$(RepoRoot)src/Shared/Platform/FramebufferMemory.cs" Link="Shared/Platform/FramebufferMemory.cs" />
     <!-- COLR（v0 + v1 绘制图）与 CPAL 的唯一解析实现：Text 与 Render 互不引用，链接同一份源文件 -->
     <Compile Include="$(RepoRoot)src/Shared/OpenType/ColrTables.cs" Link="Shared/OpenType/ColrTables.cs" />
   </ItemGroup>

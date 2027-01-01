@@ -254,9 +254,11 @@ internal static class LayoutMapper
     /// <summary>两个计算样式的布局属性是否仅在尺寸（width/height/min/max）或定位偏移（top/right/bottom/left）上不同。</summary>
     internal static bool OnlyBoxSizeOrInsetChanged(ComputedStyle a, ComputedStyle b)
     {
-        if (!ReferenceEquals(a.FlexGroup, b.FlexGroup)
-            || !ReferenceEquals(a.BorderGroup, b.BorderGroup)
-            || !ReferenceEquals(a.BehaviorGroup, b.BehaviorGroup)
+        // 类名切换（如阈值换色）可能产生内容相同、引用不同的分组。
+        // 相同引用是热路径，不同引用必须完整核对才允许沿用独占布局样式。
+        if ((!ReferenceEquals(a.FlexGroup, b.FlexGroup) && !a.FlexGroup.Equals(b.FlexGroup))
+            || (!ReferenceEquals(a.BorderGroup, b.BorderGroup) && !a.BorderGroup.Equals(b.BorderGroup))
+            || (!ReferenceEquals(a.BehaviorGroup, b.BehaviorGroup) && !a.BehaviorGroup.Equals(b.BehaviorGroup))
             || a.Direction != b.Direction
             || a.Position != b.Position)
             return false;
@@ -811,6 +813,7 @@ internal static class LayoutMapper
         _ => Dimension.Auto,
     };
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static LengthPercentageAuto ToAuto(SizeValue v)
     {
         if (v.Kind != SizeKind.LengthPercentage) return LengthPercentageAuto.Auto;

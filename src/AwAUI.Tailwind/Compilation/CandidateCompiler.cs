@@ -61,7 +61,15 @@ internal static class CandidateCompiler
         }
 
         int flags = respectImportant ? 1 : 0;
-        Dictionary<Variant, int>? variantOrder = matches.Count > 1 ? ds.GetVariantOrder() : null;
+        Dictionary<Variant, int>? variantOrder = null;
+        if (matches.Count > 1)
+        {
+#if AWAUI_TAILWIND_BUILD_ONLY
+            variantOrder = ds.Theme.SnapshotUses != null ? ds.SnapshotVariantOrder(matches) : ds.GetVariantOrder();
+#else
+            variantOrder = ds.GetVariantOrder();
+#endif
+        }
         result.AstNodes = new List<AstNode>(matches.Count);
         result.Sorting = new Dictionary<AstNode, NodeSorting>(matches.Count, ReferenceEqualityComparer<AstNode>.Instance);
 
@@ -126,7 +134,7 @@ internal static class CandidateCompiler
     }
 
     /// <summary>全量编译并稳定排序全部候选，返回可供后续增量插入复用的排序列表。</summary>
-    public static List<SortedCandidateEntry> CompileSortedEntries(IReadOnlyList<string> rawCandidates, DesignSystem ds, bool respectImportant = true)
+    public static List<SortedCandidateEntry> CompileSortedEntries(IReadOnlyList<string> rawCandidates, DesignSystem ds, out Dictionary<Variant, int> variantOrder, bool respectImportant = true)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var unique = new List<string>(rawCandidates.Count);
@@ -137,7 +145,8 @@ internal static class CandidateCompiler
             if (ds.ParseCandidate(raw).Count == 0) continue;
             unique.Add(raw);
         }
-        var variantOrder = ds.GetVariantOrder();
+        // 返回这批位图实际使用的排名。编译节点时还可能展开 @variant，不能事后重新取排名。
+        variantOrder = ds.GetVariantOrder();
         var entries = CompileEntries(unique, ds, variantOrder, respectImportant);
         if (entries.Count > 1) Sorting.StableSort(entries, (a, z) => Compare(a.Sorting, z.Sorting));
         return entries;
@@ -381,6 +390,21 @@ internal struct BitSet
         if (_words == null) _words = new ulong[w + 1];
         else if (_words.Length <= w) Array.Resize(ref _words, w + 1);
         _words[w] |= 1UL << (index & 63);
+    }
+
+    // ranks 严格递增，故每个置位只可能向高位移动。从高到低原地改写，
+    // 不会覆盖尚未读取的位；复合变体跨越 64 位边界时由 Set 扩容。
+    public void Remap(ReadOnlySpan<int> ranks)
+    {
+        if (_words == null) return;
+        for (int i = _words.Length - 1; i >= 0; i--)
+        {
+            ulong bits = _words[i];
+            if (bits == 0) continue;
+            _words[i] = 0;
+            for (int rank = i << 6; bits != 0; rank++, bits >>= 1)
+                if ((bits & 1) != 0) Set(ranks[rank]);
+        }
     }
 
     public int CompareTo(BitSet other)

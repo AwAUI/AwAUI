@@ -164,8 +164,10 @@ internal static unsafe class ObjC
         fixed (byte* p = Utf8(name)) return objc_getClass(p);
     });
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IntPtr Sel(string name) => Selectors.Get(name);
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IntPtr Class(string name)
     {
         var c = TryClass(name);
@@ -174,8 +176,10 @@ internal static unsafe class ObjC
     }
 
     /// <summary>查找类；框架尚未加载或系统版本不支持时返回零，后续调用可以重试。</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IntPtr TryClass(string name) => Classes.Get(name);
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IntPtr Retain(IntPtr obj) => obj == IntPtr.Zero ? obj : Send(obj, Sel("retain"));
 
     /// <summary>在运行时注册一个新的 Objective-C 类。</summary>
@@ -208,6 +212,7 @@ internal static unsafe class ObjC
         return cls;
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static IntPtr NewString(string s)
     {
         fixed (char* p = s)
@@ -229,6 +234,7 @@ internal static unsafe class ObjC
         return new string(buffer, 0, len);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     public static void Release(IntPtr obj)
     {
         if (obj != IntPtr.Zero) Send(obj, Sel("release"));

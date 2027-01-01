@@ -122,6 +122,14 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     const uint FlagInkDirty = 1u << 26;
     const uint FlagPlainDecoration = 1u << 27;
     const uint FlagPlainFlow = 1u << 28;
+    const uint FlagWidthVariant = 1u << 29;
+    const uint FlagWidthDelta = 1u << 30;
+
+    // WidthVariant 证明快路径的计算值只有 width 叠加在 BaseStyleNoInline 上；
+    // WidthDelta 还要求旧映射属于同一基础样式。任何其他写入都使证明失效。
+    internal bool WidthVariant => (_flags & FlagWidthVariant) != 0;
+    internal bool WidthDelta => (_flags & FlagWidthDelta) != 0;
+    internal void NoteWidthVariant(bool delta) => _flags |= FlagWidthVariant | (delta ? FlagWidthDelta : 0);
 
     // 只记当前样式的静态属性。滚动、槽、父盒透视等可变条件仍逐帧检查。
     internal bool HasPlainFlowStyle => (_flags & FlagPlainFlow) != 0;
@@ -181,7 +189,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
         set
         {
             _style = value;
-            _flags &= ~(FlagPendingTranslation | FlagPlainDecoration | FlagPlainFlow);
+            _flags &= ~(FlagPendingTranslation | FlagPlainDecoration | FlagPlainFlow | FlagWidthVariant | FlagWidthDelta);
             if (_effects is { } fx)
             {
                 fx.PendingTranslation = null;
@@ -209,7 +217,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     {
         Effects.PendingTranslation = transform;
         Effects.Style = null;
-        _flags = (_flags & ~FlagPlainFlow) | FlagPendingTranslation;
+        _flags = (_flags & ~(FlagPlainFlow | FlagWidthVariant | FlagWidthDelta)) | FlagPendingTranslation;
     }
 
     // 仅更新已验证、几何未变的平移叶子。其余特效与参考盒沿用上一次完整绘制的结果。
@@ -298,7 +306,7 @@ internal sealed partial class RenderBox : AwAUI.Css.Selectors.StyleElement
     public bool RestyleChildSubtrees { get => (_flags & FlagRestyleChildSubtrees) != 0; set => _flags = value ? _flags | FlagRestyleChildSubtrees : _flags & ~FlagRestyleChildSubtrees; }
 
     /// <summary>本帧样式差异中含布局类变化，需要重新映射 <see cref="LayoutStyle"/>。</summary>
-    public bool LayoutStyleDirty { get => (_flags & FlagLayoutStyleDirty) != 0; set => _flags = value ? _flags | FlagLayoutStyleDirty : _flags & ~FlagLayoutStyleDirty; }
+    public bool LayoutStyleDirty { get => (_flags & FlagLayoutStyleDirty) != 0; set => _flags = value ? _flags | FlagLayoutStyleDirty : _flags & ~(FlagLayoutStyleDirty | FlagWidthDelta); }
 
     // ---------------- 布局
 

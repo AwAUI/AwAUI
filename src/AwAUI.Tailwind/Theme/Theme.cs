@@ -185,12 +185,20 @@ internal sealed class Theme
         return fallback != null && fallback.Length > 0 ? "var(" + escaped + ", " + fallback + ")" : "var(" + escaped + ")";
     }
 
+#if AWAUI_TAILWIND_BUILD_ONLY
+    // 只记本次新增的 Used 位；入口解析时已经使用的变量（如 @source inline）不回滚。
+    internal List<ThemeEntry>? SnapshotUses;
+#endif
+
     /// <summary>把变量标记为已使用；返回是否是首次标记。</summary>
     public bool MarkUsedVariable(string themeKey)
     {
         string key = Js.Unescape(Unprefix(themeKey));
         if (!_map.TryGetValue(key, out var n)) return false;
         bool wasUsed = (n.Value.Options & ThemeOptions.Used) != 0;
+#if AWAUI_TAILWIND_BUILD_ONLY
+        if (!wasUsed) SnapshotUses?.Add(n.Value);
+#endif
         n.Value.Options |= ThemeOptions.Used;
         return !wasUsed;
     }

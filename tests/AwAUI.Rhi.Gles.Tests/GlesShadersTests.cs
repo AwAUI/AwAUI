@@ -22,6 +22,8 @@ public class GlesShadersTests
 
     [Theory]
     [InlineData(GpuPipelineKind.Quad)]
+    [InlineData(GpuPipelineKind.QuadFast)]
+    [InlineData(GpuPipelineKind.QuadSolid)]
     [InlineData(GpuPipelineKind.PerspectiveQuad)]
     public void Every_pipeline_kind_has_versioned_shaders(GpuPipelineKind kind)
     {

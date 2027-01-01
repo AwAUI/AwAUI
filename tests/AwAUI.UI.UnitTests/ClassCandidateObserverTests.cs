@@ -12,6 +12,27 @@ public class ClassCandidateObserverTests
     static List<string> Sorted(IReadOnlyList<string> batch) => batch.OrderBy(x => x, StringComparer.Ordinal).ToList();
 
     [Fact]
+    public void Combined_callback_receives_both_sides_once_and_legacy_callbacks_still_run()
+    {
+        var h = new PipelineHarness(new Div { Id = "a", Class = "a b" });
+        var added = new List<IReadOnlyList<string>>();
+        var removed = new List<IReadOnlyList<string>>();
+        var frames = new List<(IReadOnlyList<string> Add, IReadOnlyList<string> Remove)>();
+        var observer = new ClassCandidateObserver(h.Root, added.Add, removed.Add, (a, r) => frames.Add((a, r)));
+        h.Root.AddObserver(observer);
+        observer.Flush();
+        Assert.Empty(Assert.Single(frames).Remove);
+        h.El("a").SetClasses(new ClassValue("b c"));
+        observer.Flush();
+        observer.Flush();
+        Assert.Equal(2, frames.Count);
+        Assert.Equal("c", Assert.Single(frames[1].Add));
+        Assert.Equal("a", Assert.Single(frames[1].Remove));
+        Assert.Equal(frames[1].Add, added[1]);
+        Assert.Equal(frames[1].Remove, Assert.Single(removed));
+    }
+
+    [Fact]
     public void Reports_initial_classes_once_then_only_new_class_changes()
     {
         var h = new PipelineHarness(new Div { Id = "a", Class = "alpha beta" });

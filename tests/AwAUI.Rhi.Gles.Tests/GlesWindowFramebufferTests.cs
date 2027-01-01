@@ -28,6 +28,86 @@ public class GlesWindowFramebufferTests
             var content = Build(scene, size);
             var expected = RenderOffscreen(content, size);
             AssertSame(expected, RenderToWindow(content, size), size, scene);
+            AssertSame(expected, RenderToWindow(content, size, androidWindow: true), size, "android-" + scene);
+        });
+    }
+
+    [GlesFact]
+    public void Android_window_background_and_fractional_rings_match_the_regular_program()
+    {
+        GlesTestSupport.Run(() =>
+        {
+            var size = new PixelSize(160, 120);
+            using var dc = new DrawingContext();
+            var full = new Rect(0, 0, size.Width, size.Height);
+            dc.FillRect(full, Color.White);
+            dc.FillRect(full, new Color(0.5f, 0.1f, 0.3f));
+            dc.FillRect(full, new Color(0, 0, 1, 0.4f));
+            var box = new RoundRect(new Rect(8.5f, 4.25f, 45.5f, 28), 10.25f);
+            dc.FillRoundRect(box, new Color(0, 1, 0, 0.7f));
+            dc.StrokeRoundRect(box, Color.Black, new Stroke(2.5f));
+            var content = dc.Finish();
+            AssertSame(RenderToWindow(content, size), RenderToWindow(content, size, androidWindow: true), size, "android-ring");
+        });
+    }
+
+    [GlesFact]
+    public void Android_incremental_window_updates_keep_clip_and_instance_data_in_sync_across_frames()
+    {
+        GlesTestSupport.Run(() =>
+        {
+            var size = new PixelSize(96, 64);
+            var frames = new List<(DisplayList Content, byte[] Expected)>();
+            for (int i = 0; i < 12; i++)
+            {
+                using var dc = new DrawingContext();
+                dc.FillRect(new Rect(0, 0, size.Width, size.Height), s_background);
+                dc.ClipRoundRect(new RoundRect(new Rect(5.5f, 9, 80, 42), i / 4 == 1 ? 16 : 8));
+                dc.FillRect(new Rect(0, 0, 21 + i * 6, size.Height), i % 2 == 0 ? Color.White : Color.Black);
+                var content = dc.Finish();
+                frames.Add((content, RenderOffscreen(content, size)));
+            }
+            // 连续窗口帧之间不插入参考绘制，覆盖纹理命中、同大小不同内容、VBO 存储更新与回收后重建。
+            for (int i = 0; i < frames.Count; i++)
+            {
+                if (i == 6) GlesTestSupport.Backend.Device.TrimMemory(aggressive: true);
+                var (content, expected) = frames[i];
+                AssertSame(expected, RenderToWindow(content, size, androidWindow: true), size, $"android-clip-{i}");
+            }
+        });
+    }
+
+    [GlesFact]
+    public void Android_window_clear_covers_the_whole_attachment_before_scissor_or_empty_pass_end_and_survives_load()
+    {
+        GlesTestSupport.Run(() =>
+        {
+            var device = (GlesDevice)GlesTestSupport.Backend.Device;
+            var surface = device.Egl.CreatePbufferSurface(device.EglDisplay, device.Config, EglConfigAttributes.BuildPbufferSurface(8, 8));
+            Assert.NotEqual(IntPtr.Zero, surface);
+            try
+            {
+                using var target = GlesTexture.CreateDefaultFramebuffer(device, surface, 8, 8, GpuTextureFormat.Rgba8Unorm, androidWindow: true);
+                foreach (bool scissor in new[] { false, true })
+                {
+                    using var commands = device.BeginCommands();
+                    var pass = commands.BeginRenderPass(new GpuRenderPassDesc(target, GpuLoadAction.Clear, scissor ? Color.White : Color.Black));
+                    if (scissor) pass.SetScissor(new PixelRect(0, 0, 1, 1));
+                    pass.End();
+                    commands.BeginRenderPass(new GpuRenderPassDesc(target, GpuLoadAction.Load)).End();
+                    using var readback = commands.ReadTexture(target, new PixelRect(0, 0, 8, 8));
+                    commands.Submit().Wait();
+                    var pixels = new byte[8 * 8 * 4];
+                    readback.CopyTo(pixels, 8 * 4);
+                    for (int i = 0; i < pixels.Length; i++)
+                        Assert.Equal(scissor || i % 4 == 3 ? 255 : 0, pixels[i]);
+                }
+            }
+            finally
+            {
+                device.DetachSurfaceIfCurrent(surface);
+                device.Egl.DestroySurface(device.EglDisplay, surface);
+            }
         });
     }
 
@@ -133,7 +213,7 @@ public class GlesWindowFramebufferTests
         return Render(content, texture, size);
     }
 
-    static byte[] RenderToWindow(DisplayList content, PixelSize size)
+    static byte[] RenderToWindow(DisplayList content, PixelSize size, bool androidWindow = false)
     {
         var device = (GlesDevice)GlesTestSupport.Backend.Device;
         var surface = device.Egl.CreatePbufferSurface(device.EglDisplay, device.Config,
@@ -141,7 +221,7 @@ public class GlesWindowFramebufferTests
         Assert.NotEqual(IntPtr.Zero, surface);
         try
         {
-            using var window = GlesTexture.CreateDefaultFramebuffer(device, surface, size.Width, size.Height, GpuTextureFormat.Rgba8Unorm);
+            using var window = GlesTexture.CreateDefaultFramebuffer(device, surface, size.Width, size.Height, GpuTextureFormat.Rgba8Unorm, androidWindow);
             device.MakeWindowCurrent(surface);
             return Render(content, window, size);
         }

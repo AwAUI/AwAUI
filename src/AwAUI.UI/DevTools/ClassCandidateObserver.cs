@@ -17,6 +17,7 @@ internal sealed class ClassCandidateObserver : ElementTreeObserver
     readonly UIRoot _root;
     readonly Action<IReadOnlyList<string>>? _added;
     readonly Action<IReadOnlyList<string>>? _removed;
+    readonly Action<IReadOnlyList<string>, IReadOnlyList<string>>? _changed;
 
     // 上一次报告时树上的类名集合与本帧复用缓冲；帧末交换做差，避免每帧分配新集合与递归栈溢出
     HashSet<string> _live = new(StringComparer.Ordinal);
@@ -25,12 +26,14 @@ internal sealed class ClassCandidateObserver : ElementTreeObserver
     bool _dirty = true;
 
     public ClassCandidateObserver(UIRoot root, Action<IReadOnlyList<string>>? added,
-        Action<IReadOnlyList<string>>? removed = null)
+        Action<IReadOnlyList<string>>? removed = null,
+        Action<IReadOnlyList<string>, IReadOnlyList<string>>? changed = null)
     {
         _root = root ?? throw new ArgumentNullException(nameof(root));
-        if (added is null && removed is null) throw new ArgumentNullException(nameof(added));
+        if (added is null && removed is null && changed is null) throw new ArgumentNullException(nameof(added));
         _added = added;
         _removed = removed;
+        _changed = changed;
     }
 
     public override void OnChildInserted(Element parent, Element child) => _dirty = true;
@@ -59,6 +62,8 @@ internal sealed class ClassCandidateObserver : ElementTreeObserver
         (_live, _scratch) = (current, _live);
         _scratch.Clear();
 
+        if (added != null || removed != null)
+            _changed?.Invoke(added ?? (IReadOnlyList<string>)Array.Empty<string>(), removed ?? (IReadOnlyList<string>)Array.Empty<string>());
         if (removed is { Count: > 0 }) _removed?.Invoke(removed);
         if (added is { Count: > 0 }) _added?.Invoke(added);
     }

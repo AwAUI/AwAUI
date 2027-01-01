@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using AwAUI.Css;
 using AwAUI.Css.Values;
 using AwAUI.Graphics.Text;
@@ -783,6 +784,7 @@ internal sealed class TextStyleMapper
     static IReadOnlyList<FontFeature>? MapFeatures(ComputedStyle s)
     {
         List<FontFeature>? list = null;
+        [MethodImpl(MethodImplOptions.NoInlining)]
         void Add(string tag, uint value = 1)
         {
             if ((list ??= new List<FontFeature>()).Count < MaxFeatures) list.Add(new FontFeature(tag, value));

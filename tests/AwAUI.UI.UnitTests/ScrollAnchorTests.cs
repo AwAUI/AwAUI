@@ -67,6 +67,33 @@ public class ScrollAnchorTests
     }
 
     [Fact]
+    public void Many_scrollers_keep_anchors_across_removal_and_registration()
+    {
+        var rows = new RowList(30);
+        var count = new State<int>(32);
+        var h = new PipelineHarness(new Lambda
+        {
+            Render = () =>
+            {
+                var root = new Div();
+                for (int i = 0; i < count.Value; i++)
+                    root.Children.Add(new Div { IntKey = i, Id = "s" + i, Class = "scroller", Children = rows.Build() });
+                return root;
+            },
+        }, Css);
+        foreach (int n in new[] { 32, 18, 2, 32 })
+        {
+            count.Value = n;
+            h.Frame();
+            for (int i = 0; i < n; ++i) h.El("s" + i).ScrollController.JumpTo(0, 200);
+            h.Frame();
+            rows.Insert(0, "new" + rows.Keys.Count);
+            h.Frame();
+            for (int i = 0; i < n; ++i) Assert.Equal(220, h.El("s" + i).ScrollController.OffsetY, 0.5);
+        }
+    }
+
+    [Fact]
     public void Inserting_content_above_the_anchor_increases_the_offset_and_keeps_it_in_place()
     {
         var (h, c, rows) = Setup();

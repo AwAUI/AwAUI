@@ -103,6 +103,33 @@ public class FramebufferBlitTests
         if (count == 0) Assert.Equal(version, bmp.Version);
     }
 
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(0, -1)]
+    [InlineData(1, 0)]
+    [InlineData(-1, 0)]
+    [InlineData(-3, 4)]
+    public void Large_overlapping_shifts_preserve_neighbors_and_match_a_snapshot(int dx, int dy)
+    {
+        const int width = 1080, height = 128, rowBytes = width * 4;
+        using var bitmap = new Bitmap(new PixelSize(width, height));
+        var original = new byte[height * rowBytes];
+        new Random(42).NextBytes(original);
+        for (int y = 0; y < height; y++)
+            original.AsSpan(y * rowBytes, rowBytes).CopyTo(bitmap.GetRow(y));
+
+        var shift = new FramebufferShift(new PixelRect(0, 0, width, height), dx, dy);
+        Assert.Equal((long)(width - Math.Abs(dx)) * (height - Math.Abs(dy)), FramebufferBlit.Shift(bitmap, shift));
+        for (int y = 0; y < height; y++)
+        {
+            var expected = original.AsSpan(y * rowBytes, rowBytes).ToArray();
+            if ((uint)(y - dy) < height)
+                original.AsSpan((y - dy) * rowBytes + Math.Max(0, -dx) * 4, (width - Math.Abs(dx)) * 4)
+                    .CopyTo(expected.AsSpan(Math.Max(0, dx) * 4));
+            Assert.Equal(expected, bitmap.GetRow(y)[..rowBytes].ToArray());
+        }
+    }
+
     [Fact]
     public void Shift_clips_the_destination_to_the_target_and_returns_the_copied_pixel_count()
     {

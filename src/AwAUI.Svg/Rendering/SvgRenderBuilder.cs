@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using AwAUI.Graphics;
 using AwAUI.Svg.Model;
 using AwAUI.Svg.Values;
@@ -82,6 +83,7 @@ internal sealed class SvgRenderBuilder
     }
 
     /// <summary>元素的 transform 属性。无效时记录诊断并视为没有变换；奇异变换返回 false（元素不可见）。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     bool TryElementTransform(SvgNode n, out Matrix3x2 m)
     {
         m = Matrix3x2.Identity;
@@ -200,6 +202,7 @@ internal sealed class SvgRenderBuilder
     }
 
     /// <summary>渲染节点预算是否还有余量；耗尽时记录一次诊断，调用方停止遍历其余子元素。</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     bool HasNodeBudget(SvgNode n)
     {
         if (_nodeBudget > 0) return true;
@@ -833,6 +836,7 @@ internal sealed class SvgRenderBuilder
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     float? FirstLength(SvgNode n, string attr, LengthAxis axis, ComputedStyle style)
     {
         var text = n.Attr(attr);
@@ -1047,6 +1051,7 @@ internal sealed class SvgRenderBuilder
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     bool Spend(int segments, SvgNode n)
     {
         _segmentBudget -= segments;
@@ -1526,6 +1531,7 @@ internal sealed class SvgRenderBuilder
         return null;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     float? OptionalNonNegative(SvgNode n, string attr, LengthAxis axis, ComputedStyle style)
     {
         var v = OptionalLength(n, attr, axis, style);
@@ -1593,10 +1599,13 @@ internal sealed class SvgRenderBuilder
 
     // ---------------------------------------------------------------- 诊断
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static string Truncate(string s) => s.Length > 40 ? s.Substring(0, 40) + "…" : s;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     void Report(SvgDiagnosticCode code, string message, SvgNode n) => _diag.Add(code, message, n.Offset);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     void ReportOnce(SvgDiagnosticCode code, string message, SvgNode n)
     {
         if (_reported.Add(message)) _diag.Add(code, message, n.Offset);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
@@ -44,9 +45,15 @@ public class GlesCommandListTests
         public List<(uint Target, int Texture)> BindTextureCalls { get; } = new();
         public List<(uint Unit, int Sampler)> BindSamplerCalls { get; } = new();
         public List<uint> ClearCalls { get; } = new();
+        public int ClipUploads { get; private set; }
+        public Vector4 LastClearColor { get; private set; }
+        public int LastInstanceCount { get; private set; }
         public List<(int SrcX0, int SrcY0, int SrcX1, int SrcY1, int DstX0, int DstY0, int DstX1, int DstY1)> BlitCalls { get; } = new();
         public List<(int X, int Y, int Width, int Height)> ReadPixelsCalls { get; } = new();
         public int DrawCalls { get; private set; }
+        public IntPtr Fence { get; set; } = (IntPtr)1;
+        public List<string> SyncCalls { get; } = new();
+        public Queue<uint> WaitResults { get; } = new();
 
         public GlesApi CreateApi()
         {
@@ -58,8 +65,8 @@ public class GlesCommandListTests
                 ["glGenTextures"] = new GlGenTexturesDelegate((int _, out int t) => t = ++_nextTex),
                 ["glDeleteTextures"] = new GlDeleteTexturesDelegate((int _, ref int _) => { }),
                 ["glBindTexture"] = new GlBindTextureDelegate((target, tex) => BindTextureCalls.Add((target, tex))),
-                ["glTexImage2D"] = new GlTexImage2DDelegate((_, _, _, _, _, _, _, _, _) => { }),
-                ["glTexSubImage2D"] = new GlTexSubImage2DDelegate((_, _, _, _, _, _, _, _, _) => { }),
+                ["glTexImage2D"] = new GlTexImage2DDelegate((_, _, _, _, _, _, _, _, _) => ClipUploads++),
+                ["glTexSubImage2D"] = new GlTexSubImage2DDelegate((_, _, _, _, _, _, _, _, _) => ClipUploads++),
                 ["glTexParameteri"] = new GlTexParameteriDelegate((_, _, _) => { }),
                 ["glActiveTexture"] = new GlActiveTextureDelegate(u => ActiveTextureCalls.Add(u)),
                 ["glGenSamplers"] = new GlGenSamplersDelegate((int _, out int s) => s = 1),
@@ -96,14 +103,14 @@ public class GlesCommandListTests
                 ["glGetUniformBlockIndex"] = new GlGetUniformBlockIndexDelegate((_, _) => 0u),
                 ["glUniformBlockBinding"] = new GlUniformBlockBindingDelegate((_, _, _) => { }),
                 ["glUniform1i"] = new GlUniform1iDelegate((_, _) => { }),
-                ["glDrawArraysInstanced"] = new GlDrawArraysInstancedDelegate((_, _, _, _) => DrawCalls++),
+                ["glDrawArraysInstanced"] = new GlDrawArraysInstancedDelegate((_, _, _, n) => { DrawCalls++; LastInstanceCount = n; }),
                 ["glEnable"] = new GlEnableDelegate(c => EnableCalls.Add(c)),
                 ["glDisable"] = new GlDisableDelegate(c => DisableCalls.Add(c)),
                 ["glBlendFuncSeparate"] = new GlBlendFuncSeparateDelegate((_, _, _, _) => BlendFuncSeparateCalls++),
                 ["glBlendEquation"] = new GlBlendEquationDelegate(_ => BlendEquationCalls++),
                 ["glViewport"] = new GlViewportDelegate((_, _, _, _) => { }),
                 ["glScissor"] = new GlScissorDelegate((_, _, _, _) => { }),
-                ["glClearColor"] = new GlClearColorDelegate((_, _, _, _) => { }),
+                ["glClearColor"] = new GlClearColorDelegate((r, g, b, a) => LastClearColor = new(r, g, b, a)),
                 ["glClear"] = new GlClearDelegate(mask => ClearCalls.Add(mask)),
                 ["glColorMask"] = new GlColorMaskDelegate((_, _, _, _) => { }),
                 ["glPixelStorei"] = new GlPixelStoreiDelegate((_, _) => { }),
@@ -116,11 +123,15 @@ public class GlesCommandListTests
                 ["glFramebufferTexture2D"] = new GlFramebufferTexture2DDelegate((_, _, _, _, _) => { }),
                 ["glCheckFramebufferStatus"] = new GlCheckFramebufferStatusDelegate(_ => GL_FRAMEBUFFER_COMPLETE),
                 ["glCopyTexSubImage2D"] = new GlCopyTexSubImage2DDelegate((_, _, _, _, _, _, _, _) => { }),
-                ["glFenceSync"] = new GlFenceSyncDelegate((_, _) => (IntPtr)1),
-                ["glClientWaitSync"] = new GlClientWaitSyncDelegate((_, _, _) => GL_ALREADY_SIGNALED),
-                ["glDeleteSync"] = new GlDeleteSyncDelegate(_ => { }),
-                ["glFinish"] = new GlFinishDelegate(() => { }),
-                ["glFlush"] = new GlFlushDelegate(() => { }),
+                ["glFenceSync"] = new GlFenceSyncDelegate((_, _) => { SyncCalls.Add("fence"); return Fence; }),
+                ["glClientWaitSync"] = new GlClientWaitSyncDelegate((sync, flags, timeout) =>
+                {
+                    SyncCalls.Add($"{(timeout == 0 ? "poll" : "wait")}:{sync}:{flags}");
+                    return WaitResults.TryDequeue(out uint status) ? status : GL_ALREADY_SIGNALED;
+                }),
+                ["glDeleteSync"] = new GlDeleteSyncDelegate(sync => SyncCalls.Add($"delete:{sync}")),
+                ["glFinish"] = new GlFinishDelegate(() => SyncCalls.Add("finish")),
+                ["glFlush"] = new GlFlushDelegate(() => SyncCalls.Add("flush")),
             };
             return GlesApi.CreateForTests((name, _) => overrides.TryGetValue(name, out var d) ? d : null);
         }
@@ -128,6 +139,233 @@ public class GlesCommandListTests
 
     static GlesCommandList CreateList(FakeGl gl, bool ownedByDevice = true) =>
         new GlesCommandList(gl.CreateApi(), program: 7, uniformBuffer: 8, samplerNearest: 9, samplerLinear: 10, clipPlaceholderTexture: 11, ownedByDevice);
+
+    [Fact]
+    public void Submit_flushes_the_fence_with_the_draws_and_wait_does_not_flush_again()
+    {
+        var gl = new FakeGl();
+        using var cmd = CreateList(gl);
+        var submission = cmd.Submit();
+        submission.Wait();
+        Assert.True(submission.IsCompleted);
+        submission.Wait();
+        Assert.Equal(new[] { "fence", "flush", "wait:1:0", "delete:1" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Missing_fence_does_not_claim_that_a_frame_has_completed()
+    {
+        var gl = new FakeGl { Fence = IntPtr.Zero };
+        using var cmd = CreateList(gl);
+        Assert.Throws<GpuException>(() => cmd.Submit());
+        Assert.Equal(new[] { "fence" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Window_sync_polls_without_flushing_then_retires_only_the_oldest_with_its_own_api()
+    {
+        var gl = new FakeGl();
+        var api = gl.CreateApi();
+        var sync = new EglWindowSync((IntPtr)42, (display, type, attributes) =>
+        {
+            Assert.Equal((IntPtr)42, display);
+            Assert.Equal(0x30F9u, type);
+            Assert.Equal(IntPtr.Zero, attributes);
+            return (IntPtr)123;
+        }, (display, handle, flags, timeout) =>
+        {
+            gl.SyncCalls.Add($"egl:{display}:{handle}:{flags}:{timeout}");
+            return flags == 0 ? EglWindowSync.EGL_TIMEOUT_EXPIRED_KHR : EglWindowSync.EGL_CONDITION_SATISFIED_KHR;
+        }, (display, handle) => { gl.SyncCalls.Add($"release:{display}:{handle}"); return 1; }, () => throw new InvalidOperationException());
+        var oldest = new GlesSubmission(null, api, sync.TryCreate(null), true, sync);
+        var queue = new Queue<GlesSubmission>();
+        queue.Enqueue(oldest);
+        GlesDevice.Recycle(queue, reserveSlot: true);
+        Assert.Empty(gl.SyncCalls);
+        Assert.False(oldest.IsCompleted);
+        queue.Enqueue(new GlesSubmission(null, api, (IntPtr)123, true));
+        GlesDevice.Recycle(queue, reserveSlot: true);
+        Assert.Single(queue);
+        oldest.Wait();
+        oldest.Finish();
+        GlesDevice.Recycle(queue, reserveSlot: false);
+        Assert.Empty(queue);
+        Assert.Equal(new[] { "egl:42:123:0:0", "egl:42:123:0:1000000000", "egl:42:123:1:1000000000",
+            "release:42:123", "poll:123:0", "delete:123" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Failed_window_sync_poll_replaces_the_fence_without_blocking_or_claiming_completion()
+    {
+        var gl = new FakeGl();
+        var sync = new EglWindowSync((IntPtr)42, (_, _, _) => (IntPtr)99, (_, _, _, _) => 0,
+            (_, handle) => { gl.SyncCalls.Add($"release:{handle}"); return 1; }, () => EglConstants.EGL_BAD_MATCH);
+        var submission = new GlesSubmission(null, gl.CreateApi(), sync.TryCreate(null), true, sync);
+        gl.WaitResults.Enqueue(GL_TIMEOUT_EXPIRED);
+        Assert.False(submission.IsCompleted);
+        Assert.Equal(IntPtr.Zero, sync.TryCreate(null));
+        submission.Wait();
+        Assert.True(submission.IsCompleted);
+        Assert.Equal(new[] { "release:99", "fence", "flush", "poll:1:0", "wait:1:0", "delete:1" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Failed_window_sync_creation_disables_the_extension_for_this_display_wrapper()
+    {
+        int calls = 0;
+        var sync = new EglWindowSync((IntPtr)42, (_, _, _) => { calls++; return IntPtr.Zero; },
+            (_, _, _, _) => throw new InvalidOperationException(), (_, _) => throw new InvalidOperationException(),
+            () => EglConstants.EGL_BAD_ALLOC);
+        Assert.Equal(IntPtr.Zero, sync.TryCreate(null));
+        Assert.Equal(IntPtr.Zero, sync.TryCreate(null));
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void Lost_context_releases_the_egl_sync_once_and_does_not_insert_another_fence()
+    {
+        var gl = new FakeGl();
+        var sync = new EglWindowSync((IntPtr)42, (_, _, _) => (IntPtr)88, (_, _, _, _) => 0,
+            (_, handle) => { gl.SyncCalls.Add($"release:{handle}"); return 1; }, () => EglConstants.EGL_CONTEXT_LOST);
+        var submission = new GlesSubmission(null, gl.CreateApi(), sync.TryCreate(null), true, sync);
+        Assert.Throws<GpuException>(() => submission.Wait());
+        submission.Finish();
+        Assert.Equal(new[] { "release:88" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Aggressive_trim_avoids_a_second_finish_but_drains_new_submissions_and_honors_explicit_idle()
+    {
+        var gl = new FakeGl();
+        var api = gl.CreateApi();
+        var queue = new Queue<GlesSubmission>();
+        var oldest = new GlesSubmission(null, api, (IntPtr)1, pacedAndroidWindow: true);
+        queue.Enqueue(oldest);
+        queue.Enqueue(new GlesSubmission(null, api, (IntPtr)2, pacedAndroidWindow: true));
+
+        GlesDevice.FinishSubmissions(api, queue, forceFinish: true);
+        GlesDevice.FinishSubmissions(api, queue, forceFinish: false);
+        Assert.Empty(queue);
+        Assert.True(oldest.IsCompleted);
+        Assert.Equal(new[] { "finish", "delete:1", "delete:2" }, gl.SyncCalls);
+
+        gl.SyncCalls.Clear();
+        queue.Enqueue(new GlesSubmission(null, api, (IntPtr)3, pacedAndroidWindow: false));
+        GlesDevice.FinishSubmissions(api, queue, forceFinish: false);
+        GlesDevice.FinishSubmissions(api, queue, forceFinish: true);
+        Assert.Empty(queue);
+        Assert.Equal(new[] { "finish", "delete:3", "finish" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Android_clear_folds_only_a_contiguous_opaque_fullscreen_prefix_in_standard_coordinates()
+    {
+        var size = new PixelSize(32, 16);
+        var target = new Vector4(0, 0, 2f / 32, 2f / 16);
+        var full = new Vector4(0, 0, 32, 16);
+        var bg = new GpuQuadInstance { Bounds = full, Shape = full, Color = Vector4.One };
+        int Prefix(params GpuQuadInstance[] batch) => GlesCommandList.BackgroundPrefix(batch, size, target);
+        Assert.Equal(0, Prefix());
+        Assert.Equal(2, Prefix(bg, bg with { Color = Vector4.UnitW }, bg with { Color = Vector4.Zero }, bg));
+        Assert.Equal(0, Prefix(bg with { Shape = full - Vector4.UnitW }));
+        Assert.Equal(0, Prefix(bg with { Bounds = full + Vector4.UnitX }));
+        Assert.Equal(0, Prefix(bg with { Clip = Vector4.UnitZ }));
+        Assert.Equal(0, Prefix(bg with { Clip = Vector4.UnitW }));
+        Assert.Equal(0, Prefix(bg with { Kinds = new() { Shape = QuadShape.RoundRect } }));
+        Assert.Equal(0, Prefix(bg with { Kinds = new() { Paint = QuadPaint.Linear } }));
+        Assert.Equal(0, Prefix(bg with { Kinds = new() { Blend = 1 } }));
+        Assert.Equal(0, GlesCommandList.BackgroundPrefix([bg], size, target + Vector4.UnitX));
+    }
+
+    [Fact]
+    public void Android_clear_uses_last_background_color_and_preserves_instance_offsets_and_subsequent_draws()
+    {
+        var gl = new FakeGl();
+        using var cmd = CreateList(gl);
+        using var window = GlesTexture.CreateDefaultFramebuffer(null!, IntPtr.Zero, 32, 16, GpuTextureFormat.Rgba8Unorm, androidWindow: true);
+        var full = new Vector4(0, 0, 32, 16);
+        var bg = new GpuQuadInstance { Bounds = full, Shape = full, Color = Vector4.One };
+        var data = new[] { default, bg, bg with { Color = Vector4.UnitW }, bg with { Color = Vector4.One * 0.5f } };
+        var range = cmd.Upload(MemoryMarshal.AsBytes(data.AsSpan()));
+        var pass = cmd.BeginRenderPass(new GpuRenderPassDesc(window, GpuLoadAction.Clear, Color.White));
+        pass.SetPipeline(GpuPipelineKind.QuadFast, GpuBlendState.PremultipliedOver);
+        pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+        var uniforms = new[] { new GpuQuadUniforms { Target = new(0, 0, 2f / 32, 2f / 16) } };
+        pass.SetUniforms(GpuQuadUniforms.Slot, MemoryMarshal.AsBytes(uniforms.AsSpan()));
+        pass.DrawInstanced(GpuQuadUniforms.VertexCount, 3, 1);
+        Assert.Equal(Vector4.UnitW, gl.LastClearColor);
+        Assert.Equal(1, gl.LastInstanceCount);
+        Assert.Equal((0u, 3 * GpuQuadInstance.SizeInBytes), gl.AttribPointers[0]);
+        pass.DrawInstanced(GpuQuadUniforms.VertexCount, 2, 1);
+        pass.End();
+        Assert.Single(gl.ClearCalls);
+        Assert.Equal(2, gl.DrawCalls);
+        Assert.Equal(2, gl.LastInstanceCount);
+        Assert.Equal((0u, GpuQuadInstance.SizeInBytes), gl.AttribPointers[10]);
+    }
+
+    [Fact]
+    public void Android_solid_program_requires_every_instance_to_match_its_coverage_and_paint_contract()
+    {
+        var rect = new GpuQuadInstance();
+        var mask = new GpuQuadInstance { Kinds = new() { Shape = QuadShape.Mask } };
+        Assert.True(GlesCommandList.IsSolidWindowBatch([rect, mask, new() { Kinds = new() { Shape = QuadShape.RoundRect } },
+            new() { Kinds = new() { Shape = QuadShape.Ring } }]));
+        Assert.False(GlesCommandList.IsSolidWindowBatch([]));
+        Assert.False(GlesCommandList.IsSolidWindowBatch([rect, mask with { Texture = Vector4.UnitZ }]));
+        Assert.False(GlesCommandList.IsSolidWindowBatch([rect, new() { Clip = Vector4.UnitW }]));
+        Assert.False(GlesCommandList.IsSolidWindowBatch([rect, new() { Clip = Vector4.UnitZ }]));
+        Assert.False(GlesCommandList.IsSolidWindowBatch([rect, new() { Kinds = new() { Paint = QuadPaint.Aliased } }]));
+        Assert.False(GlesCommandList.IsSolidWindowBatch([rect, new() { Kinds = new() { Paint = QuadPaint.Linear } }]));
+        Assert.False(GlesCommandList.IsSolidWindowBatch([rect, new() { Kinds = new() { Blend = 1 } }]));
+        Assert.False(GlesCommandList.IsSolidWindowBatch([rect, new() { Kinds = new() { Shape = QuadShape.Layer } }]));
+    }
+
+    [Fact]
+    public void Android_keeps_one_previous_frame_without_polling_it_and_waits_only_for_the_oldest()
+    {
+        var gl = new FakeGl();
+        var api = gl.CreateApi();
+        var queue = new Queue<GlesSubmission>();
+        var first = new GlesSubmission(null, api, (IntPtr)1, pacedAndroidWindow: true);
+        queue.Enqueue(first);
+        GlesDevice.Recycle(queue, reserveSlot: true);
+        Assert.Empty(gl.SyncCalls);
+
+        var latest = new GlesSubmission(null, api, (IntPtr)2, pacedAndroidWindow: true);
+        queue.Enqueue(latest);
+        gl.WaitResults.Enqueue(GL_TIMEOUT_EXPIRED);
+        gl.WaitResults.Enqueue(GL_CONDITION_SATISFIED);
+        GlesDevice.Recycle(queue, reserveSlot: true);
+        Assert.True(first.IsCompleted);
+        Assert.Same(latest, Assert.Single(queue));
+        Assert.Equal(new[] { "wait:1:0", "wait:1:1", "delete:1" }, gl.SyncCalls);
+
+        // 显式内存回收仍应尝试回收最新的 fence，但绝不阻塞。
+        gl.SyncCalls.Clear();
+        gl.WaitResults.Enqueue(GL_TIMEOUT_EXPIRED);
+        GlesDevice.Recycle(queue, reserveSlot: false);
+        Assert.Single(queue);
+        GlesDevice.Recycle(queue, reserveSlot: false);
+        Assert.Empty(queue);
+        Assert.Equal(new[] { "poll:2:0", "poll:2:0", "delete:2" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Unpaced_submissions_keep_the_three_frame_limit_and_retire_in_fifo_order()
+    {
+        var gl = new FakeGl();
+        var api = gl.CreateApi();
+        var queue = new Queue<GlesSubmission>();
+        for (int i = 1; i <= 2; i++) queue.Enqueue(new GlesSubmission(null, api, (IntPtr)i, false));
+        gl.WaitResults.Enqueue(GL_TIMEOUT_EXPIRED);
+        GlesDevice.Recycle(queue, reserveSlot: true);
+        Assert.Equal(2, queue.Count);
+        queue.Enqueue(new GlesSubmission(null, api, (IntPtr)3, true));
+        GlesDevice.Recycle(queue, reserveSlot: true);
+        Assert.Single(queue);
+        Assert.Equal(new[] { "poll:1:0", "wait:1:0", "delete:1", "poll:2:0", "delete:2" }, gl.SyncCalls);
+    }
 
     [Fact]
     public void Vao_attributes_and_divisors_are_configured_once_and_pointers_are_cached()
@@ -269,6 +507,72 @@ public class GlesCommandListTests
         Assert.Equal(11, gl.Divisors.Count);
         Assert.Equal(10, gl.AttribPointers.Count);
 
+        cmd.ReleaseGlObjects();
+    }
+
+    [Fact]
+    public void Trimming_large_instance_storage_releases_the_referencing_vao_and_recreates_both()
+    {
+        var gl = new FakeGl();
+        using var cmd = CreateList(gl);
+        using var window = GlesTexture.CreateDefaultFramebuffer(null!, IntPtr.Zero, 16, 16, GpuTextureFormat.Rgba8Unorm, androidWindow: true);
+        void Render()
+        {
+            if (cmd.IsDone) cmd.BeginFrame();
+            var range = cmd.Upload(new byte[GpuQuadInstance.SizeInBytes * 512]);
+            var pass = cmd.BeginRenderPass(new GpuRenderPassDesc(window, GpuLoadAction.Clear, Color.Black));
+            pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+            pass.DrawInstanced(GpuQuadUniforms.VertexCount, 1, 0);
+            pass.End();
+            cmd.Submit().Wait();
+        }
+
+        Render();
+        cmd.TrimStagingBuffer();
+        Assert.Equal(1, gl.DeleteVertexArraysCalls);
+        Assert.Equal(1, gl.DeleteBuffersCalls);
+        Render();
+        Assert.Equal(2, gl.AttribIPointers.Count);
+        cmd.ReleaseGlObjects();
+        Assert.Equal(2, gl.DeleteVertexArraysCalls);
+        Assert.Equal(2, gl.DeleteBuffersCalls);
+    }
+
+    [Fact]
+    public void Android_clip_reuse_compares_the_payload_and_invalidates_on_other_passes_and_trim()
+    {
+        var gl = new FakeGl();
+        using var cmd = CreateList(gl);
+        using var window = GlesTexture.CreateDefaultFramebuffer(null!, IntPtr.Zero, 16, 16, GpuTextureFormat.Rgba8Unorm, androidWindow: true);
+        using var other = GlesTexture.CreateDefaultFramebuffer(null!, IntPtr.Zero, 16, 16, GpuTextureFormat.Rgba8Unorm);
+        void Render(GlesTexture target, byte value, int count = 1)
+        {
+            if (cmd.IsDone) cmd.BeginFrame();
+            var clips = new byte[count * GpuClipShape.SizeInBytes];
+            clips[^1] = value;
+            var range = cmd.Upload(clips);
+            var pass = cmd.BeginRenderPass(new GpuRenderPassDesc(target, GpuLoadAction.Clear, Color.Black));
+            pass.SetBuffer(GpuQuadUniforms.ClipShapeSlot, range);
+            pass.End();
+            cmd.Submit().Wait();
+        }
+
+        Render(window, 1);
+        Render(window, 1);
+        Assert.Equal(1, gl.ClipUploads);
+        Render(window, 2);
+        Render(window, 2, 2);
+        Render(window, 2);
+        Assert.Equal(4, gl.ClipUploads);
+        Render(other, 1);
+        Render(window, 2);
+        Assert.Equal(6, gl.ClipUploads);
+        cmd.TrimStagingBuffer();
+        Render(window, 2);
+        Assert.Equal(7, gl.ClipUploads);
+        Render(window, 2, 65);
+        Render(window, 2, 65);
+        Assert.Equal(9, gl.ClipUploads);
         cmd.ReleaseGlObjects();
     }
 

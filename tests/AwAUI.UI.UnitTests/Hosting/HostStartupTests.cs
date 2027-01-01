@@ -41,6 +41,21 @@ public class HostStartupTests
     }
 
     [Fact]
+    public void Frame_completed_exposes_the_platform_tick_even_without_new_content()
+    {
+        using var renderer = new SoftwareRenderBackend();
+        using var host = AwApp.CreateHost(new PaintOnShowPlatform(), new WindowOptions { Size = new Size(40, 30) },
+            renderer, new TestTextEngine(), new Div(), StyleSheet.Parse(""));
+        var ticks = new List<TimeSpan>();
+        host.FrameCompleted += h => ticks.Add(h.LastFrame.Timestamp);
+        var start = TimeSpan.FromHours(12);
+        var next = start + TimeSpan.FromTicks(83333);
+        ((IWindowEvents)host).OnFrame(start);
+        ((IWindowEvents)host).OnFrame(next);
+        Assert.Equal(new[] { start, next }, ticks);
+    }
+
+    [Fact]
     public void CreateHost_paints_styled_content_on_show_instead_of_a_white_frame()
     {
         using var renderer = new SoftwareRenderBackend();
