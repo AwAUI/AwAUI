@@ -319,7 +319,14 @@ export class AwAuiDebugHotReloadManager implements vscode.Disposable {
                 return;
             }
             if (res.ok) {
-                if (res.clientsNotified === 0) {
+                if (res.channel === 'enc-notify') {
+                    finalStatus = res.clientsNotified === 0
+                        ? `$(warning) AwAUI: No connected app (${name})`
+                        : `$(info) AwAUI: ${name} (EnC notification only)`;
+                    this.output.appendLine(
+                        `[awaui-hotreload] ${name}: enc-notify only (clients=${res.clientsNotified}). No IL sent; use IDE EnC or rebuild for code-behind and inlined constants.`
+                    );
+                } else if (res.clientsNotified === 0) {
                     finalStatus = `$(warning) AwAUI: No connected app (${name})`;
                     this.output.appendLine(
                         `[awaui-hotreload] Compiled ${name} via ${res.channel} in ${res.elapsedMs}ms, but 0 AwAUI clients are connected.`

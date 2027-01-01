@@ -18,7 +18,17 @@ using AwAUI.UI.HotReload;
 using Microsoft.CodeAnalysis;
 using Xunit;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("AwAUI.HotPatch")]
+
 namespace AwAUI.LanguageServer.UnitTests;
+
+internal sealed class FriendCounter : Component
+{
+    public enum Mode { Active }
+    private int Count { get; set; } = 4;
+    public int Value => Count;
+    protected override Node Build() => new Div();
+}
 
 /// <summary>
 /// Simulated component compiled with <c>EmitHotReloadHooks = true</c> (as generated in Debug builds).
@@ -292,6 +302,38 @@ public class HotReloadEndToEndTests : IDisposable
 
         hub.Start();
         Assert.True(hub.IsRunning && hub.Port > 0);
+    }
+
+    [Fact]
+    public void Friend_patches_resolve_nested_enums_and_preserve_private_property_update_values()
+    {
+        var refs = AppDomain.CurrentDomain.GetAssemblies()
+            .Where(a => !a.IsDynamic && File.Exists(a.Location))
+            .Select(a => MetadataReference.CreateFromFile(a.Location)).ToList();
+        var patch = HotPatchCompiler.CompileCSharpPatch("""
+            using AwAUI.UI;
+            namespace AwAUI.LanguageServer.UnitTests;
+            internal sealed class FriendCounter : Component
+            {
+                protected override Node Build() => new Div { Class = $"{Mode.Active}:{Count++}:{++this.Count}" };
+            }
+            """, "FriendCounter.cs", project: null, extraReferences: refs);
+        Assert.True(patch.Ok, patch.Error + patch.GeneratedPatchSource);
+        var markup = HotPatchCompiler.CompileAwauiPatch("<div><text>@(Mode.Active)</text></div>",
+            "FriendCounter.awaui", project: null, extraReferences: refs,
+            explicitNamespace: typeof(FriendCounter).Namespace, explicitClassName: nameof(FriendCounter));
+        Assert.True(markup.Ok, markup.Error + markup.GeneratedPatchSource);
+        var context = new System.Runtime.Loader.AssemblyLoadContext(null, isCollectible: true);
+        try
+        {
+            var assembly = context.LoadFromStream(new MemoryStream(patch.DllBytes!));
+            var build = assembly.GetType("AwAuiHotPatch_" + patch.PatchId)!.GetMethod("Build")!;
+            var counter = new FriendCounter();
+            var div = Assert.IsType<Div>(build.Invoke(null, [counter]));
+            Assert.Equal("Active:4:6", div.Class);
+            Assert.Equal(6, counter.Value);
+        }
+        finally { context.Unload(); }
     }
 
     [Fact]

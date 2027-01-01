@@ -300,6 +300,16 @@ awaui dev . --remote ws://127.0.0.1:9230/devtools
 
 或使用 VS Code 的 `AwAUI: Connect Remote Hot Reload (Android / Mobile)` 命令，保存 `.awaui`、`.css` 或纯 C# 组件 `.cs` 时即可直接热更新设备界面并保留组件状态。
 
+若应用组件或其嵌套类型为 `internal`，可在应用项目中仅为 Debug 授予补丁程序集访问权限：
+
+```xml
+<ItemGroup Condition="'$(Configuration)' == 'Debug'">
+  <InternalsVisibleTo Include="AwAUI.HotPatch" />
+</ItemGroup>
+```
+
+`enc-notify` 只通知设备刷新，不会传输新的 IL。修改非组件 `.cs`、代码隐藏文件或内联 `const string` 样式后，需要 IDE EnC 或重新构建；要实时更新样式，优先使用 `.css` 文件。
+
 鸿蒙的 `awaui harmony build` 默认是 Release，要带上 DevTools 需加 `-c Debug`。
 
 ## 7. 主题

@@ -126,7 +126,11 @@ public static class RemoteHotReloadCliRunner
                 {
                     string text = await ReadFileWithRetryAsync(filePath, cancellationToken).ConfigureAwait(false);
                     var res = await coordinator.ApplyFileAsync(new Uri(filePath).AbsoluteUri, text, cancellationToken).ConfigureAwait(false);
-                    if (res.Ok)
+                    if (res.Ok && res.Channel == "enc-notify")
+                    {
+                        output.WriteLine($"[awaui-hotreload] Notified {rel} (enc-notify only; no IL applied by this watcher). Use IDE EnC or rebuild for code-behind and inlined constants.");
+                    }
+                    else if (res.Ok)
                     {
                         output.WriteLine($"[awaui-hotreload] Applied {rel} via {res.Channel} in {res.ElapsedMs}ms (targets={res.ClientsNotified})");
                     }

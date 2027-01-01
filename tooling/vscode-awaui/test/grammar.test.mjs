@@ -267,7 +267,7 @@ assert.ok(tsconfig.compilerOptions?.outDir);
 assert.ok(repoKeys.has('line-text'), 'Missing #line-text rule for @:');
 assert.ok(repoKeys.has('csharp-strings-and-comments'), 'Missing #csharp-strings-and-comments');
 assert.ok(!grammar.repository['style-block'].begin.includes('scoped'), 'Grammar must not advertise rejected <style scoped>');
-assert.ok(!grammar.repository.directives.patterns[0].begin.includes('inject'));
+assert.match('@inject MainViewModel VM', new RegExp(grammar.repository.directives.patterns[0].begin));
 assert.ok(!grammar.repository.directives.patterns[0].begin.includes('page'));
 assert.ok(!grammar.repository['code-block'].begin.includes('functions'));
 assert.ok(!grammar.repository['control-flow'].patterns[0].begin.includes('catch'));
@@ -284,7 +284,7 @@ for (const rel of tsFiles) {
     const full = path.join(root, rel);
     assert.ok(fs.existsSync(full), `${rel} must exist`);
     const content = fs.readFileSync(full, 'utf8');
-    for (const unsupported of ['@inject', '@page', '@try', '@else', '@ondblclick']) {
+    for (const unsupported of ['@page', '@try', '@else', '@ondblclick']) {
         assert.ok(!content.includes(unsupported), `${rel} must not advertise unsupported ${unsupported}`);
     }
 }

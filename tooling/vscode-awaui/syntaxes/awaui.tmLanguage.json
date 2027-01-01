@@ -54,7 +54,7 @@
       "patterns": [
         {
           "name": "meta.directive.awaui",
-          "begin": "^\\s*(@(?:using|namespace|inherits|implements|typeparam))\\b",
+          "begin": "^\\s*(@(?:using|inject|namespace|inherits|implements|typeparam))\\b",
           "beginCaptures": {
             "1": { "name": "keyword.control.directive.awaui" }
           },

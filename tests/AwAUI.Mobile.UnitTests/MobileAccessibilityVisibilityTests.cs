@@ -7,6 +7,20 @@ namespace AwAUI.Mobile.UnitTests;
 /// <summary>#204：移动端无障碍对不可达离屏、折叠零尺寸与滚动容器视口下方（below-the-fold）节点的可见性与交互屏蔽。</summary>
 public class MobileAccessibilityVisibilityTests
 {
+    [Fact]
+    public void Android_search_matches_exposed_text_and_description_only_in_requested_subtree()
+    {
+        var nodes = new Dictionary<string, AccessibilityNodeSnapshot>
+        {
+            ["root"] = new() { Id = "root", Role = "group", ChildIds = ["button", "icon"] },
+            ["button"] = new() { Id = "button", Role = "button", Name = "Open File" },
+            ["icon"] = new() { Id = "icon", Role = "image", Name = "File icon" },
+        };
+        Assert.Equal(new[] { "button", "icon" }, MobileAccessibilityMapping.FindAndroidNodesByText(nodes, "root", "FILE"));
+        Assert.Equal(new[] { "icon" }, MobileAccessibilityMapping.FindAndroidNodesByText(nodes, "icon", "file"));
+        Assert.Empty(MobileAccessibilityMapping.FindAndroidNodesByText(nodes, "missing", "file"));
+    }
+
     static readonly Rect PhoneViewport = new(0, 0, 412, 915);
 
     [Fact]

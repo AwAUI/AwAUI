@@ -28,7 +28,10 @@ public sealed record HotPatchCompileResult(
     string? TailwindKey,
     string? Error,
     string? GeneratedPatchSource = null,
-    bool IsNotComponent = false);
+    bool IsNotComponent = false)
+{
+    internal bool HasInaccessibleMembers { get; init; }
+}
 
 /// <summary>
 /// Compiles an edited <c>.awaui</c> component into a tiny standalone patch assembly (DLL + Portable PDB)
@@ -43,6 +46,9 @@ public sealed record HotPatchCompileResult(
 /// </summary>
 public static class HotPatchCompiler
 {
+    // Each patch loads in its own collectible context. Keep the friend assembly name
+    // stable while retaining unique patch IDs for generated types and transport.
+    const string PatchAssemblyName = "AwAUI.HotPatch";
     static long s_patchCounter;
 
     public static HotPatchCompileResult CompileAwauiPatch(
@@ -172,7 +178,7 @@ public static class HotPatchCompiler
             SyntaxTree patchTree = CSharpSyntaxTree.ParseText(patchSource, parseOpts, path: filePath + $".hotpatch.{patchId}.cs", encoding: Encoding.UTF8);
 
             var patchComp = CSharpCompilation.Create(
-                $"AwAUI.HotPatch.{patchId}",
+                PatchAssemblyName,
                 syntaxTrees: new[] { patchTree },
                 references: refs,
                 options: new CSharpCompilationOptions(
@@ -191,7 +197,10 @@ public static class HotPatchCompiler
                 string errs = string.Join("\n", emitResult.Diagnostics
                     .Where(d => d.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error)
                     .Select(d => $"{d.Id}: {d.GetMessage()}"));
-                return Failure(patchId, errs, patchSource);
+                return Failure(patchId, errs, patchSource) with
+                {
+                    HasInaccessibleMembers = emitResult.Diagnostics.Any(d => d.Id == "CS0122"),
+                };
             }
 
             // Compile incremental Tailwind CSS if project uses Tailwind
@@ -387,7 +396,7 @@ public static class HotPatchCompiler
                 encoding: Encoding.UTF8);
 
             var patchComp = CSharpCompilation.Create(
-                $"AwAUI.HotPatch.{patchId}",
+                PatchAssemblyName,
                 syntaxTrees: new[] { patchTree },
                 references: refs,
                 options: new CSharpCompilationOptions(
@@ -558,6 +567,20 @@ public static class HotPatchCompiler
         if (expr is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.StringLiteralExpression))
             return lit.Token.ValueText;
         return null;
+    }
+
+    /// <summary>Prefer state-preserving patches. Only a preview may remount on private type access (#353).</summary>
+    public static (HotPatchCompileResult Result, bool Remount) CompilePreviewEdit(
+        string content, string filePath, ProjectContext? project, IReadOnlyList<MetadataReference>? extraReferences = null)
+    {
+        var patch = CompileAwauiPatch(content, filePath, project, extraReferences);
+        if (patch.HasInaccessibleMembers)
+        {
+            // The full component can name its private nested records; the external patch cannot.
+            var standalone = CompileStandalonePreview(content, filePath, project, extraReferences: extraReferences);
+            if (standalone.Ok) return (standalone, true);
+        }
+        return (patch, false);
     }
 
     /// <summary>
@@ -1142,6 +1165,10 @@ public static class HotPatchCompiler
                 usings.Add(trimmed);
         }
 
+        // Restore lookup of nested types lost when lifting Build out of its component.
+        if (targetType.GetTypeMembers().Length != 0)
+            AddUsing($"using static {targetTypeGlobal};");
+
         AddUsing("using System;");
         AddUsing("using System.Collections.Generic;");
         AddUsing("using System.IO;");
@@ -1222,6 +1249,8 @@ public static class HotPatchCompiler
             sb.AppendLine($"    [UnsafeAccessor(UnsafeAccessorKind.{kind}, Name = \"set_{p.Name}\")]");
             sb.AppendLine($"    private static extern void __hrSet_{p.Name}({declaringType} target, {propType} value);");
         }
+
+        foreach (var helper in rewriter.PropertyUpdates.Values) sb.AppendLine(helper);
 
         foreach (var kv in usedPrivateMethodAccessors)
         {
@@ -1480,6 +1509,49 @@ public static class HotPatchCompiler
             }
 
             return base.VisitInvocationExpression(node);
+        }
+
+        public Dictionary<string, string> PropertyUpdates { get; } = new(StringComparer.Ordinal);
+
+        public override SyntaxNode? VisitPostfixUnaryExpression(PostfixUnaryExpressionSyntax node) =>
+            RewriteUpdate(node.Operand, node.OperatorToken.Text, postfix: true)?.WithTriviaFrom(node)
+                ?? base.VisitPostfixUnaryExpression(node);
+
+        public override SyntaxNode? VisitPrefixUnaryExpression(PrefixUnaryExpressionSyntax node) =>
+            RewriteUpdate(node.Operand, node.OperatorToken.Text, postfix: false)?.WithTriviaFrom(node)
+                ?? base.VisitPrefixUnaryExpression(node);
+
+        ExpressionSyntax? RewriteUpdate(ExpressionSyntax operand, string op, bool postfix)
+        {
+            if (op is not ("++" or "--")) return null;
+            string? name = operand switch
+            {
+                IdentifierNameSyntax id => id.Identifier.ValueText,
+                MemberAccessExpressionSyntax { Expression: ThisExpressionSyntax } ma => ma.Name.Identifier.ValueText,
+                _ => null,
+            };
+            if (name is null || !_existingProps.TryGetValue(name, out var prop)
+                || prop.GetMethod is null || prop.SetMethod is null
+                || (!prop.IsStatic && prop.GetMethod.DeclaredAccessibility == Accessibility.Public
+                    && prop.SetMethod.DeclaredAccessibility == Accessibility.Public)) return null;
+
+            // A getter call isn't an lvalue. Update a local once, then write it back, preserving
+            // the expression result for both prefix and postfix forms.
+            _usedPrivatePropGetters[name] = _usedPrivatePropSetters[name] = prop;
+            string helper = $"__hr{(postfix ? "Post" : "Pre")}{(op == "++" ? "Inc" : "Dec")}_{name}";
+            string type = prop.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            string target = _targetType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            string update = postfix ? $"value{op}" : $"{op}value";
+            PropertyUpdates[helper] = $$"""
+                    private static {{type}} {{helper}}({{target}} self)
+                    {
+                        var value = __hrGet_{{name}}(self);
+                        var result = {{update}};
+                        __hrSet_{{name}}(self, value);
+                        return result;
+                    }
+                """;
+            return SyntaxFactory.ParseExpression($"{helper}(__self)");
         }
 
         public override SyntaxNode? VisitAssignmentExpression(AssignmentExpressionSyntax node)

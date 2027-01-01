@@ -373,7 +373,7 @@ public sealed class LanguageServer
             w.WriteEndObject();
             w.WriteStartObject("serverInfo");
             w.WriteString("name", "AwAUI.LanguageServer");
-            w.WriteString("version", "0.2.0");
+            w.WriteString("version", typeof(LanguageServer).Assembly.GetName().Version?.ToString());
             w.WriteEndObject();
             w.WriteEndObject();
             w.WriteEndObject();

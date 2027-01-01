@@ -168,6 +168,9 @@ jobs:
           proc.stderr.on('data', (d) => process.stderr.write(d));
           let buf = Buffer.alloc(0);
           let nextId = 1;
+          const injectUri = 'file:///AwauiInjectSmoke.awaui';
+          let resolveDiagnostics;
+          const diagnostics = new Promise(resolve => { resolveDiagnostics = resolve; });
           const pending = new Map();
           proc.stdout.on('data', (chunk) => {
             buf = Buffer.concat([buf, chunk]);
@@ -180,6 +183,8 @@ jobs:
               if (buf.length < i + 4 + len) return;
               const msg = JSON.parse(buf.subarray(i + 4, i + 4 + len).toString('utf8'));
               buf = buf.subarray(i + 4 + len);
+              if (msg.method === 'textDocument/publishDiagnostics' && msg.params.uri === injectUri)
+                resolveDiagnostics(msg.params.diagnostics);
               if (msg.id && pending.has(msg.id)) {
                 const { resolve, reject } = pending.get(msg.id);
                 pending.delete(msg.id);
@@ -201,6 +206,15 @@ jobs:
             try {
               const init = await req('initialize', { processId: process.pid, rootUri: null });
               if (!init?.capabilities?.semanticTokensProvider) throw new Error('Missing semanticTokensProvider');
+              // #355: verify the actual language server bundled into all three editors.
+              const open = Buffer.from(JSON.stringify({ jsonrpc: '2.0', method: 'textDocument/didOpen',
+                params: { textDocument: { uri: injectUri, languageId: 'awaui', version: 1,
+                  text: '@using System\n@inject IServiceProvider VM\n<div />\n@code { object Service => VM; }' } } }));
+              proc.stdin.write(Buffer.concat([Buffer.from(`Content-Length: ${open.length}\r\n\r\n`), open]));
+              const issues = await Promise.race([diagnostics, new Promise((_, reject) =>
+                setTimeout(() => reject(new Error('Missing @inject diagnostics')), 15000))]);
+              if (issues.some(d => d.code === 'AW4007' || d.code === 'CS0103'))
+                throw new Error('Broken @inject projection: ' + JSON.stringify(issues));
               const hr = await req('awaui/hotReload/start', {});
               if (!hr?.running || !hr?.startupHookPath || !fs.existsSync(hr.startupHookPath)) {
                 throw new Error('Invalid hotReload/start result: ' + JSON.stringify(hr));

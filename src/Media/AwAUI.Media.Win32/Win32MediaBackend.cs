@@ -19,6 +19,10 @@ namespace AwAUI.Media.Win32;
 /// </summary>
 public sealed class Win32MediaBackend : MediaBackend
 {
+    // MFPlay and MediaEngine accept wide paths but may treat escaped UTF-8 as literal filenames.
+    internal static string GetSource(MediaDataSourceSession session) =>
+        session.LocalFilePath ?? (session.Uri.IsFile ? session.Uri.LocalPath : session.UriString);
+
     public override string Name => "Windows Media Foundation (MFPlay / MediaEngine COM)";
 
     public override MediaCapabilities Capabilities =>
@@ -194,7 +198,7 @@ internal sealed unsafe class Win32MediaPlayerInstance : MediaPlayerInstance
                     return;
                 }
                 _sourceSession = newSession;
-                int hr = MediaFoundationNative.CreateMediaItemFromURL(_player, newSession.UriString, sync: false, IntPtr.Zero, out _);
+                int hr = MediaFoundationNative.CreateMediaItemFromURL(_player, Win32MediaBackend.GetSource(newSession), sync: false, IntPtr.Zero, out _);
                 if (hr < 0)
                 {
                     _sourceSession = null;
@@ -636,7 +640,7 @@ internal sealed unsafe class Win32CompositedMediaPlayerInstance : MediaPlayerIns
                     return;
                 }
                 _sourceSession = newSession;
-                int hr = MediaEngineNative.SetSource(_engine, newSession.UriString);
+                int hr = MediaEngineNative.SetSource(_engine, Win32MediaBackend.GetSource(newSession));
                 if (hr >= 0) hr = MediaEngineNative.Load(_engine);
                 if (hr < 0)
                 {

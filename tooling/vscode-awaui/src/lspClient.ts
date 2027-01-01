@@ -550,6 +550,7 @@ export class AwAuiLspClient implements vscode.Disposable {
                 name: f.name,
             }));
             const initResult = await this.sendRequest<{
+                serverInfo?: { version?: string };
                 capabilities?: {
                     semanticTokensProvider?: {
                         legend?: { tokenTypes: string[]; tokenModifiers: string[] };
@@ -594,7 +595,7 @@ export class AwAuiLspClient implements vscode.Disposable {
                     this.didOpen(doc);
                 }
             }
-            this.output.appendLine('[awaui-lsp] Initialized successfully.');
+            this.output.appendLine(`[awaui-lsp] Initialized successfully (server ${initResult?.serverInfo?.version ?? 'unknown'}).`);
             return true;
         } catch (err) {
             this.output.appendLine(`[awaui-lsp] Initialize failed: ${String(err)}`);

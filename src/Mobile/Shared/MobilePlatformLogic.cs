@@ -354,6 +354,25 @@ public static class MobileAccessibilityMapping
             || !string.IsNullOrWhiteSpace(node.Text?.Value);
     }
 
+    public static IEnumerable<string> FindAndroidNodesByText(
+        IReadOnlyDictionary<string, AccessibilityNodeSnapshot> nodes, string? root, string? query)
+    {
+        if (root is null || string.IsNullOrEmpty(query)) yield break;
+        var pending = new Stack<string>();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            string id = pending.Pop();
+            if (!visited.Add(id) || !nodes.TryGetValue(id, out var node)) continue;
+            ResolveAndroidTextAndDescription(node, IsEditable(node), out var text, out var description);
+            if (text?.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                description?.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                yield return id;
+            for (int i = node.ChildIds.Count - 1; i >= 0; i--) pending.Push(node.ChildIds[i]);
+        }
+    }
+
     /// <summary>
     /// 解析 Android 节点的 <c>Text</c> 与 <c>ContentDescription</c>：
     /// 文本与带标签的控件优先填充 <c>Text</c>（避免与 <c>ContentDescription</c> 混用或重复），

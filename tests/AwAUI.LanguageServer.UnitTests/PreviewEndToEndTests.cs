@@ -33,6 +33,14 @@ public sealed class PreviewTestCard : Component
     };
 }
 
+public sealed class PreviewPrivateList : Component
+{
+    sealed record TipItem(string Text);
+    readonly IReadOnlyList<TipItem> _tips = [new("Original")];
+    int Count { get; set; }
+    protected override Node Build() => new Div { Class = _tips[Count].Text };
+}
+
 public class PreviewEndToEndTests
 {
     [Fact]
@@ -88,6 +96,34 @@ public class PreviewEndToEndTests
         PreviewVisualNode? tree = session.GetVisualTree();
         Assert.NotNull(tree);
         Assert.NotEmpty(tree!.Children);
+    }
+
+    [Fact]
+    public void StandalonePreview_can_remount_edited_private_record_and_state_counter()
+    {
+        var refs = AppDomain.CurrentDomain.GetAssemblies()
+            .Where(a => !a.IsDynamic && File.Exists(a.Location))
+            .Select(a => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(a.Location)).ToList();
+        var (compiled, remount) = HotPatchCompiler.CompilePreviewEdit("""
+            @namespace AwAUI.LanguageServer.UnitTests
+            <div id="edited">
+                @foreach (var tip in _tips) {
+                    <text>@tip.Text</text>
+                }
+            </div>
+            @code {
+                sealed record TipItem(string Text);
+                readonly IReadOnlyList<TipItem> _tips = [new("Edited")];
+                [State] int _count;
+                void Increment() => Count++;
+            }
+            """, Path.Combine(Path.GetTempPath(), "PreviewPrivateList.awaui"), project: null, extraReferences: refs);
+        Assert.True(remount, compiled.Error + compiled.GeneratedPatchSource);
+        Assert.True(compiled.Ok, compiled.Error + compiled.GeneratedPatchSource);
+        using var session = new PreviewSession(320, 160, useTestTextEngine: true);
+        session.LoadStandaloneBytesAndMount(compiled.DllBytes!, compiled.PdbBytes, compiled.TargetTypeName!);
+        Assert.Null(session.RenderFrame().Error);
+        Assert.True(session.HighlightElement("div", id: "edited", className: null).Found);
     }
 
     [Fact]

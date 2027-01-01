@@ -12,6 +12,7 @@ using AwAUI.Media.HarmonyOS.Interop;
 using AwAUI.Media.Linux;
 using AwAUI.Media.Linux.Interop;
 using AwAUI.Media.MacOS.Interop;
+using AwAUI.Media.Win32;
 using AwAUI.Media.Win32.Interop;
 using Xunit;
 
@@ -36,6 +37,19 @@ public sealed class PlatformMediaBackendsTests : IDisposable
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate int CreateItemCallback(IntPtr player, IntPtr url, int sync, IntPtr data, IntPtr result);
+
+    [Fact]
+    public void MediaFoundation_uses_unescaped_local_paths_but_preserves_network_escaping()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "中文 目录", "视频#%20.mp4");
+        using var file = MediaDataSourceSession.Open(MediaSource.FromFile(path));
+        using var uri = MediaDataSourceSession.Open(MediaSource.FromUri(new Uri("file:///C:/" + Uri.EscapeDataString("视频#%20.mp4"))));
+        Assert.Equal(path, Win32MediaBackend.GetSource(file));
+        Assert.Equal(@"C:\视频#%20.mp4", Win32MediaBackend.GetSource(uri));
+        const string url = "https://example.org/%E4%B8%AD%20%23.mp4?key=%25";
+        using var remote = MediaDataSourceSession.Open(MediaSource.FromUriString(url));
+        Assert.Equal(url, Win32MediaBackend.GetSource(remote));
+    }
 
     [Fact]
     public void Win32_async_open_passes_null_output_and_receives_item_in_created_event()

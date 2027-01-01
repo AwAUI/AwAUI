@@ -277,7 +277,7 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
             rootInfo.AccessibilityFocused = false;
             rootInfo.ContentDescription = null;
             if (OperatingSystem.IsAndroidVersionAtLeast(24))
-                rootInfo.ImportantForAccessibility = false;
+                rootInfo.ImportantForAccessibility = true; // Keep virtual descendants discoverable without focusing the host.
             if (OperatingSystem.IsAndroidVersionAtLeast(28))
                 rootInfo.ScreenReaderFocusable = false;
             rootInfo.RemoveAction(AccessibilityNodeInfo.AccessibilityAction.ActionFocus);
@@ -404,6 +404,21 @@ internal sealed class AwAUIAccessibilityNodeProvider : AccessibilityNodeProvider
 
         AddActions(info, node, selfVisible, important, clickable, focusable, focused, editable, expanded, collapsed);
         return info;
+    }
+
+    public override IList<AccessibilityNodeInfo> FindAccessibilityNodeInfosByText(string? text, int virtualViewId)
+    {
+        var results = new List<AccessibilityNodeInfo>();
+        var snapshot = _bridge.EnsureSnapshot();
+        if (snapshot is null) return results;
+        string? root = snapshot.RootId;
+        if (virtualViewId != HostViewId && !_bridge.TryGetNodeId(virtualViewId, out root)) return results;
+        foreach (string id in MobileAccessibilityMapping.FindAndroidNodesByText(_bridge.NodesById, root, text))
+        {
+            if (CreateAccessibilityNodeInfo(_bridge.GetOrCreateVirtualId(id)) is { } info)
+                results.Add(info);
+        }
+        return results;
     }
 
     public override AccessibilityNodeInfo? FindFocus(NodeFocus focus)

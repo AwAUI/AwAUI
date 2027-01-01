@@ -268,10 +268,16 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
             return JsonSerializer.Serialize(new { type = "error", error = hint, needsBuild = !disableProjectCode });
         }
 
+        return await MountStandaloneAsync(standalone, uri, filePath!, project, sessionId, id, variantId, disableProjectCode, ct).ConfigureAwait(false);
+    }
+
+    async Task<string> MountStandaloneAsync(HotPatchCompileResult standalone, string uri, string filePath,
+        ProjectContext? project, string sessionId, string id, string? variantId, bool disableProjectCode, CancellationToken ct)
+    {
         _sessions[sessionId] = new SessionRecord
         {
             Uri = uri,
-            ComponentType = standalone.TargetTypeName,
+            ComponentType = standalone.TargetTypeName!,
             IsStandalone = true,
             DisableProjectCode = disableProjectCode,
         };
@@ -290,7 +296,7 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
             id,
             sessionId,
             cmd = "mountBytes",
-            dllBase64 = Convert.ToBase64String(standalone.DllBytes),
+            dllBase64 = Convert.ToBase64String(standalone.DllBytes!),
             pdbBase64 = standalone.PdbBytes is { Length: > 0 } ? Convert.ToBase64String(standalone.PdbBytes) : null,
             componentType = standalone.TargetTypeName,
             variantId,
@@ -658,19 +664,26 @@ public sealed class PreviewOrchestrator : CustomLspHandler, IDisposable
             return await SendWorkerRequestAsync(id, mountBytesCmd, ct).ConfigureAwait(false);
         }
 
-        // If this session was never mounted (e.g. initial open had a compile/load error) or was mounted
-        // in standalone/safe mode, re-run OpenPreviewAsync so fixing the error immediately restores preview!
-        if (!_sessions.TryGetValue(sessionId, out SessionRecord? rec) || rec.IsStandalone)
+        if (!_sessions.TryGetValue(sessionId, out SessionRecord? rec))
+            return await OpenPreviewAsync(uri, variantId: null, ct, sessionId, content).ConfigureAwait(false);
+
+        // After a fallback, use the editor buffer even when the file has already been saved.
+        // Reopening a built project would otherwise load its stale on-disk assembly.
+        if (rec.IsStandalone)
         {
-            return await OpenPreviewAsync(uri, variantId: null, ct, sessionId, content, rec?.DisableProjectCode == true).ConfigureAwait(false);
+            var standalone = HotPatchCompiler.CompileStandalonePreview(content, filePath, project, rec.DisableProjectCode);
+            if (!standalone.Ok) return JsonSerializer.Serialize(new { type = "compileError", error = standalone.Error });
+            return await MountStandaloneAsync(standalone, uri, filePath, project, sessionId, id, null, rec.DisableProjectCode, ct).ConfigureAwait(false);
         }
 
-        // L2 In-Memory Roslyn Hot-Swap Patch (~50-70ms, state-preserving!)
-        HotPatchCompileResult compiled = HotPatchCompiler.CompileAwauiPatch(content, filePath, project);
+        var (compiled, remount) = HotPatchCompiler.CompilePreviewEdit(content, filePath, project);
         if (!compiled.Ok || compiled.DllBytes is null || compiled.TargetTypeName is null)
         {
             return JsonSerializer.Serialize(new { type = "compileError", error = compiled.Error });
         }
+
+        if (remount)
+            return await MountStandaloneAsync(compiled, uri, filePath, project, sessionId, id, null, false, ct).ConfigureAwait(false);
 
         if (!string.IsNullOrEmpty(compiled.TailwindCss) && !string.IsNullOrEmpty(compiled.TailwindKey))
         {

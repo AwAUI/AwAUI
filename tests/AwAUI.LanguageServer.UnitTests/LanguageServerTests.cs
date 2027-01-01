@@ -505,6 +505,14 @@ public class LanguageServerTests
             Assert.DoesNotContain(diags, d => d.Code == "CS0628");
             Assert.Empty(diags);
 
+            // #355: imported type + short injected name in @code, including incremental edits.
+            string injected = awauiSource.Replace("@inject Vm ViewModel", "@using Demo\n@inject Vm VM")
+                .Replace("Bridge.Bind(ViewModel,", "Bridge.Bind(VM,");
+            Assert.Empty(service.UpdateDocument(uri, injected));
+            Assert.Contains(service.UpdateDocument(uri, injected.Replace("@inject Vm VM", "@inject Vm Other")),
+                d => d.Code == "CS0103" && d.Message.Contains("VM"));
+            Assert.Empty(service.UpdateDocument(uri, injected));
+
             // 反向校验：确保 Roslyn 语义诊断确实在工作（传错类型应报 CS1503）
             string invalidSource = awauiSource.Replace("Bridge.Bind(ViewModel,", "Bridge.Bind(123,");
             IReadOnlyList<LspDiagnostic> invalidDiags = service.UpdateDocument(uri, invalidSource);
