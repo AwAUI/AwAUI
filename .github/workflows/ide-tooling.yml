@@ -40,7 +40,12 @@ on:
         default: ""
         type: string
       publish_vscode:
-        description: "Publish .vsix to VS Code Marketplace / Open VSX (requires VSCE_PAT / OVSX_PAT secrets)"
+        description: "Publish .vsix to VS Code Marketplace (requires VSCE_PAT secret)"
+        required: false
+        default: false
+        type: boolean
+      publish_openvsx:
+        description: "Publish the VS Code .vsix to Open VSX only (requires OVSX_PAT and access to awaui)"
         required: false
         default: false
         type: boolean
@@ -445,6 +450,72 @@ jobs:
           cat awaui-ide-SHA256SUMS.txt
           gh release upload "$RELEASE_TAG" * --clobber --repo "${{ github.repository }}"
 
+  publish-openvsx:
+    name: Publish VS Code Extension to Open VSX
+    needs: [ build-server, package-vscode ]
+    if: >-
+      (github.event_name == 'release' && needs.build-server.outputs.is_prerelease != 'true')
+      || (github.event_name == 'workflow_dispatch' && inputs.publish_openvsx)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check Open VSX configuration
+        id: config
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [[ -n "$OVSX_PAT" ]]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo '::error::Open VSX publishing was requested but OVSX_PAT is missing. See .github/PUBLISHING.md.'
+            exit 1
+          else
+            echo '::warning::OVSX_PAT is missing; skipping Open VSX publish. See .github/PUBLISHING.md.'
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.config.outputs.enabled == 'true'
+        with:
+          node-version: "24"
+
+      - uses: actions/download-artifact@v4
+        if: steps.config.outputs.enabled == 'true'
+        with:
+          name: awaui-vscode-vsix
+          path: dist
+
+      - name: Check VSIX identity and install Open VSX CLI
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          EXPECTED_VERSION: ${{ needs.build-server.outputs.vscode_version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/awaui-vscode-*.vsix)
+          if (( ${#files[@]} != 1 )); then
+            echo '::error::Expected exactly one VS Code VSIX.'
+            exit 1
+          fi
+          unzip -p "${files[0]}" extension/package.json | node -e '
+            const pkg = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const assert = require("node:assert/strict");
+            assert.equal(pkg.publisher, "awaui");
+            assert.equal(pkg.name, "vscode-awaui");
+            assert.equal(pkg.version, process.env.EXPECTED_VERSION);
+          '
+          npm install --prefix "$RUNNER_TEMP/ovsx" --ignore-scripts --no-audit --no-fund ovsx@1.5.1
+
+      - name: Verify namespace access and publish the prebuilt VSIX
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          set -euo pipefail
+          ovsx="$RUNNER_TEMP/ovsx/node_modules/.bin/ovsx"
+          "$ovsx" verify-pat awaui
+          # The VSIX already contains the release channel selected by vsce.
+          "$ovsx" publish dist/awaui-vscode-*.vsix --skip-duplicate
+
   publish-marketplaces:
     name: Publish VS Code & Rider to Marketplaces
     needs: [ build-server, package-vscode, package-rider ]
@@ -494,37 +565,6 @@ jobs:
           if [ "$STATUS" -ne 0 ]; then
             if echo "$OUTPUT" | grep -qi "already exists"; then
               echo "::warning::VS Code Marketplace already has this version; skipping duplicate publish."
-              exit 0
-            fi
-            exit "$STATUS"
-          fi
-
-      - name: Publish to Open VSX Registry
-        if: >-
-          (github.event_name == 'release' && needs.build-server.outputs.is_prerelease != 'true')
-          || (github.event_name == 'workflow_dispatch' && inputs.publish_vscode == true)
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
-          IS_PRERELEASE: ${{ needs.build-server.outputs.is_prerelease }}
-        run: |
-          set -euo pipefail
-          if [ -z "${OVSX_PAT:-}" ]; then
-            echo "::notice::OVSX_PAT secret is not configured; skipping Open VSX publish."
-            exit 0
-          fi
-          VSIX="$(find dist -maxdepth 1 -name 'awaui-vscode-*.vsix' | head -n 1)"
-          ARGS=(publish "$VSIX" -p "$OVSX_PAT")
-          if [ "$IS_PRERELEASE" = "true" ]; then
-            ARGS+=(--pre-release)
-          fi
-          set +e
-          OUTPUT="$(npx --yes ovsx "${ARGS[@]}" 2>&1)"
-          STATUS=$?
-          set -e
-          echo "$OUTPUT"
-          if [ "$STATUS" -ne 0 ]; then
-            if echo "$OUTPUT" | grep -qi "already published\|already exists"; then
-              echo "::warning::Open VSX already has this version; skipping duplicate publish."
               exit 0
             fi
             exit "$STATUS"

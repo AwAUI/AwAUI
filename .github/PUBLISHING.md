@@ -121,10 +121,20 @@ unzip -l artifacts/packages/AwAUI.Foundation.0.1.0.nupkg
 |---|---|---|
 | `VSCE_PAT` | VS Code Marketplace（并作为 Visual Studio Marketplace 的默认回退） | Azure DevOps PAT，需勾选 **Marketplace → Manage / Publish**，且 Publisher 为 `awaui` |
 | `VS_MARKETPLACE_PAT` | Visual Studio Marketplace（可选独立 PAT） | 不设置时自动回退使用 `VSCE_PAT` |
-| `OVSX_PAT` | Open VSX Registry（Cursor / Windsurf / VSCodium 等） | 可选；未设置时自动跳过 |
+| `OVSX_PAT` | Open VSX Registry（Cursor / Windsurf / VSCodium 等） | 稳定版自动发布时未设置则警告并跳过；手动指定发布时必须配置 |
 | `JETBRAINS_MARKETPLACE_TOKEN` | JetBrains Marketplace（Rider 插件 `com.awaui.rider`） | JetBrains Hub Permanent Token；**首次上架前需先在 [plugins.jetbrains.com/plugin/add](https://plugins.jetbrains.com/plugin/add) 手动提交一次 `.zip`**，后续版本即全自动上传（预发布版自动推送至 `eap` 频道） |
 
 ## 触发方式
 
 1. **随版本发布**：创建并发布 GitHub Release（如 `v0.2.3`），所有已配置 Secret 的市场会自动发布。
-2. **手动触发**：进入 GitHub Actions → **Package IDE Tooling (VS Code, Visual Studio & Rider)** → **Run workflow**，可选填 `version`，勾选 `publish_vscode`、`publish_vs`、`publish_rider`。
+2. **手动触发**：进入 GitHub Actions → **Package IDE Tooling (VS Code, Visual Studio & Rider)** → **Run workflow**，可选填 `version`，按需勾选 `publish_vscode`、`publish_openvsx`、`publish_vs`、`publish_rider`。`publish_vscode` 仅发布到 Microsoft VS Code Marketplace，不再同时触发 Open VSX。
+
+## Open VSX 首次上架与补发（#354）
+
+插件 ID 是 `awaui.vscode-awaui`。Open VSX 的命名空间与 Microsoft Marketplace 的 Publisher 相互独立，不能复用 `VSCE_PAT`。
+
+1. 由维护者按照 [Open VSX 发布指南](https://github.com/eclipse-openvsx/openvsx/wiki/Publishing-Extensions) 登录，关联使用同一 GitHub 用户名的 Eclipse 账号，并阅读、签署 Publisher Agreement。
+2. 在 [Access Tokens](https://open-vsx.org/user-settings/tokens) 创建专用令牌。先检查 [awaui 命名空间](https://open-vsx.org/api/awaui)：仅在确认尚不存在且有权代表项目时，使用 `npx --yes ovsx@1.5.1 create-namespace awaui` 创建一次。若已存在，向所有者申请发布权限。创建命名空间不等于获得[已验证所有者标识](https://github.com/eclipse-openvsx/openvsx/wiki/Namespace-Access)。
+3. 在可信终端通过环境变量 `OVSX_PAT` 向 CLI 提供令牌，运行 `npx --yes ovsx@1.5.1 verify-pat awaui` 检查权限。在仓库 **Settings → Secrets and variables → Actions** 配置 `OVSX_PAT`，或使用 `gh secret set OVSX_PAT --repo AwAUI/AwAUI` 交互式录入。不要将令牌写进命令参数、日志或 Issue。
+4. 新的稳定版 Release 自动发布。首次上架或单独补发时，选择可信的工作流分支，手动运行 `ide-tooling.yml`，仅勾选 `publish_openvsx`。**版本输入只设置版本号，不会检出该版本的源码**；请确认所选提交和版本匹配。发布任务只依赖共享后端与 VS Code 包，使用已验证的 VSIX，不依赖 Rider 或 Visual Studio 发布结果。
+5. 检查 [公开插件 API](https://open-vsx.org/api/awaui/vscode-awaui) 的 `version`、`downloadable` 和下载链接，并在目标编辑器中安装验证。CLI 会跳过重复版本，不能覆盖已发布包；修订包请使用新版本号。权限、扫描或上传错误需根据任务日志处理。
