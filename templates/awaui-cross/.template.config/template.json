@@ -43,6 +43,12 @@
       "defaultValue": "false",
       "description": "Include Android head (<Framework>-android + GLES)."
     },
+    "AndroidTv": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Enable Android TV Leanback launcher support on the Android head (LEANBACK_LAUNCHER, TV banner, leanback + non-required touchscreen features)."
+    },
     "Harmony": {
       "type": "parameter",
       "datatype": "bool",
@@ -184,6 +190,7 @@
         { "condition": "(!NetWasm)", "exclude": [ "src/AwAUICrossApp.NetWasm/**" ] },
         { "condition": "(!Ios)", "exclude": [ "src/AwAUICrossApp.iOS/**" ] },
         { "condition": "(!Android)", "exclude": [ "src/AwAUICrossApp.Android/**" ] },
+        { "condition": "(!AndroidTv)", "exclude": [ "src/AwAUICrossApp.Android/Resources/drawable/tv_banner.xml" ] },
         { "condition": "(!Harmony)", "exclude": [ "src/AwAUICrossApp.HarmonyOS/**" ] },
         { "condition": "(!UseShadcn)", "exclude": [ "src/AwAUICrossApp/awaui.json" ] },
         { "condition": "(!UseTailwind)", "exclude": [ "src/AwAUICrossApp/Styles/**" ] },

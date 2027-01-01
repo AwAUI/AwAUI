@@ -221,11 +221,11 @@ internal sealed class AwAUIInputConnection : BaseInputConnection
             return true;
         }
 
-        if (e.KeyCode is Keycode.Enter or Keycode.NumpadEnter)
+        if (e.KeyCode is Keycode.Enter or Keycode.NumpadEnter or Keycode.DpadCenter)
         {
             if (e.Action == KeyEventActions.Down)
             {
-                if (_client.Options.Multiline && !_client.Options.IsReadOnly)
+                if (_client.Options.Multiline && !_client.Options.IsReadOnly && e.KeyCode != Keycode.DpadCenter)
                 {
                     _client.Commit("\n");
                     _inputMethod.DismissEditMenu();

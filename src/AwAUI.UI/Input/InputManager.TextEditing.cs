@@ -587,6 +587,12 @@ public sealed partial class InputManager
                 if (composing) return true;
                 if ((mods & KeyModifiers.Control) != 0 && mac) return false; // macOS 的 Ctrl+方向键属于系统（调度中心）
                 var nav = EditingKey(raw.Key, logicalKey);
+                bool directionalNav = _root.FocusManager.IsDirectionalNavigationEnabled
+                    && !shift && !word && !line
+                    && (mods & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) == 0;
+                // 方向焦点导航模式下（如 Android TV），单行输入框不吞掉上下方向键，允许遥控器上下切换表单项。
+                if (directionalNav && !input.IsMultiline && nav is PhysicalKey.ArrowUp or PhysicalKey.ArrowDown)
+                    return false;
                 bool forward = nav is PhysicalKey.ArrowRight or PhysicalKey.End or PhysicalKey.ArrowDown;
                 bool horizontal = nav is PhysicalKey.ArrowLeft or PhysicalKey.ArrowRight;
                 var affinity = TextAffinity.Upstream;
@@ -616,6 +622,12 @@ public sealed partial class InputManager
                     target = input.IsPassword ? (forward ? v.Length : 0) : forward ? TextEditing.NextWordEnd(v, focus) : TextEditing.PreviousWordStart(v, focus);
                 else
                     target = forward ? TextEditing.NextGrapheme(v, focus) : TextEditing.PreviousGrapheme(v, focus);
+                // 方向焦点导航模式下，无选区且光标已抵文本边界（无法继续移动）时放行方向键，交给空间导航切换到相邻控件。
+                if (directionalNav && s == e && nav is PhysicalKey.ArrowLeft or PhysicalKey.ArrowRight or PhysicalKey.ArrowUp or PhysicalKey.ArrowDown
+                    && target == focus && (!fresh || affinity == input.FocusAffinity))
+                {
+                    return false;
+                }
                 input.History.BreakCoalescing(); // 光标移动后新的编辑单独成组
                 input.SetSelectionCore(shift ? anchor : target, target, affinity);
                 return true;

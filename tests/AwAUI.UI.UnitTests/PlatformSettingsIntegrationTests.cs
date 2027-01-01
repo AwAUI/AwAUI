@@ -80,6 +80,44 @@ public class PlatformSettingsIntegrationTests
     }
 
     [Fact]
+    public void Tv_form_factor_syncs_root_attribute_pointer_none_and_directional_navigation()
+    {
+        var settings = new PlatformIntegrationSupport.FakePlatformSettings
+        {
+            DeviceFormFactor = DeviceFormFactor.Tv,
+            PrimaryPointer = PointerCapability.None,
+            AnyPointer = PointerCapability.None,
+        };
+        const string css = """
+            #probe { position: absolute; left: 0; top: 0; width: 10px; height: 10px; }
+            :root[data-aw-form-factor="tv"] #probe { width: 48px; }
+            @media (pointer: none) { #probe { height: 27px; } }
+            """;
+        var host = PlatformIntegrationSupport.CreateHost(new Div { Id = "probe" }, css, settings);
+        using (host)
+        {
+            var probe = host.Root.RootElement.ById("probe");
+            Assert.Equal(DeviceFormFactor.Tv, host.Root.FormFactor);
+            Assert.Equal("tv", host.Root.RootElement.GetAttribute("data-aw-form-factor"));
+            Assert.True(host.Root.FocusManager.IsDirectionalNavigationEnabled);
+            Assert.Equal(48, probe.BoundingRect.Width, 3);
+            Assert.Equal(27, probe.BoundingRect.Height, 3);
+
+            settings.DeviceFormFactor = DeviceFormFactor.Desktop;
+            settings.PrimaryPointer = PointerCapability.Fine;
+            settings.AnyPointer = PointerCapability.Fine;
+            settings.RaiseChanged();
+            host.RunFrame();
+
+            Assert.Equal(DeviceFormFactor.Desktop, host.Root.FormFactor);
+            Assert.Equal("desktop", host.Root.RootElement.GetAttribute("data-aw-form-factor"));
+            Assert.False(host.Root.FocusManager.IsDirectionalNavigationEnabled);
+            Assert.Equal(10, probe.BoundingRect.Width, 3);
+            Assert.Equal(10, probe.BoundingRect.Height, 3);
+        }
+    }
+
+    [Fact]
     public void Accent_color_is_exposed_as_a_css_custom_property_and_updates_on_changed()
     {
         var settings = new PlatformIntegrationSupport.FakePlatformSettings { Accent = Color.FromRgb(0x12, 0x34, 0x56) };

@@ -41,6 +41,21 @@ public static class AndroidInputMapping
     public const int MetaCtrlOn = 0x1000;
     public const int MetaMetaOn = 0x10000;
 
+    // Android KeyEvent.KEYCODE_* 常量（TV / 手柄确认与返回）
+    public const int KeyCodeDpadCenter = 23;
+    public const int KeyCodeButtonA = 96;
+    public const int KeyCodeButtonB = 97;
+
+    // Android Configuration.UI_MODE_TYPE_* 常量
+    public const int UiModeTypeMask = 0x0f;
+    public const int UiModeTypeNormal = 0x01;
+    public const int UiModeTypeDesk = 0x02;
+    public const int UiModeTypeCar = 0x03;
+    public const int UiModeTypeTelevision = 0x04;
+    public const int UiModeTypeAppliance = 0x05;
+    public const int UiModeTypeWatch = 0x06;
+    public const int UiModeTypeVrHeadset = 0x07;
+
     /// <summary>把 Android <c>TOOL_TYPE_*</c> 映射为 <see cref="PointerType"/>。</summary>
     public static PointerType MapToolType(int toolType) => toolType switch
     {
@@ -89,6 +104,7 @@ public static class AndroidInputMapping
         20 => PhysicalKey.ArrowDown,
         21 => PhysicalKey.ArrowLeft,
         22 => PhysicalKey.ArrowRight,
+        KeyCodeDpadCenter => PhysicalKey.Enter,
         29 => PhysicalKey.KeyA,
         30 => PhysicalKey.KeyB,
         31 => PhysicalKey.KeyC,
@@ -137,6 +153,8 @@ public static class AndroidInputMapping
         82 => PhysicalKey.ContextMenu,
         92 => PhysicalKey.PageUp,
         93 => PhysicalKey.PageDown,
+        KeyCodeButtonA => PhysicalKey.Enter,
+        KeyCodeButtonB => PhysicalKey.Escape,
         111 => PhysicalKey.Escape,
         112 => PhysicalKey.Delete,
         113 => PhysicalKey.ControlLeft,
@@ -344,5 +362,55 @@ public static class AndroidInputMapping
             _ => 0.0,
         };
         return dip <= 0.0 ? 0 : Math.Max(1, (int)Math.Round(dip * scale));
+    }
+
+    /// <summary>判断 Android 按键码是否为遥控器/手柄确认键（<c>KEYCODE_DPAD_CENTER</c> 或 <c>KEYCODE_BUTTON_A</c>）。</summary>
+    public static bool IsDpadActivateKeyCode(int keyCode) =>
+        keyCode is KeyCodeDpadCenter or KeyCodeButtonA;
+
+    /// <summary>
+    /// 结合 Android <c>UiModeManager.CurrentModeType</c> / <c>Configuration.UiMode</c>、Leanback 特性与最小屏幕宽度（dp）
+    /// 推导跨平台 <see cref="DeviceFormFactor"/>。
+    /// </summary>
+    public static DeviceFormFactor ResolveFormFactor(int uiMode, bool hasLeanbackFeature, int smallestScreenWidthDp)
+    {
+        int modeType = uiMode & UiModeTypeMask;
+        if (modeType == UiModeTypeTelevision || hasLeanbackFeature) return DeviceFormFactor.Tv;
+        if (modeType == UiModeTypeWatch) return DeviceFormFactor.Watch;
+        if (modeType == UiModeTypeCar) return DeviceFormFactor.Automotive;
+        if (modeType == UiModeTypeDesk) return DeviceFormFactor.Desktop;
+        return smallestScreenWidthDp >= 600 ? DeviceFormFactor.Tablet : DeviceFormFactor.Phone;
+    }
+
+    /// <summary>
+    /// 结合设备形态、触摸屏能力与精确指针（鼠标/触控板）存在性推导 CSS <c>pointer</c> / <c>any-pointer</c> 能力。
+    /// 无触摸屏也无鼠标的 Android TV 返回 <see cref="PointerCapability.None"/>，以匹配 <c>@media (pointer: none)</c>。
+    /// </summary>
+    public static (PointerCapability Primary, PointerCapability Any) ResolvePointerCapabilities(
+        DeviceFormFactor formFactor,
+        bool hasTouchscreen,
+        bool hasFinePointer)
+    {
+        if (formFactor == DeviceFormFactor.Tv)
+        {
+            if (hasTouchscreen)
+                return (PointerCapability.Coarse, PointerCapability.Coarse);
+            if (hasFinePointer)
+                return (PointerCapability.Fine, PointerCapability.Fine);
+            return (PointerCapability.None, PointerCapability.None);
+        }
+        if (formFactor == DeviceFormFactor.Desktop)
+        {
+            if (hasFinePointer)
+                return (PointerCapability.Fine, hasTouchscreen ? PointerCapability.Coarse : PointerCapability.Fine);
+            return hasTouchscreen
+                ? (PointerCapability.Coarse, PointerCapability.Coarse)
+                : (PointerCapability.Fine, PointerCapability.Fine);
+        }
+        if (!hasTouchscreen && hasFinePointer)
+            return (PointerCapability.Fine, PointerCapability.Fine);
+        if (!hasTouchscreen)
+            return (PointerCapability.None, PointerCapability.None);
+        return (PointerCapability.Coarse, PointerCapability.Coarse);
     }
 }

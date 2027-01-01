@@ -429,7 +429,31 @@ public sealed class CrossPlatformTemplatesTests
         CliRun android = CliHarness.Run("new", "Droid11", "-t", "awaui-android-app", "--framework", "net11.0", "-o", temp.Path, "--templates", TemplatesRoot);
         Assert.Equal(0, android.ExitCode);
         Assert.Contains("<TargetFramework>net11.0-android</TargetFramework>", File.ReadAllText(Path.Combine(temp.Path, "Droid11", "Droid11.csproj")));
+        Assert.False(File.Exists(Path.Combine(temp.Path, "Droid11", "Resources", "drawable", "tv_banner.xml")));
+        Assert.DoesNotContain("LEANBACK_LAUNCHER", File.ReadAllText(Path.Combine(temp.Path, "Droid11", "MainActivity.cs")));
+        Assert.DoesNotContain("android:banner", File.ReadAllText(Path.Combine(temp.Path, "Droid11", "AndroidManifest.xml")));
         AssertNoTemplateArtifacts(Path.Combine(temp.Path, "Droid11"), "AwAUIAndroidApp");
+
+        CliRun androidTv = CliHarness.Run("new", "LivingRoomTv", "-t", "awaui-android-app", "--android-tv", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, androidTv.ExitCode);
+        string tvRoot = Path.Combine(temp.Path, "LivingRoomTv");
+        Assert.True(File.Exists(Path.Combine(tvRoot, "Resources", "drawable", "tv_banner.xml")));
+        string tvManifest = File.ReadAllText(Path.Combine(tvRoot, "AndroidManifest.xml"));
+        Assert.Contains("android.software.leanback", tvManifest);
+        Assert.Contains("android.hardware.touchscreen", tvManifest);
+        Assert.Contains("android:banner=\"@drawable/tv_banner\"", tvManifest);
+        string tvActivity = File.ReadAllText(Path.Combine(tvRoot, "MainActivity.cs"));
+        Assert.Contains("Intent.CategoryLeanbackLauncher", tvActivity);
+        Assert.Contains("ConfigChanges.Navigation", tvActivity);
+        AssertNoTemplateArtifacts(tvRoot, "AwAUIAndroidApp");
+
+        CliRun crossTv = CliHarness.Run("new", "CrossTv", "-t", "awaui-cross", "--platforms", "desktop,android", "--android-tv", "-o", temp.Path, "--templates", TemplatesRoot);
+        Assert.Equal(0, crossTv.ExitCode);
+        string crossTvAndroid = Path.Combine(temp.Path, "CrossTv", "src", "CrossTv.Android");
+        Assert.True(File.Exists(Path.Combine(crossTvAndroid, "Resources", "drawable", "tv_banner.xml")));
+        Assert.Contains("android.software.leanback", File.ReadAllText(Path.Combine(crossTvAndroid, "AndroidManifest.xml")));
+        Assert.Contains("Intent.CategoryLeanbackLauncher", File.ReadAllText(Path.Combine(crossTvAndroid, "MainActivity.cs")));
+        AssertNoTemplateArtifacts(Path.Combine(temp.Path, "CrossTv"), "AwAUICrossApp");
 
         CliRun harmony = CliHarness.Run("new", "Harmony11", "-t", "awaui-harmony-app", "--framework", "net11.0", "-o", temp.Path, "--templates", TemplatesRoot);
         Assert.Equal(0, harmony.ExitCode);

@@ -15,7 +15,7 @@ namespace AwAUI.UI;
 /// </para>
 /// <para>事件顺序：旧焦点 <c>blur</c> → <c>focusout</c>（输入框内容有变化时其后 <c>change</c>）→ 新焦点 <c>focus</c> → <c>focusin</c>。</para>
 /// </summary>
-public sealed class FocusManager
+public sealed partial class FocusManager
 {
     readonly UIRoot _root;
     Element? _focused;
@@ -121,6 +121,7 @@ public sealed class FocusManager
         _focused = element;
         element.SetState(PseudoStates.Focus, true);
         element.SetState(PseudoStates.FocusVisible, visible);
+        RecordFocusMemory(element);
         if (element is InputElement input) input.OnFocused();
         _root.Input.OnFocusEntered(element);
         _root.Input.Dispatch(element, new FocusEvent("focus", bubbles: false) { RelatedTarget = old, Origin = origin }, EventKind.Focus, null);

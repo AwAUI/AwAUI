@@ -86,6 +86,18 @@ public static class DefaultStyleSheet
         }
         textarea:focus-visible { outline: 2px solid #4f8cf7; outline-offset: 0; border-color: #4f8cf7; }
         textarea:disabled { opacity: 0.6; }
+        [tabindex]:focus-visible { outline: 2px solid #4f8cf7; outline-offset: 2px; }
+        :root[data-aw-form-factor="tv"] {
+          --aw-tv-overscan-x: 48px;
+          --aw-tv-overscan-y: 27px;
+        }
+        :root[data-aw-form-factor="tv"] :focus-visible {
+          outline: 3px solid #4f8cf7;
+          outline-offset: 3px;
+        }
+        @media (pointer: none) {
+          :focus-visible { outline: 3px solid #4f8cf7; outline-offset: 3px; }
+        }
         """;
 
     static readonly System.Lazy<StyleSheet> s_sheet = new(() =>

@@ -19,6 +19,12 @@
       "defaultValue": "false",
       "description": "Dock the built-in DevTools panel into the app and enable remote inspection in Debug builds (AwAUI.DevTools)."
     },
+    "AndroidTv": {
+      "type": "parameter",
+      "datatype": "bool",
+      "defaultValue": "false",
+      "description": "Enable Android TV Leanback launcher support (LEANBACK_LAUNCHER intent filter, TV banner drawable, leanback + non-required touchscreen features)."
+    },
     "Framework": {
       "type": "parameter",
       "datatype": "choice",
@@ -44,5 +50,12 @@
       "replaces": "__AWAUI_ANDROID_MIN_SDK__",
       "description": "Minimum supported Android API level (SupportedOSPlatformVersion)."
     }
-  }
+  },
+  "sources": [
+    {
+      "modifiers": [
+        { "condition": "(!AndroidTv)", "exclude": [ "Resources/drawable/tv_banner.xml" ] }
+      ]
+    }
+  ]
 }

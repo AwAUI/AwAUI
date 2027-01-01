@@ -406,6 +406,12 @@ public static class CliApplication
                     case "--no-android":
                         parameters["Android"] = "false";
                         break;
+                    case "--android-tv":
+                        parameters["AndroidTv"] = "true";
+                        break;
+                    case "--no-android-tv":
+                        parameters["AndroidTv"] = "false";
+                        break;
                     case "--harmony":
                         parameters["Harmony"] = "true";
                         break;
@@ -1287,6 +1293,7 @@ public static class CliApplication
         "      --netwasm/--no-netwasm 开关 NetWasm 独立 AOT 浏览器端头项目（net10.0-netwasm）\n" +
         "      --ios/--no-ios         开关 iOS 端头项目\n" +
         "      --android/--no-android 开关 Android 端头项目\n" +
+        "      --android-tv/--no-android-tv 启用 Android TV Leanback 启动器与 TV Banner 配置\n" +
         "      --harmony/--no-harmony 开关 HarmonyOS NEXT 端头项目\n" +
         "      --ui <arc|shadcn|fluent> 选择 UI 组件栈（默认 arc，即推荐的 AwA.Arc）\n" +
         "      --mvvm/--no-mvvm       开关 AwAUI.Mvvm 视图模型脚手架\n" +

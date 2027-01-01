@@ -44,6 +44,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     bool _tableLayout;
     bool _inlineFormatting;
     bool _useSynchronizationContext;
+    DirectionalFocusNavigationMode? _directionalFocusNavigation;
     bool _disposed;
 
     /// <summary>派生类型的自身引用，用于链式返回。</summary>
@@ -129,6 +130,17 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
     {
         ThrowIfDisposed();
         _scrollPhysics = physics ?? throw new ArgumentNullException(nameof(physics));
+        return Self;
+    }
+
+    /// <summary>
+    /// 配置方向键（D-pad / 键盘方向键）空间焦点导航模式。默认 <see cref="DirectionalFocusNavigationMode.Auto"/>
+    /// （在 Android TV 或无指针设备上自动启用，桌面与触屏手机保持既有滚动行为）。
+    /// </summary>
+    public TSelf UseDirectionalFocusNavigation(DirectionalFocusNavigationMode mode = DirectionalFocusNavigationMode.Enabled)
+    {
+        ThrowIfDisposed();
+        _directionalFocusNavigation = mode;
         return Self;
     }
 
@@ -470,6 +482,7 @@ public abstract class AppBuilder<TSelf> : IDisposable where TSelf : AppBuilder<T
         if (_tableLayout) host.Pipeline.TableLayoutEnabled = true;
         if (_inlineFormatting) host.Pipeline.InlineFormattingEnabled = true;
         if (_scrollPhysics is not null) host.Pipeline.DefaultScrollPhysics = _scrollPhysics;
+        if (_directionalFocusNavigation is { } dirNav) host.Root.FocusManager.DirectionalNavigationMode = dirNav;
         if (_useSynchronizationContext && host.Dispatcher is { } dispatcher && dispatcher.CheckAccess())
             host.EnableSynchronizationContext();
         ApplyDefaultTheme(host);

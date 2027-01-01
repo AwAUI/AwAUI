@@ -52,6 +52,8 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     WindowBackdrop _backdrop = WindowBackdrop.None;
     bool _isActive = true;
     bool _background;
+    bool _isSoftKeyboardVisible;
+    bool _consumedTvImeActivationDown;
     bool _disposed;
 
     internal AndroidWindow(AndroidPlatform platform, Activity activity, WindowOptions options)
@@ -366,7 +368,13 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         if (state == AppLifecycle.Background)
         {
             _background = true;
+            _isSoftKeyboardVisible = false;
+            _consumedTvImeActivationDown = false;
             _frameClock.Cancel();
+        }
+        else if (state == AppLifecycle.Inactive)
+        {
+            _consumedTvImeActivationDown = false;
         }
         else if (state == AppLifecycle.Foreground)
         {
@@ -385,16 +393,46 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     }
 
     /// <summary>
-    /// 处理系统返回键：若已挂载 <see cref="IBackButtonService"/> 订阅者（例如 <c>NavigationHost</c>），
-    /// 优先交给导航层处理；否则触发 <see cref="IWindowEvents.OnCloseRequested"/>，允许关闭时结束 Activity。
+    /// 处理系统返回键：先交给 UI 层（关闭最上层 <c>DismissableLayer</c> 或组件自定义 Escape 处理）；
+    /// 未消费时若已挂载 <see cref="IBackButtonService"/> 订阅者（例如 <c>NavigationHost</c>），交给导航层处理；
+    /// 否则触发 <see cref="IWindowEvents.OnCloseRequested"/>，允许关闭时结束 Activity。
     /// </summary>
     public bool HandleBackPressed()
     {
+        if ((Events as IWindowLifecycleEvents)?.OnBackPressed() == true)
+            return true;
         if (_platform.BackButtonService.RaiseBackRequested())
             return true;
         if (Events is not null && !Events.OnCloseRequested())
             return true;
         _platform.Exit();
+        return true;
+    }
+
+    internal bool IsTelevision => _platform.SettingsInternal.FormFactor == DeviceFormFactor.Tv;
+
+    internal bool IsSoftKeyboardVisible => _isSoftKeyboardVisible;
+
+    internal void SetSoftKeyboardVisible(bool visible) => _isSoftKeyboardVisible = visible;
+
+    internal bool TryConsumeTvImeActivationKey(int keyCode, bool isDown)
+    {
+        if (!IsTelevision || !AndroidInputMapping.IsDpadActivateKeyCode(keyCode))
+            return false;
+        if (!isDown)
+        {
+            if (_consumedTvImeActivationDown)
+            {
+                _consumedTvImeActivationDown = false;
+                return true;
+            }
+            return false;
+        }
+        var client = _textInput.Client;
+        if (client is null || client.Options.IsReadOnly || client.Options.InputMode == TextInputMode.None || _isSoftKeyboardVisible)
+            return false;
+        _consumedTvImeActivationDown = true;
+        ShowSoftKeyboard();
         return true;
     }
 
@@ -492,12 +530,15 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         if (_imm is not null)
         {
             _view.RequestFocus();
+            _isSoftKeyboardVisible = true;
             _imm.ShowSoftInput(_view, ShowFlags.Implicit);
         }
     }
 
     internal void HideSoftKeyboard()
     {
+        _isSoftKeyboardVisible = false;
+        _consumedTvImeActivationDown = false;
         _imm?.HideSoftInputFromWindow(_view.WindowToken, HideSoftInputFlags.None);
     }
 
@@ -623,6 +664,16 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
         var ts = TimeSpan.FromMilliseconds(SystemClock.UptimeMillis());
         events.OnKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Enter, KeyModifiers.None, isRepeat: false, nativeCode: (int)Keycode.Enter, ts, "Enter"));
         events.OnKey(new RawKeyEvent(RawKeyEventType.Up, PhysicalKey.Enter, KeyModifiers.None, isRepeat: false, nativeCode: (int)Keycode.Enter, ts, "Enter"));
+    }
+
+    internal void DispatchSyntheticTabKey(bool shift)
+    {
+        var events = Events;
+        if (events is null) return;
+        var mods = shift ? KeyModifiers.Shift : KeyModifiers.None;
+        var ts = TimeSpan.FromMilliseconds(SystemClock.UptimeMillis());
+        events.OnKey(new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Tab, mods, isRepeat: false, nativeCode: (int)Keycode.Tab, ts, "Tab"));
+        events.OnKey(new RawKeyEvent(RawKeyEventType.Up, PhysicalKey.Tab, mods, isRepeat: false, nativeCode: (int)Keycode.Tab, ts, "Tab"));
     }
 }
 
@@ -769,6 +820,7 @@ internal sealed class AwAUISurfaceView : SurfaceView, ISurfaceHolderCallback, Vi
         double density = _owner.RenderScale;
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
         {
+            _owner.SetSoftKeyboardVisible(insets.IsVisible(WindowInsets.Type.Ime()));
             var all = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout() | WindowInsets.Type.Ime());
             var bars = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout());
             if (all is not null)
@@ -974,9 +1026,17 @@ internal sealed class AndroidTextInput : TextInputMethod
         _owner.TextContextMenu.Dismiss();
         _owner.RestartInput();
         if (newClient is not null && !newClient.Options.IsReadOnly && newClient.Options.InputMode != TextInputMode.None)
-            _owner.ShowSoftKeyboard();
+        {
+            // Android TV 上焦点经过表单输入框时不自动弹出软键盘，由遥控器 OK（DPAD_CENTER）显式唤出。
+            if (_owner.IsTelevision)
+                _owner.HideSoftKeyboard();
+            else
+                _owner.ShowSoftKeyboard();
+        }
         else
+        {
             _owner.HideSoftKeyboard();
+        }
     }
 
     public override void ResetComposition()
@@ -1042,13 +1102,23 @@ internal sealed class AndroidTextInput : TextInputMethod
                     _owner.HideSoftKeyboard();
                 return true;
 
+            case ImeAction.Next:
+                if (_owner.IsTelevision) _owner.HideSoftKeyboard();
+                _owner.DispatchSyntheticTabKey(shift: false);
+                return true;
+
+            case ImeAction.Previous:
+                if (_owner.IsTelevision) _owner.HideSoftKeyboard();
+                _owner.DispatchSyntheticTabKey(shift: true);
+                return true;
+
             case ImeAction.Go:
             case ImeAction.Search:
             case ImeAction.Send:
-            case ImeAction.Next:
-            case ImeAction.Previous:
             case ImeAction.Unspecified:
                 _owner.DispatchSyntheticEnterKey();
+                if (_owner.IsTelevision && !Client.Options.Multiline)
+                    _owner.HideSoftKeyboard();
                 return true;
 
             default:

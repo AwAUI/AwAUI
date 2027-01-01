@@ -15,6 +15,8 @@ internal sealed class PrimitiveRoot
 
     readonly UIRoot _root;
     bool _subscribed;
+    IDisposable? _directionalTrap;
+    Element? _directionalTrapContainer;
 
     PrimitiveRoot(UIRoot root) => _root = root;
 
@@ -42,16 +44,37 @@ internal sealed class PrimitiveRoot
             {
                 if (!ReferenceEquals(p, owner)) continue;
                 FocusScopes.AddBelow(model, existing);
+                SyncDirectionalTrap();
                 return;
             }
         }
         FocusScopes.Add(model);
+        SyncDirectionalTrap();
     }
 
     public void RemoveFocusScope(FocusScopeModel<Element> model)
     {
         FocusScopeOwners.Remove(model);
         FocusScopes.Remove(model);
+        SyncDirectionalTrap();
+    }
+
+    /// <summary>同步最上层生效的 Trapped <see cref="FocusScopeModel{T}"/> 到 <see cref="FocusManager"/>，防止方向键焦点越出模态对话框。</summary>
+    public void SyncDirectionalTrap()
+    {
+        Element? target = null;
+        var active = FocusScopes.Active;
+        if (active is { Trapped: true, IsPaused: false })
+            target = active.Container;
+        if (ReferenceEquals(target, _directionalTrapContainer)) return;
+        _directionalTrap?.Dispose();
+        _directionalTrap = null;
+        _directionalTrapContainer = null;
+        if (target is not null)
+        {
+            _directionalTrap = _root.FocusManager.RestrictDirectionalFocus(target);
+            _directionalTrapContainer = target;
+        }
     }
 
     public void AddLayer(DismissableLayer<Element> layer)

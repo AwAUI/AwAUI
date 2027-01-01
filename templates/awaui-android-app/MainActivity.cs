@@ -1,4 +1,7 @@
 using Android.App;
+//#if (AndroidTv)
+using Android.Content;
+//#endif
 using Android.Content.PM;
 using AwAUI;
 using AwAUI.Android;
@@ -21,7 +24,15 @@ namespace AwAUIAndroidApp;
         | ConfigChanges.SmallestScreenSize
         | ConfigChanges.ScreenLayout
         | ConfigChanges.UiMode
+//#if (AndroidTv)
+        | ConfigChanges.Navigation
+//#endif
         | ConfigChanges.FontScale)]
+//#if (AndroidTv)
+[IntentFilter(
+    new[] { Intent.ActionMain },
+    Categories = new[] { Intent.CategoryLeanbackLauncher })]
+//#endif
 public sealed class MainActivity : AwAUIActivity
 {
     // 页面用平台服务做触觉反馈与状态栏切换，所以从上下文取平台

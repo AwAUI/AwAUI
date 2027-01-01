@@ -2,6 +2,31 @@ using System;
 
 namespace AwAUI.UI;
 
+/// <summary>方向焦点导航（D-pad / 方向键空间导航）的移动方向。</summary>
+public enum FocusDirection : byte
+{
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// <summary>方向键空间焦点导航的启用策略。</summary>
+public enum DirectionalFocusNavigationMode : byte
+{
+    /// <summary>
+    /// 自动模式（默认）：当平台形态为电视（<see cref="AwAUI.Platform.DeviceFormFactor.Tv"/>）或主指针能力为
+    /// <see cref="AwAUI.Platform.PointerCapability.None"/> 时自动启用方向键空间导航；桌面与触屏手机保持原行为。
+    /// </summary>
+    Auto,
+
+    /// <summary>始终启用方向键空间导航（适用于桌面键盘、Kiosk 或自定义遥控器场景）。</summary>
+    Enabled,
+
+    /// <summary>始终关闭方向键空间导航（即使在 TV 上也仅执行默认容器滚动，适用于自定义全屏画布/游戏）。</summary>
+    Disabled,
+}
+
 /// <summary><see cref="Element.Focus(FocusOptions)"/> 的选项（DOM 的 <c>FocusOptions</c>，另加 Radix 的 <c>select</c>）。</summary>
 public sealed class FocusOptions
 {

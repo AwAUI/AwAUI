@@ -1,4 +1,7 @@
 using Android.App;
+//#if (AndroidTv)
+using Android.Content;
+//#endif
 using Android.Content.PM;
 using AwAUI;
 using AwAUI.Android;
@@ -18,7 +21,15 @@ namespace AwAUICrossApp.Android;
         | ConfigChanges.SmallestScreenSize
         | ConfigChanges.ScreenLayout
         | ConfigChanges.UiMode
+//#if (AndroidTv)
+        | ConfigChanges.Navigation
+//#endif
         | ConfigChanges.FontScale)]
+//#if (AndroidTv)
+[IntentFilter(
+    new[] { Intent.ActionMain },
+    Categories = new[] { Intent.CategoryLeanbackLauncher })]
+//#endif
 public sealed class MainActivity : AwAUIActivity
 {
     // OpenGL ES 渲染、系统字体与主题都是默认值

@@ -326,6 +326,9 @@ public sealed class UIRoot
     /// <summary>当前媒体查询环境中的主指针是否为粗指针（触屏等）。没有渲染管线时为 false。</summary>
     public bool HasCoarsePrimaryPointer => Pipeline is RenderPipeline p && p.PrimaryPointerCapability == PointerCapability.Coarse;
 
+    /// <summary>当前运行设备的形态（桌面、手机、平板、电视等）；平台未提供设置时默认为 <see cref="DeviceFormFactor.Desktop"/>。</summary>
+    public DeviceFormFactor FormFactor => PlatformSettings?.FormFactor ?? DeviceFormFactor.Desktop;
+
     /// <summary>窗口的覆盖层：<see cref="Portal"/> 的内容挂在这里，画在常规内容之上（design/23 第 1 层）。</summary>
     public OverlayRoot Overlay { get; }
 

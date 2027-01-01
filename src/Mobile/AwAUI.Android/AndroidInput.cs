@@ -151,6 +151,10 @@ internal static class AndroidInput
         if (events is null) return false;
 
         int keyCode = (int)e.KeyCode;
+        // Android TV 上焦点经过文本框时不自动弹出软键盘；当用户按遥控器 OK（DPAD_CENTER / BUTTON_A）时先唤出 TV IME。
+        if (window.TryConsumeTvImeActivationKey(keyCode, isDown))
+            return true;
+
         var metaState = e.MetaState;
         var physical = AndroidInputMapping.MapKeyCode(keyCode);
         var modifiers = AndroidInputMapping.MapMetaState((int)metaState);

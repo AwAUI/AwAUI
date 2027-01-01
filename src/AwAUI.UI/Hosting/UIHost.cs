@@ -1899,6 +1899,18 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
         RequestFrame();
     }
 
+    bool IWindowLifecycleEvents.OnBackPressed()
+    {
+        if (_disposed || IsModalBlocked) return false;
+        var ts = TimeSpan.FromSeconds((double)(Stopwatch.GetTimestamp() - _startTimestamp) / Stopwatch.Frequency);
+        bool handled = Root.Input.DispatchKeyHandled(new RawKeyEvent(
+            RawKeyEventType.Down, PhysicalKey.Escape, KeyModifiers.None, isRepeat: false, nativeCode: 0, ts, "Escape"));
+        Root.Input.DispatchKey(new RawKeyEvent(
+            RawKeyEventType.Up, PhysicalKey.Escape, KeyModifiers.None, isRepeat: false, nativeCode: 0, ts, "Escape"));
+        if (Root.NeedsFrame) RequestFrame();
+        return handled;
+    }
+
     void IWindowLifecycleEvents.OnActivated(bool activated)
     {
         if (activated && IsModalBlocked)
@@ -1966,14 +1978,34 @@ public sealed class UIHost : IWindowEvents, IWindowStateEvents, IWindowLifecycle
 
     // ------------------------------------------------------------ 平台设置（design/04「平台偏好」）
 
-    /// <summary>把平台设置同步到媒体查询与 CSS：<c>forced-colors</c> / <c>prefers-contrast</c>、系统强调色与根字体缩放。</summary>
+    /// <summary>把平台设置同步到媒体查询与 CSS：<c>forced-colors</c> / <c>prefers-contrast</c>、系统强调色、设备形态与根字体缩放。</summary>
     void ApplyPlatformSettings(PlatformSettings settings)
     {
         Pipeline.SetForcedColors(settings.HighContrast);
         Pipeline.SetPointerCapabilities(settings.PrimaryPointerCapability, settings.AnyPointerCapability);
+        ApplyFormFactor(settings.FormFactor);
         ApplyAccentColor(settings.AccentColor);
         if (!_hasExplicitRootFontScale)
             Pipeline.SetRootFontScale(settings.FontScale);
+    }
+
+    /// <summary>
+    /// 把设备形态同步为根元素运行时属性 <c>data-aw-form-factor</c>（例如 <c>tv</c> / <c>phone</c> / <c>tablet</c> / <c>desktop</c>），
+    /// 供样式表与主题应用 10-foot TV 焦点环、Overscan 安全边距等差异化规则。
+    /// </summary>
+    void ApplyFormFactor(DeviceFormFactor formFactor)
+    {
+        string? value = formFactor switch
+        {
+            DeviceFormFactor.Desktop => "desktop",
+            DeviceFormFactor.Phone => "phone",
+            DeviceFormFactor.Tablet => "tablet",
+            DeviceFormFactor.Tv => "tv",
+            DeviceFormFactor.Watch => "watch",
+            DeviceFormFactor.Automotive => "automotive",
+            _ => null,
+        };
+        Root.RootElement.SetAttributeOverride("data-aw-form-factor", value);
     }
 
     /// <summary>

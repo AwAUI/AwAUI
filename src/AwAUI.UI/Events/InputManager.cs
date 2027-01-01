@@ -1074,6 +1074,32 @@ public sealed partial class InputManager
                 case PhysicalKey.Enter or PhysicalKey.NumpadEnter when target is ButtonElement b:
                     if (!b.IsDisabled) Activate(b);
                     break;
+                case PhysicalKey.Enter or PhysicalKey.NumpadEnter
+                    when _root.FocusManager.IsDirectionalNavigationEnabled
+                         && target is not InputElement
+                         && target.IsFocusable
+                         && !IsInsideDisabled(target)
+                         && (target.GetHandler(EventKind.Click) is not null || target.Role is Role.Button or Role.Link):
+                    Activate(target);
+                    break;
+                case PhysicalKey.ArrowUp when (raw.Modifiers & (commandMods | KeyModifiers.Shift)) == 0:
+                case PhysicalKey.ArrowDown when (raw.Modifiers & (commandMods | KeyModifiers.Shift)) == 0:
+                case PhysicalKey.ArrowLeft when (raw.Modifiers & (commandMods | KeyModifiers.Shift)) == 0:
+                case PhysicalKey.ArrowRight when (raw.Modifiers & (commandMods | KeyModifiers.Shift)) == 0:
+                    if (_root.FocusManager.IsDirectionalNavigationEnabled)
+                    {
+                        var dir = raw.Key switch
+                        {
+                            PhysicalKey.ArrowUp => FocusDirection.Up,
+                            PhysicalKey.ArrowDown => FocusDirection.Down,
+                            PhysicalKey.ArrowLeft => FocusDirection.Left,
+                            _ => FocusDirection.Right,
+                        };
+                        if (_root.FocusManager.MoveFocus(dir))
+                            break;
+                    }
+                    Scrolling?.OnKey(target, raw);
+                    break;
                 case PhysicalKey.Space when target is ButtonElement b && !raw.IsRepeat:
                     if (!b.IsDisabled)
                     {

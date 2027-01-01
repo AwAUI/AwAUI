@@ -67,8 +67,9 @@ public sealed partial class FocusScope : Component
         {
             if (Active) Activate();
             else Deactivate(unmount: false);
+            _services?.SyncDirectionalTrap();
             return null;
-        }, Active);
+        }, Active, Trapped);
         return new Fragment(Children ?? new NodeList());
     }
 

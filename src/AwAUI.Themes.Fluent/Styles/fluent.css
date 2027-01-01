@@ -37,6 +37,11 @@
     --aw-textarea-height: 80px;
   }
 
+  :root[data-aw-fluent][data-aw-form-factor="tv"] {
+    --aw-tv-overscan-x: 48px;
+    --aw-tv-overscan-y: 27px;
+  }
+
   :root[data-aw-fluent][data-aw-compact] {
     --aw-control-height: 26px;
     --aw-control-padding-x: 8px;
@@ -1691,6 +1696,18 @@
     :where(:root[data-aw-fluent]) :is(.aw-combobox-sheet-overlay, .aw-combobox-popup)[data-state] {
       animation: none;
       transition: none;
+    }
+  }
+
+  :where(:root[data-aw-fluent][data-aw-form-factor="tv"]) :focus-visible {
+    outline: 3px solid var(--aw-focus);
+    outline-offset: 3px;
+  }
+
+  @media (pointer: none) {
+    :where(:root[data-aw-fluent]) :focus-visible {
+      outline: 3px solid var(--aw-focus);
+      outline-offset: 3px;
     }
   }
 }

@@ -71,7 +71,9 @@ static class PlatformIntegrationSupport
         public double ClickDistance { get; set; } = 4;
         public PointerCapability PrimaryPointer { get; set; } = PointerCapability.Fine;
         public PointerCapability AnyPointer { get; set; } = PointerCapability.Fine;
+        public DeviceFormFactor DeviceFormFactor { get; set; } = DeviceFormFactor.Desktop;
 
+        public override DeviceFormFactor FormFactor => DeviceFormFactor;
         public override Color? AccentColor => Accent;
         public override bool HighContrast => Contrast;
         public override TimeSpan DoubleClickTime => ClickTime;

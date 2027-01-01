@@ -20,12 +20,41 @@ public class MobileInputAndInsetsTests
     [InlineData(20, PhysicalKey.ArrowDown)]
     [InlineData(21, PhysicalKey.ArrowLeft)]
     [InlineData(22, PhysicalKey.ArrowRight)]
+    [InlineData(23, PhysicalKey.Enter)]
+    [InlineData(96, PhysicalKey.Enter)]
+    [InlineData(97, PhysicalKey.Escape)]
+    [InlineData(4, PhysicalKey.Unknown)]
     [InlineData(131, PhysicalKey.F1)]
     [InlineData(142, PhysicalKey.F12)]
     [InlineData(9999, PhysicalKey.Unknown)]
     public void Android_keycode_maps_to_physical_key(int keyCode, PhysicalKey expected)
     {
         Assert.Equal(expected, AndroidInputMapping.MapKeyCode(keyCode));
+    }
+
+    [Fact]
+    public void Android_dpad_activate_and_tv_form_factor_mapping()
+    {
+        Assert.True(AndroidInputMapping.IsDpadActivateKeyCode(AndroidInputMapping.KeyCodeDpadCenter));
+        Assert.True(AndroidInputMapping.IsDpadActivateKeyCode(AndroidInputMapping.KeyCodeButtonA));
+        Assert.False(AndroidInputMapping.IsDpadActivateKeyCode(66)); // physical Enter
+        Assert.False(AndroidInputMapping.IsDpadActivateKeyCode(19)); // ArrowUp
+
+        // UiModeTypeTelevision (including combined night-mode bits 0x20 | 0x04) and Leanback feature resolve to Tv.
+        Assert.Equal(DeviceFormFactor.Tv, AndroidInputMapping.ResolveFormFactor(AndroidInputMapping.UiModeTypeTelevision, hasLeanbackFeature: false, smallestScreenWidthDp: 540));
+        Assert.Equal(DeviceFormFactor.Tv, AndroidInputMapping.ResolveFormFactor(0x20 | AndroidInputMapping.UiModeTypeTelevision, hasLeanbackFeature: false, smallestScreenWidthDp: 540));
+        Assert.Equal(DeviceFormFactor.Tv, AndroidInputMapping.ResolveFormFactor(AndroidInputMapping.UiModeTypeNormal, hasLeanbackFeature: true, smallestScreenWidthDp: 540));
+        Assert.Equal(DeviceFormFactor.Watch, AndroidInputMapping.ResolveFormFactor(AndroidInputMapping.UiModeTypeWatch, hasLeanbackFeature: false, smallestScreenWidthDp: 200));
+        Assert.Equal(DeviceFormFactor.Automotive, AndroidInputMapping.ResolveFormFactor(AndroidInputMapping.UiModeTypeCar, hasLeanbackFeature: false, smallestScreenWidthDp: 800));
+        Assert.Equal(DeviceFormFactor.Desktop, AndroidInputMapping.ResolveFormFactor(AndroidInputMapping.UiModeTypeDesk, hasLeanbackFeature: false, smallestScreenWidthDp: 1024));
+        Assert.Equal(DeviceFormFactor.Tablet, AndroidInputMapping.ResolveFormFactor(AndroidInputMapping.UiModeTypeNormal, hasLeanbackFeature: false, smallestScreenWidthDp: 600));
+        Assert.Equal(DeviceFormFactor.Phone, AndroidInputMapping.ResolveFormFactor(AndroidInputMapping.UiModeTypeNormal, hasLeanbackFeature: false, smallestScreenWidthDp: 411));
+
+        // Touchless Android TV reports pointer: none; phone/tablet report coarse; desktop with mouse reports fine.
+        Assert.Equal((PointerCapability.None, PointerCapability.None), AndroidInputMapping.ResolvePointerCapabilities(DeviceFormFactor.Tv, hasTouchscreen: false, hasFinePointer: false));
+        Assert.Equal((PointerCapability.Fine, PointerCapability.Fine), AndroidInputMapping.ResolvePointerCapabilities(DeviceFormFactor.Tv, hasTouchscreen: false, hasFinePointer: true));
+        Assert.Equal((PointerCapability.Coarse, PointerCapability.Coarse), AndroidInputMapping.ResolvePointerCapabilities(DeviceFormFactor.Phone, hasTouchscreen: true, hasFinePointer: false));
+        Assert.Equal((PointerCapability.Fine, PointerCapability.Coarse), AndroidInputMapping.ResolvePointerCapabilities(DeviceFormFactor.Desktop, hasTouchscreen: true, hasFinePointer: true));
     }
 
     [Fact]

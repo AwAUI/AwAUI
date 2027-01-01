@@ -69,4 +69,30 @@ dotnet publish -f __AWAUI_TFM__-android -c Release -r android-arm64 \
 
 ```bash
 dotnet new awaui-android-app -n MyAndroidApp --BundleId com.example.myandroidapp --MinSdkVersion 28
+
+# 启用 Android TV（Leanback 启动器、TV Banner 与无触屏声明）
+dotnet new awaui-android-app -n MyTvApp --AndroidTv
+# 或使用 AwAUI CLI
+awaui new MyTvApp -t awaui-android-app --android-tv
 ```
+<!--#if (AndroidTv)-->
+
+### Android TV（Leanback）与遥控器冒烟测试
+
+本项目已启用 Leanback 启动器入口（`CATEGORY_LEANBACK_LAUNCHER`）、`Resources/drawable/tv_banner.xml` 与非必需触屏声明。
+运行在 Android TV 上时，AwAUI 会自动检测 `DeviceFormFactor.Tv` 与 `pointer: none` 并开启 D-pad 方向焦点导航、`DPAD_CENTER`（OK）激活、弹层 Back 关闭与 10-foot 焦点环：
+
+```bash
+# 在 Android TV 模拟器上通过 Leanback 启动器拉起
+adb shell monkey -p com.example.awauiandroidapp -c android.intent.category.LEANBACK_LAUNCHER 1
+
+# 使用 adb 模拟遥控器方向键 / OK / Back
+adb shell input keyevent KEYCODE_DPAD_DOWN
+adb shell input keyevent KEYCODE_DPAD_RIGHT
+adb shell input keyevent KEYCODE_DPAD_CENTER
+adb shell input keyevent KEYCODE_BACK
+```
+
+- **Overscan 安全边距**：TV 模式下根元素自动提供 `var(--aw-tv-overscan-x)`（48px）与 `var(--aw-tv-overscan-y)`（27px），根容器可直接设置 `padding: var(--aw-tv-overscan-y) var(--aw-tv-overscan-x);`。
+- **容器焦点记忆**：在侧栏或横排内容容器上添加 `data-aw-focus-group` 属性，焦点离开后再返回该区域时自动恢复到上次聚焦项。
+<!--#endif-->

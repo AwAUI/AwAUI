@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using Android.App;
 using Android.Content;
+using Android.Content.PM;
 using Android.Content.Res;
 using Android.Hardware.Display;
 using Android.OS;
@@ -128,6 +129,7 @@ public sealed class AndroidPlatform : PlatformBackend, IDisposable
     internal AndroidSystemBarsService SystemBarsService => _systemBars;
     internal AndroidScreens ScreensInternal => _screens;
     internal AndroidClipboard ClipboardInternal => _clipboard;
+    internal AndroidPlatformSettings SettingsInternal => _settings;
 
     /// <summary>把宿主 Activity 的 <c>OnNewIntent</c> 转发给应用唤起服务（Deep Link / 文件打开）。</summary>
     public void HandleNewIntent(Intent? intent)
@@ -450,7 +452,7 @@ public sealed class AndroidClipboard : Clipboard
     }
 }
 
-/// <summary>Android 平台系统设置（双击阈值、字体缩放、系统强调色与高对比度）。</summary>
+/// <summary>Android 平台系统设置（双击阈值、字体缩放、系统强调色、高对比度、设备形态与指针能力）。</summary>
 public sealed class AndroidPlatformSettings : PlatformSettings
 {
     readonly int _touchSlop;
@@ -458,6 +460,9 @@ public sealed class AndroidPlatformSettings : PlatformSettings
     double _fontScale;
     bool _highContrast;
     Color? _accentColor;
+    DeviceFormFactor _formFactor;
+    PointerCapability _primaryPointer;
+    PointerCapability _anyPointer;
 
     public AndroidPlatformSettings(Context context)
     {
@@ -466,10 +471,14 @@ public sealed class AndroidPlatformSettings : PlatformSettings
         _touchSlop = vc is not null ? (int)Math.Ceiling(vc.ScaledTouchSlop / density) : 16;
         int tapTimeout = ViewConfiguration.DoubleTapTimeout;
         _doubleClickTime = TimeSpan.FromMilliseconds(tapTimeout > 0 ? tapTimeout : 300);
-        _fontScale = MobileScreenGeometry.NormalizeFontScale(context.Resources?.Configuration?.FontScale ?? 1.0);
+        var config = context.Resources?.Configuration;
+        _fontScale = MobileScreenGeometry.NormalizeFontScale(config?.FontScale ?? 1.0);
         _highContrast = QueryHighContrast(context);
         _accentColor = QueryAccentColor(context);
+        (_formFactor, _primaryPointer, _anyPointer) = QueryFormFactorAndPointers(context, config);
     }
+
+    public override DeviceFormFactor FormFactor => _formFactor;
 
     public override Color? AccentColor => _accentColor;
 
@@ -479,21 +488,88 @@ public sealed class AndroidPlatformSettings : PlatformSettings
 
     public override double TouchDoubleClickDistance => Math.Max(16, _touchSlop);
 
-    public override PointerCapability PrimaryPointerCapability => PointerCapability.Coarse;
+    public override PointerCapability PrimaryPointerCapability => _primaryPointer;
 
-    public override PointerCapability AnyPointerCapability => PointerCapability.Coarse;
+    public override PointerCapability AnyPointerCapability => _anyPointer;
 
     public override double FontScale => _fontScale;
 
     internal void UpdateFromConfiguration(Context context, Configuration? config)
     {
-        _fontScale = MobileScreenGeometry.NormalizeFontScale(config?.FontScale ?? context.Resources?.Configuration?.FontScale ?? 1.0);
+        var effectiveConfig = config ?? context.Resources?.Configuration;
+        _fontScale = MobileScreenGeometry.NormalizeFontScale(effectiveConfig?.FontScale ?? 1.0);
         _highContrast = QueryHighContrast(context);
         _accentColor = QueryAccentColor(context);
+        (_formFactor, _primaryPointer, _anyPointer) = QueryFormFactorAndPointers(context, effectiveConfig);
         OnChanged();
     }
 
     internal void NotifyChanged() => OnChanged();
+
+    static (DeviceFormFactor FormFactor, PointerCapability Primary, PointerCapability Any) QueryFormFactorAndPointers(
+        Context context,
+        Configuration? config)
+    {
+        int uiMode = 0;
+        try
+        {
+            if (context.GetSystemService(Context.UiModeService) is UiModeManager uiModeManager)
+                uiMode = (int)uiModeManager.CurrentModeType;
+        }
+        catch
+        {
+            // 部分精简宿主环境无法访问 UiModeManager，回退到 Configuration.UiMode。
+        }
+        if ((uiMode & AndroidInputMapping.UiModeTypeMask) == 0 && config is not null)
+            uiMode = (int)config.UiMode;
+
+        bool hasLeanback = false;
+        bool hasTouchscreen = true;
+        try
+        {
+            if (context.PackageManager is { } pm)
+            {
+                hasLeanback = pm.HasSystemFeature(PackageManager.FeatureLeanback);
+                hasTouchscreen = pm.HasSystemFeature(PackageManager.FeatureTouchscreen);
+            }
+        }
+        catch
+        {
+            // PackageManager 不可用时保持默认值。
+        }
+
+        int smallestWidthDp = config?.SmallestScreenWidthDp ?? 0;
+        var formFactor = AndroidInputMapping.ResolveFormFactor(uiMode, hasLeanback, smallestWidthDp);
+        bool hasFinePointer = HasFinePointerDevice();
+        var (primary, any) = AndroidInputMapping.ResolvePointerCapabilities(formFactor, hasTouchscreen, hasFinePointer);
+        return (formFactor, primary, any);
+    }
+
+    static bool HasFinePointerDevice()
+    {
+        try
+        {
+            var ids = InputDevice.GetDeviceIds();
+            if (ids is null) return false;
+            for (int i = 0; i < ids.Length; i++)
+            {
+                var device = InputDevice.GetDevice(ids[i]);
+                if (device is null || device.IsVirtual) continue;
+                var sources = device.Sources;
+                if ((sources & InputSourceType.Mouse) == InputSourceType.Mouse
+                    || (sources & InputSourceType.Touchpad) == InputSourceType.Touchpad
+                    || (sources & InputSourceType.Trackball) == InputSourceType.Trackball)
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // 忽略设备枚举异常，回退为无鼠标。
+        }
+        return false;
+    }
 
     static bool QueryHighContrast(Context context)
     {

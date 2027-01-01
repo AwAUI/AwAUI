@@ -102,6 +102,12 @@ public interface IWindowLifecycleEvents
 
     /// <summary>窗口原生呈现状态变化（例如 Win32 切换 <c>ExcludeFromCapture</c>），需要重新呈现一帧但不丢弃已缓存的 GPU 纹理/字形资源（#296）。</summary>
     void OnPresentationInvalidated() { }
+
+    /// <summary>
+    /// 系统级返回按键/手势（如 Android / Android TV 遥控器 Back 键）先交由 UI 层处理（例如关闭最上层弹层 / 对话框或组件自定义 Escape 处理）。
+    /// 返回 <c>true</c> 表示 UI 层已消费该返回请求；返回 <c>false</c> 时平台继续转交 <see cref="IBackButtonService"/> 或触发窗口关闭。
+    /// </summary>
+    bool OnBackPressed() => false;
 }
 
 /// <summary>平台 → 框架的可选窗口状态回调；同样与 <see cref="IWindowEvents"/> 分开以保持兼容。</summary>

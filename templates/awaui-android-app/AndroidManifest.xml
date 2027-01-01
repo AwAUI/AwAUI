@@ -3,10 +3,22 @@
           package="com.example.awauiandroidapp">
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-feature android:glEsVersion="0x00030000" android:required="false" />
+<!--#if (AndroidTv)-->
+  <uses-feature android:name="android.software.leanback" android:required="false" />
+  <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+<!--#endif-->
+<!--#if (AndroidTv)-->
+  <application android:allowBackup="true"
+               android:banner="@drawable/tv_banner"
+               android:hardwareAccelerated="true"
+               android:label="AwAUIAndroidApp"
+               android:supportsRtl="true">
+<!--#else-->
   <application android:allowBackup="true"
                android:hardwareAccelerated="true"
                android:label="AwAUIAndroidApp"
                android:supportsRtl="true">
+<!--#endif-->
     <!-- MainActivity 通过 [Activity] 特性合并生成主 Activity，并启用
          android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|fontScale" -->
   </application>
