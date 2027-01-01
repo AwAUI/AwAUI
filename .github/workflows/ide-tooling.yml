@@ -158,74 +158,7 @@ jobs:
           du -sh "$OUT"
 
       - name: Smoke-test staged awaui-lsp & HotReload coordinator
-        run: |
-          node - <<'EOF'
-          const { spawn } = require('node:child_process');
-          const fs = require('node:fs');
-          const path = require('node:path');
-          const lspDll = path.resolve('artifacts/ide-server/awaui-lsp.dll');
-          const proc = spawn('dotnet', [lspDll], { stdio: ['pipe', 'pipe', 'pipe'] });
-          proc.stderr.on('data', (d) => process.stderr.write(d));
-          let buf = Buffer.alloc(0);
-          let nextId = 1;
-          const injectUri = 'file:///AwauiInjectSmoke.awaui';
-          let resolveDiagnostics;
-          const diagnostics = new Promise(resolve => { resolveDiagnostics = resolve; });
-          const pending = new Map();
-          proc.stdout.on('data', (chunk) => {
-            buf = Buffer.concat([buf, chunk]);
-            while (true) {
-              const i = buf.indexOf('\r\n\r\n');
-              if (i < 0) return;
-              const m = /Content-Length:\s*(\d+)/i.exec(buf.subarray(0, i).toString('ascii'));
-              if (!m) { buf = buf.subarray(i + 4); continue; }
-              const len = parseInt(m[1], 10);
-              if (buf.length < i + 4 + len) return;
-              const msg = JSON.parse(buf.subarray(i + 4, i + 4 + len).toString('utf8'));
-              buf = buf.subarray(i + 4 + len);
-              if (msg.method === 'textDocument/publishDiagnostics' && msg.params.uri === injectUri)
-                resolveDiagnostics(msg.params.diagnostics);
-              if (msg.id && pending.has(msg.id)) {
-                const { resolve, reject } = pending.get(msg.id);
-                pending.delete(msg.id);
-                if (msg.error) reject(new Error(JSON.stringify(msg.error)));
-                else resolve(msg.result);
-              }
-            }
-          });
-          const req = (method, params) => {
-            const id = nextId++;
-            const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id, method, params }), 'utf8');
-            proc.stdin.write(Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, 'ascii'), body]));
-            return new Promise((resolve, reject) => {
-              pending.set(id, { resolve, reject });
-              setTimeout(() => reject(new Error(`Timeout waiting for ${method}`)), 15000);
-            });
-          };
-          (async () => {
-            try {
-              const init = await req('initialize', { processId: process.pid, rootUri: null });
-              if (!init?.capabilities?.semanticTokensProvider) throw new Error('Missing semanticTokensProvider');
-              // #355: verify the actual language server bundled into all three editors.
-              const open = Buffer.from(JSON.stringify({ jsonrpc: '2.0', method: 'textDocument/didOpen',
-                params: { textDocument: { uri: injectUri, languageId: 'awaui', version: 1,
-                  text: '@using System\n@inject IServiceProvider VM\n<div />\n@code { object Service => VM; }' } } }));
-              proc.stdin.write(Buffer.concat([Buffer.from(`Content-Length: ${open.length}\r\n\r\n`), open]));
-              const issues = await Promise.race([diagnostics, new Promise((_, reject) =>
-                setTimeout(() => reject(new Error('Missing @inject diagnostics')), 15000))]);
-              if (issues.some(d => d.code === 'AW4007' || d.code === 'CS0103'))
-                throw new Error('Broken @inject projection: ' + JSON.stringify(issues));
-              const hr = await req('awaui/hotReload/start', {});
-              if (!hr?.running || !hr?.startupHookPath || !fs.existsSync(hr.startupHookPath)) {
-                throw new Error('Invalid hotReload/start result: ' + JSON.stringify(hr));
-              }
-              await req('shutdown', null);
-              console.log('Staged awaui-lsp smoke test passed:', { server: init.serverInfo, port: hr.port });
-            } finally {
-              proc.kill();
-            }
-          })().catch((err) => { console.error(err); process.exit(1); });
-          EOF
+        run: node tooling/test-ide-server.cjs artifacts/ide-server "${{ steps.version.outputs.vscode_version }}"
 
       - name: Archive standalone IDE server bundle
         env:
@@ -267,6 +200,12 @@ jobs:
         with:
           node-version: "24"
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
       - name: Download staged IDE server
         uses: actions/download-artifact@v4
         with:
@@ -305,7 +244,11 @@ jobs:
           npx --yes @vscode/vsce "${ARGS[@]}"
           ls -lh "$OUT_VSIX"
 
-          # Verify essential runtime files are bundled inside .vsix
+          # Run the shipped LSP from the extracted VSIX, not the build directory (#355).
+          unpacked=$(mktemp -d)
+          unzip -q "$OUT_VSIX" -d "$unpacked"
+          node ../test-ide-server.cjs "$unpacked/extension/server" "${{ needs.build-server.outputs.vscode_version }}" "$unpacked/extension/package.json"
+
           for required in \
             extension/icon.png \
             extension/language-configuration.json \
@@ -314,7 +257,7 @@ jobs:
             extension/server/awaui-lsp.dll \
             extension/server/awaui-preview.dll \
             extension/server/AwAUI.HotReload.Agent.dll; do
-            if ! unzip -Z1 "$OUT_VSIX" | grep -Fxq "$required"; then
+            if [ ! -f "$unpacked/$required" ]; then
               echo "::error::Missing '$required' in packaged VSIX!"
               exit 1
             fi
