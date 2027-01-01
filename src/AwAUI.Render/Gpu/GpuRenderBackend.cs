@@ -471,6 +471,8 @@ public sealed class GpuRenderBackend : RenderBackend
             // 例如 Vulkan 在首次 AcquireNextTexture 时惰性绑定表面并确定尺寸，沿用原路径
             int immediateGeneration = DeviceGeneration;
             var immediateTexture = swapchain.AcquireNextTexture();
+            if (!IsCurrentGeneration(immediateGeneration))
+                throw new GpuException("GPU device resources were invalidated while acquiring the swapchain texture.");
             if (immediateTexture is null) return false;
             commands = _device.BeginCommands();
             try

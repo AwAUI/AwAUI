@@ -397,6 +397,8 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
                 _copyValid = false;
             }
 
+            // PlanCopy 返回的常驻副本可能在交换链准备期间因 DeviceLost 被释放。
+            int generation = Backend.DeviceGeneration;
             var swapSize = _swapchain.Size;
             Span<PixelRect> areas = stackalloc PixelRect[MaxAreas];
             var update = PlanCopy(content, options, new PixelRect(0, 0, swapSize.Width, swapSize.Height), areas);
@@ -405,6 +407,8 @@ internal sealed class GpuSurfaceRenderTarget : GpuRenderTarget
             // 画进副本时读目标的绘制读的是副本，交换链图像只写
             bool needsFramebufferRead = update.Texture is null && (content.HasBackdrop || !Backend.Device.Capabilities.SupportsFramebufferFetch);
             _swapchain.PrepareForFrame(needsFramebufferRead);
+            if (!Backend.IsCurrentGeneration(generation))
+                throw new GpuException("GPU device resources were invalidated while preparing the surface.");
             if (!Backend.TryRenderSurfaceFrame(_swapchain, content, Scale, options.ClearColor, options.VisualSlots, out commands, out var stats,
                     out bool copyReusable, lcdGeometry, update))
             {

@@ -49,6 +49,42 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
         Assert.False(device.SawDisposedTexture);
     }
 
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    public void Device_loss_during_surface_preparation_or_acquisition_aborts_before_BeginCommands(
+        bool duringPrepare, bool lazySize, bool noDrawable)
+    {
+        using var device = new LossOnBeginCommandsDevice();
+        using var backend = new GpuRenderBackend(device);
+        using var swapchain = new FakeSwapchain(new PixelSize(200, 120));
+        using var target = backend.CreateRenderTarget(swapchain, 1.0);
+        var list = MakeDisplayList();
+        var options = new RenderOptions(Color.White, damage: new PixelRect(0, 0, 32, 32));
+        if (!lazySize)
+            for (int i = 0; i < 5; i++) target.Render(list, options);
+
+        int started = device.BeginCount;
+        int submitted = device.SubmitCount;
+        swapchain.LazySize = lazySize;
+        swapchain.NoDrawable = noDrawable;
+        if (duringPrepare) swapchain.Preparing = device.LoseDevice;
+        else swapchain.Acquiring = device.LoseDevice;
+        Assert.Throws<GpuException>(() => target.Render(list, options));
+        Assert.Equal(started, device.BeginCount);
+        Assert.Equal(submitted, device.SubmitCount);
+        Assert.False(device.SawDisposedTexture);
+
+        swapchain.Preparing = swapchain.Acquiring = null;
+        swapchain.NoDrawable = false;
+        target.Render(list, options);
+        Assert.Equal(submitted + 1, device.SubmitCount);
+        Assert.False(device.SawDisposedTexture);
+    }
+
     static DisplayList MakeDisplayList()
     {
         using var dc = new DrawingContext();
@@ -59,6 +95,8 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
 
     sealed class LossOnBeginCommandsDevice : GpuDevice
     {
+        public void LoseDevice() => OnDeviceLost();
+        public int BeginCount { get; private set; }
         public bool LoseDeviceOnNextBeginCommands { get; set; }
         public int CreatedRenderTargets { get; private set; }
         public int RenderPassCount { get; private set; }
@@ -81,6 +119,7 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
 
         public override GpuCommandList BeginCommands()
         {
+            BeginCount++;
             if (LoseDeviceOnNextBeginCommands)
             {
                 LoseDeviceOnNextBeginCommands = false;
@@ -123,14 +162,24 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
     sealed class FakeSwapchain(PixelSize size) : GpuSwapchain
     {
         FakeTexture _texture = new(size.Width, size.Height, GpuTextureFormat.Bgra8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled);
-        public override PixelSize Size => _texture.Size;
+        public bool LazySize { get; set; }
+        public bool NoDrawable { get; set; }
+        public Action? Preparing { get; set; }
+        public Action? Acquiring { get; set; }
+        public override void PrepareForFrame(bool needsFramebufferRead) => Preparing?.Invoke();
+        public override PixelSize Size => LazySize ? default : _texture.Size;
         public override GpuTextureFormat Format => _texture.Format;
         public override void Resize(PixelSize newSize)
         {
             _texture.Dispose();
             _texture = new FakeTexture(newSize.Width, newSize.Height, GpuTextureFormat.Bgra8Unorm, GpuTextureUsage.RenderTarget | GpuTextureUsage.Sampled);
         }
-        public override GpuTexture? AcquireNextTexture() => _texture;
+        public override GpuTexture? AcquireNextTexture()
+        {
+            Acquiring?.Invoke();
+            LazySize = false;
+            return NoDrawable ? null : _texture;
+        }
         protected override void Release() => _texture.Dispose();
     }
 
