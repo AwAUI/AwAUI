@@ -30,6 +30,31 @@ public sealed class VideoAndAudioComponentTests : IDisposable
     }
 
     [Fact]
+    public void Video_state_callback_reports_previous_and_current_state()
+    {
+        using var controller = new MediaController(MediaKind.Video);
+        MediaStateChangedEventArgs? transition = null;
+        var video = new Video
+        {
+            Backend = new HeadlessMediaBackend(),
+            Controller = controller,
+            Source = MediaSource.FromUri(new Uri("https://example.com/launch.mp4")),
+            AutoPlay = false,
+            OnStateChanged = e => transition = e,
+        };
+        var (_, _, host) = CreateHeadlessHost(video);
+        using (host)
+        {
+            Assert.Equal(MediaPlaybackState.Ready, controller.State);
+            controller.Play();
+            Assert.NotNull(transition);
+            Assert.Equal(MediaPlaybackState.Ready, transition.PreviousState);
+            Assert.Equal(MediaPlaybackState.Playing, transition.CurrentState);
+            Assert.Equal(controller.State, transition.CurrentState);
+        }
+    }
+
+    [Fact]
     public async Task Video_component_mounts_native_slot_syncs_layout_and_supports_airspace_snapshot()
     {
         var backend = new HeadlessMediaBackend { DefaultDuration = TimeSpan.FromSeconds(120) };
