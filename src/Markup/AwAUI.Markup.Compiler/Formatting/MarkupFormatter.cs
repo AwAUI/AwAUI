@@ -42,7 +42,7 @@ public sealed class MarkupFormatOptions
 /// <list type="bullet">
 /// <item>只在「两侧都不是带空白边缘的文本」的位置换行 —— 按 JSX 空白规则，这样的换行不改变界面；</item>
 /// <item>只含文本、表达式与行内元素的内容写在一行；只含元素/控制流的内容每项一行；</item>
-/// <item>C# 按花括号深度重新缩进，但多行字符串与块注释内部原样保留；条件、表达式、属性值、样式原样保留；</item>
+/// <item>C# 按花括号与方括号深度重新缩进，但多行字符串与块注释内部原样保留；条件、表达式、属性值、样式原样保留；</item>
 /// <item>邻接会改变解析结果的隐式表达式（前面紧邻字母数字、后面紧跟 <c>. ( [</c> 等）改写为显式 <c>@( )</c>。</item>
 /// </list>
 /// </summary>
@@ -442,21 +442,26 @@ public static class MarkupFormatter
     // ================================================================ C# 重新缩进
 
     /// <summary>
-    /// 按花括号深度重新缩进 C#：以 } 开头的行先减一级；上一行没有以 <c>; { } : ]</c> 结束时视为续行再加一级。
+    /// 按花括号和方括号深度重新缩进 C#。集合元素之间的逗号不是续行，嵌套调用的参数仍按续行处理。
     /// 起止都在多行字符串或块注释内部的行首、行尾保持原样。
     /// </summary>
     sealed class CodeIndenter
     {
+        // 记录每层 [ 入口的圆括号深度，区分 [a, b] 和 [F(a, b)] 中的逗号。
+        Stack<int>? _bracketParens;
+        int _braces;
+        int _parens;
         char _prevEnd = '{';
         bool _pendingBlank;
         bool _wroteAny;
 
-        public int Depth { get; private set; }
+        int Depth => _braces + (_bracketParens?.Count ?? 0);
 
-        /// <summary>标记节点所在的缩进级别：花括号深度，续行（如无花括号的 if 之后）再加一级。</summary>
+        /// <summary>标记节点所在的缩进级别：块深度，续行（如无花括号的 if 之后）再加一级。</summary>
         public int MarkupLevel => Depth + (IsTerminator(_prevEnd) ? 0 : 1);
 
-        static bool IsTerminator(char c) => c == ';' || c == '{' || c == '}' || c == ':' || c == ']';
+        bool IsTerminator(char c) => c is ';' or '{' or '}' or ':' or '[' or ']'
+            || (c == ',' && _bracketParens is { Count: > 0 } && _parens == _bracketParens.Peek());
 
         public void AfterStatement()
         {
@@ -509,10 +514,10 @@ public static class MarkupFormatter
             for (int i = start; i < end; i++)
             {
                 if (cls[i] == CharClass.Space) continue;
-                if (cls[i] == CharClass.Code && code[i] == '}') leadingClose = 1;
+                if (cls[i] == CharClass.Code && code[i] is '}' or ']') leadingClose = 1;
                 break;
             }
-            bool continuation = text[0] != '#' && leadingClose == 0 && text[0] != '{' && !IsTerminator(_prevEnd);
+            bool continuation = leadingClose == 0 && text[0] is not ('#' or '{' or '[') && !IsTerminator(_prevEnd);
             int level = Depth - leadingClose + (continuation ? 1 : 0);
             if (level < 0) level = 0;
             if (start == 0 && text[0] == '#')
@@ -540,8 +545,12 @@ public static class MarkupFormatter
                 if (k == CharClass.Code)
                 {
                     char c = code[i];
-                    if (c == '{') Depth++;
-                    else if (c == '}' && Depth > 0) Depth--;
+                    if (c == '{') _braces++;
+                    else if (c == '}' && _braces > 0) _braces--;
+                    else if (c == '(') _parens++;
+                    else if (c == ')' && _parens > 0) _parens--;
+                    else if (c == '[') (_bracketParens ??= new()).Push(_parens);
+                    else if (c == ']' && _bracketParens is { Count: > 0 }) _bracketParens.Pop();
                     _prevEnd = c;
                 }
                 else if (k == CharClass.Literal)

@@ -97,6 +97,40 @@ public class FormatterTests
     public void Round_trips(string text) => RoundTrip.Check(text);
 
     [Fact]
+    public void Nested_collection_expressions_align_with_their_own_delimiters()
+    {
+        const string expected = """
+            @code {
+                [Obsolete]
+                public HomePage()
+                {
+                    _groupButtons =
+                    [
+                        .. new List<GroupButton>
+                        {
+                            new("测试",
+                            [
+                                new AppButton("测试1"), // ]
+                                new AppButton("测试2",
+                                    Run)
+                            ]),
+                            new("Windows",
+                            [
+                                new AppButton("[Windows]")
+                            ])
+                        }.Where(g => g.AppButtons.Count > 0)
+                    ];
+                    Use(_groupButtons[0],
+                        _groupButtons[1]);
+                }
+            }
+
+            """;
+        string input = string.Join("\n", expected.Split('\n').Select(line => line.TrimStart()));
+        Assert.Equal(expected.Replace("\r", ""), RoundTrip.Check(input));
+    }
+
+    [Fact]
     public void Produces_canonical_layout()
     {
         string formatted = RoundTrip.Check("""

@@ -176,6 +176,46 @@ public class HarmonyOsBackendTests
         }
     }
 
+    sealed class PickerHost(IReadOnlyList<StorageFile> selection) : OhosHostBridge
+    {
+        public bool MultipleRequested { get; private set; }
+
+        public override Task<IReadOnlyList<StorageFile>> OpenFilesAsync(FilePickerOptions options)
+        {
+            MultipleRequested = options.AllowMultiple;
+            return Task.FromResult(selection);
+        }
+    }
+
+    // #350: exercise the managed boundary only. The native picker may grant just B,
+    // even when the request permits multiple files; never infer A from prior clicks.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Picker_preserves_exactly_the_files_granted_by_the_host(bool both)
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var a = new OhosStorageFile(Path.Combine(dir.FullName, "A.txt"));
+            var b = new OhosStorageFile(Path.Combine(dir.FullName, "B.txt"));
+            File.WriteAllText(a.Path, "sample A");
+            File.WriteAllText(b.Path, "sample BB");
+            var host = new PickerHost(both ? [a, b] : [b]);
+            var result = await new OhosStorageProvider(host).PickFilesAsync(new() { AllowMultiple = true });
+            Assert.True(host.MultipleRequested);
+            Assert.Equal(PickerStatus.Ok, result.Status);
+            var files = result.Value!;
+            Assert.Equal(both ? new[] { a.Path, b.Path } : new[] { b.Path }, files.Select(f => f.Path));
+            foreach (var file in files)
+            {
+                using var reader = new StreamReader(await file.OpenReadAsync());
+                Assert.Equal(file.Path == a.Path ? "sample A" : "sample BB", await reader.ReadToEndAsync());
+            }
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
     [Fact]
     public void Input_mapping_covers_touch_mouse_keys_modifiers_and_keyboard_types()
     {

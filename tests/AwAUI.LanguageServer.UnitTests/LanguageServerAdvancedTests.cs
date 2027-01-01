@@ -125,6 +125,18 @@ public class LanguageServerAdvancedTests
     }
 
     [Fact]
+    public void Formatting_collection_elements_respects_editor_tabs_and_crlf()
+    {
+        const string uri = "file:///Collections.awaui";
+        var service = new AwAuiLanguageService();
+        service.OpenDocument(uri, "@code {\r\nint[] ids =\r\n[\r\n1,\r\n2\r\n];\r\n}\r\n");
+        var edit = Assert.Single(service.FormatDocument(uri, tabSize: 4, insertSpaces: false));
+        Assert.Equal("@code {\r\n\tint[] ids =\r\n\t[\r\n\t\t1,\r\n\t\t2\r\n\t];\r\n}\r\n", edit.NewText);
+        service.UpdateDocument(uri, edit.NewText);
+        Assert.Empty(service.FormatDocument(uri, tabSize: 4, insertSpaces: false));
+    }
+
+    [Fact]
     public void Formatting_LinkedEditing_Folding_Symbols_SemanticTokens_And_IncrementalSync()
     {
         var service = new AwAuiLanguageService();
