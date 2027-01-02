@@ -1,6 +1,7 @@
 using System;
 using AwAUI.Desktop;
 using AwAUI.Diagnostics;
+using AwAUI.Platform;
 using ShadcnGallery;
 
 bool dark = Array.IndexOf(args, "--dark") >= 0;
@@ -23,6 +24,8 @@ var builder = AwAppBuilder.Create()
             fonts.SetGenericFamily("monospace", "Consolas", "Courier New");
         }
     })
+    // Win32 defaults to classic (always-visible) bars; the docs site shows browser overlay bars.
+    .ConfigureHost(host => host.Pipeline.ScrollbarStyle = ScrollbarStyle.Overlay)
     .UseDevToolsPanel();
 
 // Release（诊断关闭）构建在首帧后压缩堆并收缩工作集

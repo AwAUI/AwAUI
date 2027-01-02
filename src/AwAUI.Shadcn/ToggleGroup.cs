@@ -49,7 +49,7 @@ public sealed partial class ToggleGroup : Component
         string single = _single.Sync(Value, DefaultValue, ValueChanged + OnValueChange);
         var many = _multiple.Sync(Values, DefaultValues, ValuesChanged + OnValuesChange);
         var root = TabsParts.Style(new Div { Id = Id, Ref = Ref, Role = Role.Group, Children = Children ?? [] }, "toggle-group",
-            "group/toggle-group flex w-fit items-center rounded-md data-[orientation=vertical]:flex-col data-[spacing=0]:data-[variant=outline]:shadow-xs",
+            "group/toggle-group flex w-fit items-center gap-[--spacing(var(--gap))] rounded-md data-[orientation=vertical]:flex-col data-[spacing=0]:data-[variant=outline]:shadow-xs",
             Class, Rest);
         root.Attributes["data-variant"] = ToggleStyles.VariantName(Variant);
         root.Attributes["data-size"] = ToggleStyles.SizeName(Size);

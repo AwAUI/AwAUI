@@ -211,7 +211,7 @@ public sealed partial class DropdownMenuLabel : Component
     public string? Class { get; set; }
     [CaptureUnmatchedAttributes] public AttributeDictionary? Rest { get; set; }
     protected override Node Build() => TabsParts.Style(new UI.Text { Children = Children ?? [] },
-            "dropdown-menu-label", (Inset ? "ps-8 pe-1.5" : "px-1.5") + " py-1 text-xs font-medium text-muted-foreground", Class,
+            "dropdown-menu-label", "px-2 py-1.5 text-sm font-medium text-muted-foreground data-[inset]:ps-8", Class,
             Inset ? WithInset(Rest) : Rest);
 
     static AttributeDictionary WithInset(AttributeDictionary? rest)

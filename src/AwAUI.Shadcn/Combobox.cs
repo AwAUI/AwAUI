@@ -1009,8 +1009,11 @@ internal sealed class ComboboxRecord
 internal sealed partial class ComboboxPopup : Component
 {
     const string ContentClass =
-        "z-50 w-[var(--aw-popper-anchor-width,14rem)] overflow-hidden rounded-md border bg-popover p-0 " +
-        "text-popover-foreground shadow-md outline-hidden " + PopupMotion.Classes;
+        "group/combobox-content relative z-50 max-h-96 w-[var(--aw-popper-anchor-width,14rem)] overflow-hidden rounded-md border bg-popover p-0 " +
+        "text-popover-foreground shadow-md ring-1 ring-foreground/10 outline-hidden " +
+        "*:data-[slot=input-group]:m-1 *:data-[slot=input-group]:mb-0 *:data-[slot=input-group]:h-8 " +
+        "*:data-[slot=input-group]:border-input/30 *:data-[slot=input-group]:bg-input/30 *:data-[slot=input-group]:shadow-none " +
+        PopupMotion.Classes;
 
     public ComboboxScope? Scope { get; set; }
     public NodeList? Children { get; set; }
@@ -1081,7 +1084,7 @@ internal sealed partial class ComboboxPopup : Component
 public sealed partial class ComboboxGroup : Component
 {
     const string GroupClass = "overflow-hidden p-1 text-foreground";
-    const string LabelClass = "px-2 py-1.5 text-xs font-medium text-muted-foreground";
+    const string LabelClass = "px-2 py-1.5 text-xs font-medium text-muted-foreground pointer-coarse:px-3 pointer-coarse:py-2 pointer-coarse:text-sm";
 
     readonly string _labelId = TabsParts.NextId("combobox-label");
 
@@ -1119,7 +1122,7 @@ public sealed partial class ComboboxGroup : Component
 public sealed partial class ComboboxItem : Component
 {
     const string ItemClass =
-        "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none " +
+        "relative flex w-full cursor-default items-center gap-2 rounded-sm ps-2 pe-8 py-1.5 text-sm outline-hidden select-none " +
         "data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 " +
         "data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground " +
         "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 " +
@@ -1230,14 +1233,14 @@ public sealed partial class ComboboxSeparator : Component
         _ = Use<ComboboxTreeRevision>();
         if (!scope.SeparatorVisible(this)) return new Fragment();
         return TabsParts.Style(new Div { Role = Role.Separator },
-            "combobox-separator", "-mx-1 h-px bg-border", Class, Rest);
+            "combobox-separator", "-mx-1 my-1 h-px bg-border", Class, Rest);
     }
 }
 
 /// <summary>Shown only while the current query matches no item.</summary>
 public sealed partial class ComboboxEmpty : Component
 {
-    const string EmptyClass = "py-6 text-center text-sm";
+    const string EmptyClass = "w-full justify-center py-6 text-center text-sm text-muted-foreground";
 
     /// <summary>Shortcut for a text-only empty state; the content is also composed from <see cref="Children"/>.</summary>
     public string? Text { get; set; }
