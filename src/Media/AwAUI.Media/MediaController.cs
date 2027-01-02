@@ -761,9 +761,12 @@ public sealed class MediaController : IMediaPlayerEvents, IDisposable
     void IMediaPlayerEvents.OnStateChanged(MediaPlaybackState state) => RunOnUiThread(() =>
     {
         if (_state == MediaPlaybackState.Disposed) return;
-        // 同一打开周期内若已推进到 Ready/Playing/Paused 等状态，忽略来自底层迟到的 Opening 回调，
-        // 防止控制器回退到 Opening 后阻塞后续 Play()（Issue #328）。切换新源由 Open() 直接置回 Opening。
-        if (state == MediaPlaybackState.Opening
+        // 同一打开周期内若已离开 Idle/Opening，忽略来自底层迟到或重复的 Opening/Ready 回调：
+        // - 迟到 Opening 不得将状态倒退回 Opening 而阻塞后续 Play()（Issue #328）；
+        // - 迟到 Ready（如 Win32 IMFMediaEngine 在 LOADEDDATA 触发 Play 后到达的 FIRSTFRAMEREADY/CANPLAY）
+        //   不得将 Playing/Paused/Buffering/Stopped/Completed/Error 倒退回 Ready，避免合成视频关闭
+        //   ContinuousRendering 停留在首帧或误触发挂起命令（Issue #371）。切换新源由 Open() 直接置回 Opening。
+        if (state is MediaPlaybackState.Opening or MediaPlaybackState.Ready
             && _state is not MediaPlaybackState.Idle and not MediaPlaybackState.Opening)
         {
             return;

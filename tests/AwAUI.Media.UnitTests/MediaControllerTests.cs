@@ -263,4 +263,119 @@ public sealed class MediaControllerTests : IDisposable
             },
             states);
     }
+
+    [Fact]
+    public void Late_ready_callback_after_advancing_past_opening_is_ignored_and_reopen_accepts_new_ready()
+    {
+        var backend = new HeadlessMediaBackend
+        {
+            AutoReadyOnOpen = false,
+            DefaultDuration = TimeSpan.FromSeconds(30),
+        };
+        using var ctrl = new MediaController(MediaKind.Audio);
+        var states = new List<MediaPlaybackState>();
+        ctrl.StateChanged += e => states.Add(e.CurrentState);
+        ctrl.AttachBackend(backend);
+
+        var track = new MediaTrack("a1", MediaTrackKind.Audio, "Chinese", "zh", false);
+        ctrl.Open(MediaSource.FromUri(new Uri("https://cdn.example.com/first.mp3")));
+        ctrl.SelectTrack(track);
+        ctrl.Seek(TimeSpan.FromSeconds(5));
+        ctrl.Play();
+        Assert.Equal(MediaPlaybackState.Opening, ctrl.State);
+
+        var inst = Assert.Single(backend.CreatedInstances);
+        var events = (IMediaPlayerEvents)ctrl;
+
+        // 首次 Ready 正常生效并冲刷挂起的 SelectTrack / Seek / Play
+        inst.SimulateReady(TimeSpan.FromSeconds(30));
+        Assert.Equal(MediaPlaybackState.Playing, ctrl.State);
+        Assert.Equal(track, inst.SelectedTrack);
+        Assert.Equal(TimeSpan.FromSeconds(5), ctrl.Position);
+
+        int playCountAfterStart = CountCommands(inst.CommandLog, "Play");
+        int stateCountAfterStart = states.Count;
+        Assert.Equal(1, playCountAfterStart);
+
+        // Playing 期间到达迟到 Ready：不得回退到 Ready 或重复发 Play
+        events.OnStateChanged(MediaPlaybackState.Ready);
+        Assert.Equal(MediaPlaybackState.Playing, ctrl.State);
+        Assert.Equal(stateCountAfterStart, states.Count);
+        Assert.Equal(playCountAfterStart, CountCommands(inst.CommandLog, "Play"));
+
+        // Buffering 期间到达迟到 Ready：不得回退到 Ready
+        inst.SimulateBuffering(true, 0.5);
+        Assert.Equal(MediaPlaybackState.Buffering, ctrl.State);
+        int stateCountInBuffering = states.Count;
+        events.OnStateChanged(MediaPlaybackState.Ready);
+        Assert.Equal(MediaPlaybackState.Buffering, ctrl.State);
+        Assert.Equal(stateCountInBuffering, states.Count);
+
+        inst.SimulateBuffering(false, 1.0);
+        Assert.Equal(MediaPlaybackState.Playing, ctrl.State);
+
+        // Paused 期间到达迟到 Ready：不得回退到 Ready
+        ctrl.Pause();
+        Assert.Equal(MediaPlaybackState.Paused, ctrl.State);
+        int stateCountInPaused = states.Count;
+        events.OnStateChanged(MediaPlaybackState.Ready);
+        Assert.Equal(MediaPlaybackState.Paused, ctrl.State);
+        Assert.Equal(stateCountInPaused, states.Count);
+
+        // Stopped 期间挂起 Seek 并到达迟到 Ready：不得回退到 Ready 或提前冲刷挂起的 Seek
+        ctrl.Stop();
+        Assert.Equal(MediaPlaybackState.Stopped, ctrl.State);
+        ctrl.Seek(TimeSpan.FromSeconds(12));
+        int stateCountInStopped = states.Count;
+        events.OnStateChanged(MediaPlaybackState.Ready);
+        Assert.Equal(MediaPlaybackState.Stopped, ctrl.State);
+        Assert.Equal(stateCountInStopped, states.Count);
+        Assert.DoesNotContain("Seek:12000", inst.CommandLog);
+
+        // 随后 Play 正常冲刷挂起的 Seek 并进入 Playing
+        ctrl.Play();
+        Assert.Equal(MediaPlaybackState.Playing, ctrl.State);
+        Assert.Equal(TimeSpan.FromSeconds(12), ctrl.Position);
+        Assert.Contains("Seek:12000", inst.CommandLog);
+
+        // Completed 期间到达迟到 Ready：不得回退到 Ready
+        inst.Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(MediaPlaybackState.Completed, ctrl.State);
+        int stateCountInCompleted = states.Count;
+        events.OnStateChanged(MediaPlaybackState.Ready);
+        Assert.Equal(MediaPlaybackState.Completed, ctrl.State);
+        Assert.Equal(stateCountInCompleted, states.Count);
+
+        // Error 期间到达迟到 Ready：不得覆盖错误状态
+        inst.SimulateError(MediaErrorCode.DecodeError, "simulated decode error");
+        Assert.Equal(MediaPlaybackState.Error, ctrl.State);
+        int stateCountInError = states.Count;
+        events.OnStateChanged(MediaPlaybackState.Ready);
+        Assert.Equal(MediaPlaybackState.Error, ctrl.State);
+        Assert.Equal(stateCountInError, states.Count);
+
+        // 切换新源后状态重置为 Opening，新源的 Ready 必须正常生效；后续重复 Ready 则静默忽略
+        ctrl.Open(MediaSource.FromUri(new Uri("https://cdn.example.com/second.mp3")));
+        Assert.Equal(MediaPlaybackState.Opening, ctrl.State);
+
+        inst.SimulateReady(TimeSpan.FromSeconds(45));
+        Assert.Equal(MediaPlaybackState.Ready, ctrl.State);
+        int stateCountOnNewReady = states.Count;
+        events.OnStateChanged(MediaPlaybackState.Ready);
+        Assert.Equal(MediaPlaybackState.Ready, ctrl.State);
+        Assert.Equal(stateCountOnNewReady, states.Count);
+
+        ctrl.Play();
+        Assert.Equal(MediaPlaybackState.Playing, ctrl.State);
+    }
+
+    static int CountCommands(IReadOnlyList<string> log, string command)
+    {
+        int count = 0;
+        for (int i = 0; i < log.Count; i++)
+        {
+            if (log[i] == command) count++;
+        }
+        return count;
+    }
 }

@@ -156,6 +156,83 @@ public sealed class CompositedVideoTests : IDisposable
     }
 
     [Fact]
+    public void Video_composited_keeps_playing_and_ticking_frames_after_late_ready_callback()
+    {
+        var backend = new HeadlessMediaBackend
+        {
+            AutoReadyOnOpen = false,
+            DefaultDuration = TimeSpan.FromSeconds(60),
+        };
+        var controller = new MediaController(MediaKind.Video);
+        var stateTransitions = new List<MediaPlaybackState>();
+        controller.StateChanged += e => stateTransitions.Add(e.CurrentState);
+
+        var videoNode = new Video
+        {
+            Width = 160,
+            Height = 100,
+            PresentationMode = MediaPresentationMode.Composited,
+            Source = MediaSource.FromUri(new Uri("https://cdn.example.com/late-ready.mp4")),
+            AutoPlay = true,
+            Stretch = VideoStretch.Fill,
+            ShowControls = false,
+            Controller = controller,
+            Backend = backend,
+        };
+
+        var (_, window, host) = CreateSoftwareHost(videoNode, 160, 100);
+        using (host)
+        using (controller)
+        {
+            var inst = Assert.Single(backend.CreatedInstances);
+            Assert.Equal(MediaPlaybackState.Opening, controller.State);
+
+            // 首个 Ready（如 LOADEDDATA）到达，冲刷 AutoPlay 进入 Playing
+            inst.SimulateReady(TimeSpan.FromSeconds(60), new MediaVideoSize(64, 64));
+            Assert.Equal(MediaPlaybackState.Playing, controller.State);
+
+            using var firstFrame = CreateSolidBgraBitmap(64, 64, r: 0, g: 0, b: 255);
+            inst.SimulateVideoFrame(firstFrame);
+            host.RunFrame();
+
+            int ticksBeforeLateReady = inst.FrameTickCount;
+            Assert.True(ticksBeforeLateReady > 0);
+
+            // 模拟 Win32 IMFMediaEngine 在 Playing 后迟到的 FIRSTFRAMEREADY / CANPLAY Ready 回调（Issue #371）
+            ((IMediaPlayerEvents)controller).OnStateChanged(MediaPlaybackState.Ready);
+            ((IMediaPlayerEvents)controller).OnStateChanged(MediaPlaybackState.Ready);
+            host.RunFrame();
+
+            // 控制器必须保持 Playing，不得回退到 Ready 关闭 GpuViewport.ContinuousRendering
+            Assert.Equal(MediaPlaybackState.Playing, controller.State);
+            Assert.Equal(
+                new[] { MediaPlaybackState.Opening, MediaPlaybackState.Ready, MediaPlaybackState.Playing },
+                stateTransitions);
+
+            int ticksAfterFirstFrame = inst.FrameTickCount;
+            Assert.True(ticksAfterFirstFrame > ticksBeforeLateReady);
+
+            // 即使没有外部主动推送帧，ContinuousRendering 仍应持续驱动 OnFrameTick 拉取后续视频帧
+            host.RunFrame();
+            int ticksAfterContinuousFrame = inst.FrameTickCount;
+            Assert.True(ticksAfterContinuousFrame > ticksAfterFirstFrame);
+
+            // 后续帧节拍继续推进且新视频帧正常刷新到合成帧缓冲（不再冻结在首帧）
+            using var secondFrame = CreateSolidBgraBitmap(64, 64, r: 0, g: 255, b: 0);
+            inst.SimulateVideoFrame(secondFrame);
+            host.RunFrame();
+
+            Assert.True(inst.FrameTickCount > ticksAfterContinuousFrame);
+            var fb = window.Framebuffer;
+            Assert.NotNull(fb);
+            var px = ReadPixelRgba(fb!, 80, 50);
+            Assert.InRange(px.R, 0, 5);
+            Assert.InRange(px.G, 250, 255);
+            Assert.InRange(px.B, 0, 5);
+        }
+    }
+
+    [Fact]
     public void Video_composited_displays_poster_before_first_frame_and_updates_when_frame_arrives()
     {
         var backend = new HeadlessMediaBackend();
