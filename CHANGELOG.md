@@ -2,6 +2,19 @@
 
 本文件记录 AwAUI 的已发布版本变更。版本号遵循语义化版本。
 
+## [0.4.4] - 2027-01-02
+
+### 修复
+
+- **WebGL 离屏渲染与混合状态（#367）**：移除 `awaui-webgl.js` 中 `OP_BEGIN_PASS` 与 `OP_SET_PIPELINE` 混合模式分支里误插的 `PIPELINE_TRIANGLE_MESH` 判枝，修复切换到离屏纹理时抛出 `ReferenceError: kind is not defined` 及三角形管线启用混合被跳过的问题，并补充连续画布 ↔ 离屏纹理提交与混合模式回归测试。
+- **MenuItem 未勾选状态显示（#364）**：为未勾选的 `MenuItem`（`aria-checked="false"`）通过 `visibility: hidden` 隐藏 `data-indicator="check"` 勾选标记并保留占位对齐，修复 `IsChecked = false` 仍绘制对勾的问题（同时覆盖复选与单选菜单项）。
+- **深色模式与 Arc 模板滚动条样式（#365）**：渲染引擎默认经典与覆盖式滚动条在 `scrollbar-color: auto` 时按元素 `color-scheme` / `prefers-color-scheme` 自动切换深浅色配色，透明轨道跳过无意义绘制；Fluent 主题补充 `color-scheme` 声明；`awaui-arc`、`awaui-app` 与 `awaui-cross` 模板的 Arc 样式表接入 `--arc-scrollbar-*` 令牌与暗色 `color-scheme`。
+
+### 性能与移动端优化
+
+- **iOS 与 Metal 120Hz 帧调度**：在共享纹理仍处于在途渲染时通过暂存 blit 避免 `UploadTextureImmediate` 的 CPU-GPU 阻塞等待；妥善处理偶发后台 `MTLCommandBufferErrorNotPermitted` 而不永久降级软件渲染，并在 `TrimMemory` 时排空在途 GPU 工作；修正 `MTLBinaryArchive` 查找/序列化与后台 PSO 预热；合并重复 `CADisplayLink` 回调与排空过期 drawable，接入 `FrameRateVote` 动态刷新率、sRGB 色彩空间、单指/Pencil 合并触控分发及零分配 CoreText 字形路径提取。
+- **Android、GLES 与渲染管线**：通过 `MobileDispatchQueue` 分批派发主线程消息、复用 `Java.Lang.Runnable` 并释放临时 JNI 包装减少 ART GC 停顿；按 `IsTouchExplorationEnabled` 门控主动无障碍树同步并支持首帧 `ReportFullyDrawnOnNextPresent`；优化 GLES 流式缓冲上传与 EGL 同步、`DisplayList` 借用复用、纯滚动偏移快速更新、帧模板版本追踪与连续 VSync 时钟锚定。
+
 ## [0.4.3] - 2027-01-01
 
 ### 新特性
