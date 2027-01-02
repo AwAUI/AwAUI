@@ -107,15 +107,40 @@ internal closed class RenderNode
     /// <summary>组不透明度；小于 1 时用离屏图层绘制。</summary>
     public float Opacity = 1f;
 
+    /// <summary>滤镜链；非空时用离屏滤镜图层绘制（在 <see cref="Transform"/> 之后的局部坐标系中）。</summary>
+    public Filter? Filter;
+
+    /// <summary>依赖调用方 <c>currentColor</c> 的动态滤镜工厂；非空时优先于 <see cref="Filter"/>。</summary>
+    public Func<Color, Filter>? DynamicFilter;
+
+    /// <summary>滤镜输入范围（含视口裁剪，不含滤镜外扩与 <see cref="Clip"/>），在自身坐标系中。</summary>
+    public Rect FilterInputBounds = Rect.Empty;
+
     /// <summary>几何包围盒（不含描边），在自身坐标系中。用于 objectBoundingBox。</summary>
     public Rect LocalBBox = Rect.Empty;
 
-    /// <summary>绘制范围的保守估计（含描边），在父坐标系中。</summary>
+    /// <summary>绘制范围的保守估计（含描边与滤镜外扩），在父坐标系中。</summary>
     public Rect Bounds = Rect.Empty;
 
     public void Emit(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer = null,
         EdgeCompensation edges = EdgeCompensation.None)
     {
+        var filter = DynamicFilter != null ? DynamicFilter(currentColor) : Filter;
+        if (filter is { IsEmpty: false })
+        {
+            bool outerState = !Transform.IsIdentity || Clip != null;
+            if (outerState) dc.Save();
+            if (!Transform.IsIdentity) dc.Transform(Transform);
+            if (Clip != null) dc.ClipPath(Clip);
+            Rect? inputBounds = FilterInputBounds.IsEmpty || !FilterInputBounds.IsFinite ? null : FilterInputBounds;
+            dc.PushLayer(new LayerOptions(Opacity, BlendMode.SrcOver, inputBounds, filter));
+            if (ClipRect is { } cr) dc.ClipRect(cr);
+            EmitContent(dc, currentColor, textRenderer, edges);
+            dc.PopLayer();
+            if (outerState) dc.Restore();
+            return;
+        }
+
         bool layer = Opacity < 1f;
         bool state = !Transform.IsIdentity || ClipRect.HasValue || Clip != null;
         if (layer) dc.PushLayer(new LayerOptions(Opacity, BlendMode.SrcOver, Bounds.IsEmpty || !Bounds.IsFinite ? null : Bounds));
@@ -130,7 +155,9 @@ internal closed class RenderNode
 
     protected abstract void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer, EdgeCompensation edges);
 
-    public abstract bool DependsOnCurrentColor { get; }
+    public bool DependsOnCurrentColor => DynamicFilter != null || ContentDependsOnCurrentColor;
+
+    protected abstract bool ContentDependsOnCurrentColor { get; }
 }
 
 internal sealed class RenderGroup : RenderNode
@@ -144,7 +171,7 @@ internal sealed class RenderGroup : RenderNode
         foreach (var c in Children) c.Emit(dc, currentColor, textRenderer, edges);
     }
 
-    public override bool DependsOnCurrentColor
+    protected override bool ContentDependsOnCurrentColor
     {
         get
         {
@@ -183,7 +210,7 @@ internal sealed class RenderShape : RenderNode
         if (StrokePaint != null && StrokeStyle != null) dc.StrokePath(Path, StrokePaint.Resolve(currentColor), StrokeStyle, edges);
     }
 
-    public override bool DependsOnCurrentColor =>
+    protected override bool ContentDependsOnCurrentColor =>
         Fill is { DependsOnCurrentColor: true } || StrokePaint is { DependsOnCurrentColor: true };
 }
 
@@ -210,7 +237,7 @@ internal sealed class RenderImage : RenderNode
     protected override void EmitContent(DrawingContext dc, Color currentColor, SvgTextRenderer? textRenderer, EdgeCompensation edges) =>
         dc.DrawImage(Image, Source, Destination, Sampling, ImageOpacity);
 
-    public override bool DependsOnCurrentColor => false;
+    protected override bool ContentDependsOnCurrentColor => false;
 }
 
 internal sealed class RenderTextSpan
@@ -311,7 +338,7 @@ internal sealed class RenderText : RenderNode
         renderer.DrawText(dc, new SvgTextBlock(X, Y, resolved));
     }
 
-    public override bool DependsOnCurrentColor
+    protected override bool ContentDependsOnCurrentColor
     {
         get
         {

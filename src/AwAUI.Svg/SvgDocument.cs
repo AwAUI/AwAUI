@@ -11,13 +11,17 @@ namespace AwAUI.Svg;
 /// <summary>
 /// 解析后的静态 SVG 文档（图标与插画）。不可变、可跨线程共享与绘制。
 /// 支持的子集：svg / g / a / switch / defs / symbol / use，path / rect / circle / ellipse / line / polyline / polygon，
-/// 线性与径向渐变（含焦点 fx / fy / fr）、clipPath、透明度、填充规则、全部描边属性、transform、表现属性 + style="" + 最小 &lt;style&gt;、
+/// 线性与径向渐变（含焦点 fx / fy / fr）、clipPath、filter（feDropShadow / feGaussianBlur / feColorMatrix / 投影链及 CSS 滤镜函数）、
+/// marker、text / tspan、透明度、填充规则、全部描边属性、transform、表现属性 + style="" + 最小 &lt;style&gt;、
 /// currentColor 着色，image（位图经 <see cref="SvgParseOptions.ImageResolver"/> 解码，见 <see cref="SvgImageResolver"/>）。
-/// 文本、滤镜、蒙版、图案、标记不支持，会记录在 <see cref="Diagnostics"/> 中。
+/// 蒙版、图案及部分高级滤镜原语不支持，会记录在 <see cref="Diagnostics"/> 中。
 /// </summary>
 public sealed class SvgDocument
 {
     readonly RenderNode? _root;
+
+    /// <summary>内部渲染树根节点（供单元测试检查滤镜与节点结构）。</summary>
+    internal RenderNode? Root => _root;
 
     SvgDocument(Size intrinsicSize, Rect viewBox, bool hasViewBox, SvgPreserveAspectRatio aspect, RenderNode? root,
         SvgDiagnostic[] diagnostics)

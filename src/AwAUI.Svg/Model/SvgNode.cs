@@ -11,11 +11,13 @@ internal enum SvgElementKind : byte
     Svg, G, Defs, Symbol, Use, A, Switch,
     Path, Rect, Circle, Ellipse, Line, Polyline, Polygon,
     LinearGradient, RadialGradient, Stop, ClipPath, Marker, Text, TSpan, Style,
+    Filter,
+    FeDropShadow, FeGaussianBlur, FeOffset, FeColorMatrix, FeFlood, FeBlend, FeComposite, FeMerge, FeMergeNode,
     /// <summary>image：位图经 <see cref="SvgImageResolver"/> 解码后绘制。</summary>
     Image,
     /// <summary>title、desc、metadata：静默忽略。</summary>
     Descriptive,
-    /// <summary>识别但不支持的元素（text、mask、filter、pattern、marker、foreignObject 等），带诊断忽略。</summary>
+    /// <summary>识别但不支持的元素（mask、pattern、foreignObject、部分滤镜原语等），带诊断忽略。</summary>
     Unsupported,
 }
 
@@ -114,16 +116,28 @@ internal sealed class SvgNode
         "stop" => SvgElementKind.Stop,
         "clipPath" => SvgElementKind.ClipPath,
         "marker" => SvgElementKind.Marker,
+        "filter" => SvgElementKind.Filter,
+        "feDropShadow" => SvgElementKind.FeDropShadow,
+        "feGaussianBlur" => SvgElementKind.FeGaussianBlur,
+        "feOffset" => SvgElementKind.FeOffset,
+        "feColorMatrix" => SvgElementKind.FeColorMatrix,
+        "feFlood" => SvgElementKind.FeFlood,
+        "feBlend" => SvgElementKind.FeBlend,
+        "feComposite" => SvgElementKind.FeComposite,
+        "feMerge" => SvgElementKind.FeMerge,
+        "feMergeNode" => SvgElementKind.FeMergeNode,
         "text" => SvgElementKind.Text,
         "tspan" => SvgElementKind.TSpan,
         "style" => SvgElementKind.Style,
         "title" or "desc" or "metadata" => SvgElementKind.Descriptive,
         "image" => SvgElementKind.Image,
-        "textPath" or "mask" or "filter" or "pattern" or "foreignObject" or
+        "textPath" or "mask" or "pattern" or "foreignObject" or
             "script" or "animate" or "animateTransform" or "animateMotion" or "set" or "view" or "cursor" or
             "font" or "font-face" or "glyph" or "hatch" or "mesh" or "meshgradient" or "solidcolor" or
-            "feBlend" or "feColorMatrix" or "feComposite" or "feFlood" or "feGaussianBlur" or "feOffset" or "feMerge" or
-            "feMergeNode" or "feImage" or "feTurbulence" or "feMorphology" or "feDropShadow" => SvgElementKind.Unsupported,
+            "feImage" or "feTurbulence" or "feMorphology" or "feDisplacementMap" or "feConvolveMatrix" or
+            "feComponentTransfer" or "feDiffuseLighting" or "feSpecularLighting" or "feTile" or
+            "feDistantLight" or "fePointLight" or "feSpotLight" or
+            "feFuncR" or "feFuncG" or "feFuncB" or "feFuncA" => SvgElementKind.Unsupported,
         _ => SvgElementKind.Unknown,
     };
 }

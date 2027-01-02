@@ -574,7 +574,7 @@ public class DocumentTests
     {
         var doc = Doc("""
             <text x="0" y="10">hello</text>
-            <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
+            <filter id="f"><feTurbulence type="fractalNoise" baseFrequency="0.05"/></filter>
             <rect width="10" height="10" filter="url(#f)" mask="url(#m)"/>
             <image href="a.png" width="10" height="10"/>
             <frobnicate/>
@@ -583,7 +583,7 @@ public class DocumentTests
         // 第七批起 <image> 受支持，但需要 SvgParseOptions.ImageResolver；没有时按不支持的特性报告
         Assert.Contains(doc.Diagnostics, d => d.Code == SvgDiagnosticCode.UnsupportedFeature && d.Message.Contains("<image>"));
         Assert.Contains(doc.Diagnostics, d => d.Code == SvgDiagnosticCode.UnsupportedElement && d.Message.Contains("frobnicate"));
-        Assert.Contains(doc.Diagnostics, d => d.Code == SvgDiagnosticCode.UnsupportedFeature && d.Message.Contains("Filters"));
+        Assert.Contains(doc.Diagnostics, d => d.Code == SvgDiagnosticCode.UnsupportedFeature && d.Message.Contains("feTurbulence"));
         Assert.Contains(doc.Diagnostics, d => d.Code == SvgDiagnosticCode.UnsupportedFeature && d.Message.Contains("Masks"));
         Assert.All(doc.Diagnostics, d => Assert.True(d.Line > 0));
         // 不支持的效果被忽略，元素本身照常绘制

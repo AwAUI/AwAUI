@@ -28,6 +28,7 @@ internal sealed class SvgRenderBuilder
     readonly Dictionary<SvgNode, ComputedStyle> _originalStyles = new();
     readonly Dictionary<SvgNode, StopInfo[]> _stopCache = new();
     readonly Dictionary<SvgNode, ClipTemplate> _clipCache = new();
+    readonly SvgFilterCompiler _filterCompiler;
     int _segmentBudget;
     int _nodeBudget;
     int _depth;
@@ -80,6 +81,7 @@ internal sealed class SvgRenderBuilder
         _flattenBudget = Math.Max(0, options.MaxFlattenedPoints);
         double longest = Math.Max(rootViewport.Width, rootViewport.Height);
         _refScale = longest > 0 && !double.IsInfinity(longest) ? ReferencePixels / longest : 1;
+        _filterCompiler = new SvgFilterCompiler(ids, OriginalStyle, Report, ReportOnce);
     }
 
     /// <summary>元素的 transform 属性。无效时记录诊断并视为没有变换；奇异变换返回 false（元素不可见）。</summary>
@@ -131,6 +133,16 @@ internal sealed class SvgRenderBuilder
             case SvgElementKind.Stop:
             case SvgElementKind.ClipPath:
             case SvgElementKind.Marker:
+            case SvgElementKind.Filter:
+            case SvgElementKind.FeDropShadow:
+            case SvgElementKind.FeGaussianBlur:
+            case SvgElementKind.FeOffset:
+            case SvgElementKind.FeColorMatrix:
+            case SvgElementKind.FeFlood:
+            case SvgElementKind.FeBlend:
+            case SvgElementKind.FeComposite:
+            case SvgElementKind.FeMerge:
+            case SvgElementKind.FeMergeNode:
             case SvgElementKind.TSpan:
             case SvgElementKind.Style:
             case SvgElementKind.Descriptive:
@@ -377,7 +389,12 @@ internal sealed class SvgRenderBuilder
         if (!transform.IsIdentity) r.Transform *= transform;
         if (r is not (RenderShape or RenderImage or RenderText) && style.Opacity < 1) r.Opacity = style.Opacity;
         if (style.Mask != null) ReportOnce(SvgDiagnosticCode.UnsupportedFeature, "Masks are not supported; the mask was ignored.", n);
-        if (style.Filter != null) ReportOnce(SvgDiagnosticCode.UnsupportedFeature, "Filters are not supported; the filter was ignored.", n);
+        if (style.Filter != null)
+        {
+            var resolved = _filterCompiler.Resolve(style.Filter, style, _viewport, r.LocalBBox, n);
+            r.Filter = resolved.StaticFilter;
+            r.DynamicFilter = resolved.DynamicFilter;
+        }
 
         if (style.ClipPath != null)
         {
@@ -448,7 +465,10 @@ internal sealed class SvgRenderBuilder
             if (src.IsEmpty) return null;
         }
         var sampling = style.PixelatedImages ? ImageSampling.Nearest : ImageSampling.Linear;
-        return new RenderImage(bitmap, src, dst, sampling, Math.Max(0, Math.Min(1, style.Opacity))) { LocalBBox = viewport };
+        float clampedOpacity = Math.Max(0, Math.Min(1, style.Opacity));
+        float imageOpacity = style.Filter == null ? clampedOpacity : 1f;
+        float nodeOpacity = style.Filter == null ? 1f : clampedOpacity;
+        return new RenderImage(bitmap, src, dst, sampling, imageOpacity) { LocalBBox = viewport, Opacity = nodeOpacity };
     }
 
     Bitmap? ResolveImage(SvgNode n)
@@ -537,9 +557,9 @@ internal sealed class SvgRenderBuilder
         float opacity = 1;
         if (style.Opacity < 1)
         {
-            // 只有填充或只有描边时，组透明度等价于乘到画法上，省掉离屏图层
-            if (stroke == null) fill = BuildPaint(style.Fill, style.FillOpacity * style.Opacity, style, bbox, n);
-            else if (fill == null) stroke = BuildPaint(style.Stroke, style.StrokeOpacity * style.Opacity, style, bbox, n);
+            // 只有填充或只有描边（且无滤镜）时，组透明度等价于乘到画法上，省掉离屏图层
+            if (style.Filter == null && stroke == null) fill = BuildPaint(style.Fill, style.FillOpacity * style.Opacity, style, bbox, n);
+            else if (style.Filter == null && fill == null) stroke = BuildPaint(style.Stroke, style.StrokeOpacity * style.Opacity, style, bbox, n);
             else opacity = style.Opacity;
             if (fill == null && stroke == null) return null;
         }
@@ -1505,6 +1525,8 @@ internal sealed class SvgRenderBuilder
             foreach (var c in ((RenderGroup)r).Children) content = content.Union(c.Bounds);
         }
         if (r.ClipRect is { } cr) content = content.Intersect(cr);
+        r.FilterInputBounds = content;
+        if (r.Filter != null) content = r.Filter.Inflate(content);
         if (r.Clip != null) content = content.Intersect(r.Clip.Bounds);
         r.Bounds = content.TransformBounds(r.Transform);
     }

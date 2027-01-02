@@ -304,6 +304,9 @@ internal sealed class ComputedStyle
     public bool StopColorIsCurrent;
     public Color StopColor = Color.Black;
     public float StopOpacity = 1;
+    public bool FloodColorIsCurrent;
+    public Color FloodColor = Color.Black;
+    public float FloodOpacity = 1;
     public string? Mask;
     public string? Filter;
 
@@ -407,6 +410,8 @@ internal sealed class ComputedStyle
             case SvgProperty.ClipRule: ClipRule = o.ClipRule; break;
             case SvgProperty.StopColor: StopColor = o.StopColor; StopColorIsCurrent = o.StopColorIsCurrent; break;
             case SvgProperty.StopOpacity: StopOpacity = o.StopOpacity; break;
+            case SvgProperty.FloodColor: FloodColor = o.FloodColor; FloodColorIsCurrent = o.FloodColorIsCurrent; break;
+            case SvgProperty.FloodOpacity: FloodOpacity = o.FloodOpacity; break;
             case SvgProperty.PaintOrder: StrokeFirst = o.StrokeFirst; break;
             case SvgProperty.ShapeRendering: AntiAlias = o.AntiAlias; break;
             case SvgProperty.ImageRendering: PixelatedImages = o.PixelatedImages; break;
@@ -460,6 +465,7 @@ internal sealed class ComputedStyle
             case SvgProperty.StrokeOpacity: return TryOpacity(v, ref StrokeOpacity);
             case SvgProperty.Opacity: return TryOpacity(v, ref Opacity);
             case SvgProperty.StopOpacity: return TryOpacity(v, ref StopOpacity);
+            case SvgProperty.FloodOpacity: return TryOpacity(v, ref FloodOpacity);
             case SvgProperty.FillRule: return TryFillRule(v, ref FillRule);
             case SvgProperty.ClipRule: return TryFillRule(v, ref ClipRule);
             case SvgProperty.StrokeWidth:
@@ -525,6 +531,12 @@ internal sealed class ComputedStyle
                 if (!SvgColor.TryParse(v, out var sc)) return false;
                 StopColor = sc;
                 StopColorIsCurrent = false;
+                return true;
+            case SvgProperty.FloodColor:
+                if (v.Equals("currentColor", StringComparison.OrdinalIgnoreCase)) { FloodColorIsCurrent = true; return true; }
+                if (!SvgColor.TryParse(v, out var fc)) return false;
+                FloodColor = fc;
+                FloodColorIsCurrent = false;
                 return true;
             case SvgProperty.PaintOrder:
             {
