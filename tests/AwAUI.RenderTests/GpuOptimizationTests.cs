@@ -501,6 +501,44 @@ public class GpuOptimizationTests
     }
 
     [Fact]
+    public void Rewritten_frame_slot_does_not_replay_a_stale_gpu_template()
+    {
+        using var atlas = new MaskAtlas(null);
+        using var luts = new GradientLuts(null);
+        var recorder = new FrameRecorder(atlas, luts, new GlyphCache(), new PathMaskCache(), null);
+        var graph = new FrameGraph();
+        var target = new PixelRect(0, 0, 64, 64);
+        var slots = new VisualSlotTable();
+        uint id = slots.Allocate(out uint generation);
+        using var dc = new DrawingContext();
+        DrawingContext.FrameBuffer buffer = default;
+        DisplayList Draw(Color color)
+        {
+            dc.ResetForFrame(ref buffer);
+            dc.FillRect(new Rect(1, 1, 6, 6), color);
+            dc.PushVisualSlot(id, generation, new Rect(12, 12, 8, 8), canNeedLayer: false);
+            dc.FillRect(new Rect(12, 12, 8, 8), Color.Black);
+            dc.PopVisualSlot();
+            return dc.FinishReusing(ref buffer);
+        }
+        Vector4 Record(DisplayList list, int frame)
+        {
+            atlas.BeginFrame(frame);
+            luts.BeginFrame(frame);
+            recorder.Record(list, graph, target, target, 1, frame, null, visualSlots: slots);
+            atlas.EndFrame();
+            return graph.Instances[0].Color;
+        }
+        var initial = Draw(Color.Black);
+        var black = Record(initial, 1);
+        Assert.Equal(black, Record(initial, 2));
+        Assert.Equal(black, Record(initial, 3));
+        var updated = Draw(Color.White);
+        Assert.Same(initial, updated);
+        Assert.NotEqual(black, Record(updated, 4));
+    }
+
+    [Fact]
     public void Transformed_shadows_reuse_coverage_only_for_whole_pixel_motion_with_matching_geometry()
     {
         using var atlas = new MaskAtlas(null);

@@ -259,6 +259,10 @@ public sealed partial class RenderPipeline
             ForList = null!;
         }
 
+        public bool IsSmall => _entries is not { Length: > 16 } && _localClips is not { Length: > 16 }
+            && _localRadii is not { Length: > 16 } && _monotonicRanges is not { Length: > 16 }
+            && _monotonicRuns is not { Length: > 16 };
+
         public HitEntry[] RentEntriesBuffer(int count)
         {
             if (_entries is null || _entries.Length < count)
@@ -3180,7 +3184,10 @@ public sealed partial class RenderPipeline
         // 无缓存时序号没有读者，写它反而会给每个直录盒分配一个缓存对象。
         if (b.Cache is null) return;
         b.Cache = null;
-        b.HitCache = null;
+        // 进出滚动裁剪边缘时会反复直录和重新物化。清除旧列表和命中元素引用，
+        // 保留小行的命中缓冲，避免在下一次完整露出时重建；大子树直接释放。
+        if (b.HitCache is { } hits && hits.IsSmall) hits.Invalidate();
+        else b.HitCache = null;
     }
 
     // 两个盒都将直接录入当前单元时，省去单子树的层叠扫描、裁剪和缓存分派。

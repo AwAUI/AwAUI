@@ -39,6 +39,11 @@ public enum GlesDisplayKind
 /// 会抛 <see cref="NotSupportedException"/>（不同原生连接对应不同的 EGLDisplay，纹理与上下文不共享）。
 /// </para>
 /// <para>
+/// <b>Android 窗口</b>：默认每帧独立同步。创建设备前可通过 AppContext 开关
+/// <c>AwAUI.Rhi.Gles.BatchAndroidWindowFences</c> 允许相邻两帧共用完成点，以减少驱动调用；
+/// 这可能使等待前一帧时也等待后一帧，建议先在目标设备验证长尾延迟。
+/// </para>
+/// <para>
 /// <b>上下文丢失</b>：EGL 报 <c>EGL_CONTEXT_LOST</c> 或 GL 报 <c>GL_CONTEXT_LOST</c> 时触发 <see cref="GpuDevice.DeviceLost"/>，
 /// 之后所有操作抛 <see cref="GpuException"/>，调用方应丢弃全部设备资源并重建设备（与 Metal 设备丢失相同）。
 /// </para>
@@ -1054,9 +1059,7 @@ public sealed class GlesDevice : GpuDevice
     {
         ThrowIfDisposed();
         ThrowIfLost();
-        if (_egl.GetCurrentContext() != _context)
-            throw new InvalidOperationException(
-                "The GLES device must be used on the thread that created it (the EGL context is current only there).");
+        EnsureCurrentContext();
         Recycle(_inFlight, reserveSlot: true);
         if (_reusableCommandList is null)
         {
@@ -1102,6 +1105,20 @@ public sealed class GlesDevice : GpuDevice
         }
     }
 
+    internal void EnsureCurrentContext()
+    {
+        if (_egl.GetCurrentContext() != _context)
+            throw new InvalidOperationException(
+                "The GLES device must be used on the thread that created it (the EGL context is current only there).");
+    }
+
+    internal GlesSubmission? PreviousWindowFrame(IntPtr surface) =>
+        PreviousWindowFrame(_inFlight, surface);
+
+    internal static GlesSubmission? PreviousWindowFrame(Queue<GlesSubmission> inFlight, IntPtr surface) =>
+        surface != IntPtr.Zero && inFlight.Count == 1 && inFlight.Peek().BatchSurface == surface
+            ? inFlight.Peek() : null;
+
     internal void Track(GlesSubmission submission) => _inFlight.Enqueue(submission);
 
     internal static void Recycle(Queue<GlesSubmission> inFlight, bool reserveSlot)
@@ -1109,8 +1126,8 @@ public sealed class GlesDevice : GpuDevice
         while (inFlight.Count > 0)
         {
             var oldest = inFlight.Peek();
-            // Android 窗口允许 CPU 编码 N 时 GPU 仍在执行 N-1。只等 N-2，
-            // 不对刚提交的 N-1 做跨驱动轮询，也不在队满时先轮询再阻塞等待同一个 fence。
+            // Android 窗口保留两个提交槽，只在队满时等待队首。若两帧共用完成点，
+            // 首次等待覆盖两帧，后一槽的 Wait 幂等；不再单独轮询刚提交的帧。
             // 这里只约束 GL 提交，绝不把 fence 完成当作 SurfaceFlinger 已经呈现。
             int limit = oldest.IsPacedAndroidWindow ? AndroidWindowFramesInFlight : MaxFramesInFlight;
             if (reserveSlot && inFlight.Count >= limit)

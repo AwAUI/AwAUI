@@ -73,7 +73,16 @@ public sealed class MainActivity : AwAUIAndroidActivity
                     Log.Warn(Tag, "Failed writing bench json: " + ex.Message);
                 }
             });
-        runner.Start();
+        var host = runner.Start();
+        host.FrameCompleted += OnInitializingFrame;
         return runner;
+    }
+
+    static void OnInitializingFrame(global::AwAUI.UI.UIHost host)
+    {
+        if (!host.LastFrame.Rendered) return;
+        host.FrameCompleted -= OnInitializingFrame;
+        // 第一帧是 Initializing 占位页。Runner 已经切入实际场景，等待其内容成功提交。
+        if (host.Window is AndroidWindow window) window.ReportFullyDrawnOnNextPresent();
     }
 }

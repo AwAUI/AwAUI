@@ -33,6 +33,8 @@ internal sealed class GlesCommandList : GpuCommandList
     int _uploaded;
     int _glBuffer;
     int _glCapacity;
+    int _streamBase;
+    int _streamTail;
     int _vertexArray;
     int _perspectiveVertexArray;
     int _triangleMeshVertexArray;
@@ -496,13 +498,18 @@ internal sealed class GlesCommandList : GpuCommandList
         // 否则它单独留在下一批命令里，下一帧查询时可能还没送到 GPU。
         bool paced = window?.IsPacedAndroidWindow == true;
         var sync = paced ? _device!.WindowSync : null;
-        IntPtr fence = sync?.TryCreate(_device) ?? IntPtr.Zero;
-        if (fence == IntPtr.Zero)
+        // 同一设备、同一同步窗口连续提交时，让后一帧的 fence 覆盖同一 GL 流中的两帧。
+        // 首帧、跨窗口、非复用命令列表仍独立提交。每帧照常 swap，仍占一个在途槽。
+        IntPtr surface = _ownedByDevice && sync is { BatchEnabled: true } ? window!.EglSurface : IntPtr.Zero;
+        var previous = surface != IntPtr.Zero ? _device!.PreviousWindowFrame(surface) : null;
+        bool defer = previous is { NeedsFence: false } && sync is { CanBatch: true };
+        IntPtr fence = defer ? IntPtr.Zero : sync?.TryCreate(_device) ?? IntPtr.Zero;
+        if (!defer && fence == IntPtr.Zero)
         {
             sync = null;
             fence = _gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         }
-        if (fence == IntPtr.Zero)
+        if (!defer && fence == IntPtr.Zero)
         {
             _device?.CheckGl("glFenceSync");
             throw new GpuException("glFenceSync failed.");
@@ -515,7 +522,7 @@ internal sealed class GlesCommandList : GpuCommandList
         catch
         {
             // swap 失败会走重建表面 / 设备丢失路径；此时 fence 尚未交给设备队列。
-            if (_device is not { Disposed: true })
+            if (fence != IntPtr.Zero && _device is not { Disposed: true })
             {
                 if (sync is not null) sync.Destroy(fence);
                 else if (_device is not { IsLost: true }) _gl.DeleteSync(fence);
@@ -527,7 +534,9 @@ internal sealed class GlesCommandList : GpuCommandList
             InvalidateStateCache();
         else
             ReleaseGlObjects();
-        var submission = new GlesSubmission(_device, _gl, fence, paced, sync);
+        // 必须在 swap 成功后才能转交句柄。失败时上一帧仍可独立补 fence。
+        var submission = previous is not null && previous.TrySeal(fence, sync)
+            ? previous : new GlesSubmission(_device, _gl, fence, paced, defer ? null : sync, surface);
         _device?.Track(submission);
         return submission;
     }
@@ -770,28 +779,27 @@ internal sealed class GlesCommandList : GpuCommandList
         if (_glBuffer == 0)
             _gl.GenBuffers(1, out _glBuffer);
         _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
-        if (_glCapacity < _staged)
+        // Android 直出：在同一块存储中依次追加小帧，永不覆盖仍在使用的区间。
+        // 只有页尾不足时才 orphan；同一帧中途扩容时从 CPU 暂存区重新上传整个前缀。
+        // 计数器使用小页，密集文字列表单帧常超过 64 KiB。最多保留 512 KiB，
+        // 超过半页的大帧以及非窗口路径仍按帧 orphan，避免建立无界上传环。
+        const int smallPage = 128 * 1024;
+        const int largePage = 512 * 1024;
+        bool stream = _androidWindowPass && _ownedByDevice && _staged <= largePage / 2;
+        if (_uploaded == 0) _streamBase = stream ? _streamTail : 0;
+        if (_staged > _glCapacity - _streamBase || (_uploaded == 0 && _streamBase == 0))
         {
-            int capacity = Math.Max(_staged, 4096);
+            int capacity = stream
+                ? (_staged <= smallPage / 2 ? smallPage : largePage)
+                : Math.Max(_staged, Math.Max(4096, _glCapacity));
             unsafe { _gl.BufferData(GL_ARRAY_BUFFER, (IntPtr)capacity, IntPtr.Zero, GL_STREAM_DRAW); }
             _glCapacity = capacity;
-            _uploaded = 0;
-            _lastAttribBuffer = 0;
-            _lastAttribOffset = -1;
-            _lastPerspectiveAttribBuffer = 0;
-            _lastPerspectiveAttribOffset = -1;
-        }
-        else if (_uploaded == 0)
-        {
-            // 新一帧首次上传：orphan 上一帧仍在 GPU 管线中的缓冲存储，避免驱动隐式同步停顿
-            unsafe { _gl.BufferData(GL_ARRAY_BUFFER, (IntPtr)_glCapacity, IntPtr.Zero, GL_STREAM_DRAW); }
-            _lastAttribBuffer = 0;
-            _lastAttribOffset = -1;
-            _lastPerspectiveAttribBuffer = 0;
-            _lastPerspectiveAttribOffset = -1;
+            _streamBase = _streamTail = _uploaded = 0;
+            _lastAttribBuffer = _lastPerspectiveAttribBuffer = _lastTriangleAttribBuffer = 0;
         }
         fixed (byte* p = _staging)
-            unsafe { _gl.BufferSubData(GL_ARRAY_BUFFER, (IntPtr)_uploaded, (IntPtr)(_staged - _uploaded), (IntPtr)(p + _uploaded)); }
+            unsafe { _gl.BufferSubData(GL_ARRAY_BUFFER, (IntPtr)(_streamBase + _uploaded), (IntPtr)(_staged - _uploaded), (IntPtr)(p + _uploaded)); }
+        _streamTail = stream ? AlignUp(_streamBase + _staged, 256) : 0;
         _uploaded = _staged;
     }
 
@@ -807,7 +815,7 @@ internal sealed class GlesCommandList : GpuCommandList
                 _gl.BindVertexArray(_perspectiveVertexArray);
                 _boundVao = _perspectiveVertexArray;
             }
-            int pOffset = GlesCoordinates.FirstInstanceByteOffset(_instanceRange.Offset, firstInstance, GlesShaders.PerspectiveInstanceStride);
+            int pOffset = GlesCoordinates.FirstInstanceByteOffset(_streamBase + _instanceRange.Offset, firstInstance, GlesShaders.PerspectiveInstanceStride);
             if (_lastPerspectiveAttribBuffer != _glBuffer || _lastPerspectiveAttribOffset != pOffset)
             {
                 _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
@@ -830,7 +838,7 @@ internal sealed class GlesCommandList : GpuCommandList
                 _gl.BindVertexArray(_triangleMeshVertexArray);
                 _boundVao = _triangleMeshVertexArray;
             }
-            int tOffset = GlesCoordinates.FirstInstanceByteOffset(_instanceRange.Offset, firstInstance, GlesShaders.TriangleMeshInstanceStride);
+            int tOffset = GlesCoordinates.FirstInstanceByteOffset(_streamBase + _instanceRange.Offset, firstInstance, GlesShaders.TriangleMeshInstanceStride);
             if (_lastTriangleAttribBuffer != _glBuffer || _lastTriangleAttribOffset != tOffset)
             {
                 _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
@@ -851,7 +859,7 @@ internal sealed class GlesCommandList : GpuCommandList
             _gl.BindVertexArray(_vertexArray);
             _boundVao = _vertexArray;
         }
-        int offset = GlesCoordinates.FirstInstanceByteOffset(_instanceRange.Offset, firstInstance);
+        int offset = GlesCoordinates.FirstInstanceByteOffset(_streamBase + _instanceRange.Offset, firstInstance);
         if (_lastAttribBuffer != _glBuffer || _lastAttribOffset != offset)
         {
             _gl.BindBuffer(GL_ARRAY_BUFFER, _glBuffer);
@@ -1184,7 +1192,7 @@ internal sealed class GlesCommandList : GpuCommandList
         }
         if (_glBuffer == 0) return;
         _gl.DeleteBuffers(1, ref _glBuffer);
-        _glBuffer = _glCapacity = 0;
+        _glBuffer = _glCapacity = _streamBase = _streamTail = 0;
     }
 
     internal void ReleaseGlObjects()
@@ -1320,52 +1328,75 @@ internal sealed class GlesSubmission : GpuSubmission
     IntPtr _fence;
     Interop.EglWindowSync? _sync;
     bool _finished;
+    GpuException? _failure;
 
-    public GlesSubmission(GlesDevice? device, Interop.GlesApi gl, IntPtr fence, bool pacedAndroidWindow, Interop.EglWindowSync? sync = null)
+    public GlesSubmission(GlesDevice? device, Interop.GlesApi gl, IntPtr fence, bool pacedAndroidWindow,
+        Interop.EglWindowSync? sync = null, IntPtr batchSurface = default)
     {
         _device = device;
         _gl = gl;
         _fence = fence;
         _sync = sync;
         IsPacedAndroidWindow = pacedAndroidWindow;
+        BatchSurface = pacedAndroidWindow ? batchSurface : IntPtr.Zero;
     }
 
     internal bool IsPacedAndroidWindow { get; }
+    internal IntPtr BatchSurface { get; private set; }
+    internal bool NeedsFence => BatchSurface != IntPtr.Zero && _fence == IntPtr.Zero && !_finished && _failure is null;
 
-    public override bool IsCompleted
+    // 仅在第二次提交成功且第一帧未被单独查询时共用完成点；一个句柄只有一个所有者。
+    internal bool TrySeal(IntPtr fence, Interop.EglWindowSync? sync)
     {
-        get
-        {
-            if (_finished) return true;
-            if (_fence == IntPtr.Zero) { Complete(); return true; }
-            uint status = ClientWait(0, 0);
-            if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED || status == GL_WAIT_FAILED)
-            {
-                Complete();
-                return true;
-            }
-            return false;
-        }
+        if (fence == IntPtr.Zero || !NeedsFence) return false;
+        _fence = fence;
+        _sync = sync;
+        return true;
     }
+
+    public override bool IsCompleted => TryComplete(blocking: false);
 
     public override TimeSpan? GpuTime => null;
 
-    public override void Wait()
+    public override void Wait() => TryComplete(blocking: true);
+
+    bool TryComplete(bool blocking)
     {
-        if (_finished) return;
-        if (_fence == IntPtr.Zero) { Complete(); return; }
-        uint flags = 0;
-        while (true)
+        if (_failure is not null) throw _failure;
+        if (_finished) return true;
+        if (_device is { IsLost: true }) throw new GpuException("The OpenGL ES context was lost.");
+        try
         {
-            // Submit 已经把 fence 与绘制一起 flush。只在异常超时后才要求驱动再次 flush。
-            uint status = ClientWait(flags, 1_000_000_000UL);
-            if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED || status == GL_WAIT_FAILED)
+            // 窗口停更、切换或第二帧之前调用 Wait / IsCompleted：仍须取得真实的完成信号。
+            if (_fence == IntPtr.Zero)
             {
-                Complete();
-                return;
+                RecoverFence();
+                BatchSurface = IntPtr.Zero;
             }
-            if (_device is { Disposed: true }) { Complete(); return; }
-            flags = GL_SYNC_FLUSH_COMMANDS_BIT;
+            uint flags = 0;
+            while (true)
+            {
+                uint status = ClientWait(flags, blocking ? 1_000_000_000UL : 0);
+                if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED)
+                {
+                    Complete();
+                    return true;
+                }
+                if (status != GL_TIMEOUT_EXPIRED)
+                {
+                    _device?.CheckGl("glClientWaitSync");
+                    throw new GpuException("glClientWaitSync failed.");
+                }
+                if (!blocking) return false;
+                // Submit 已经 flush。只在异常超时后才要求驱动再次 flush。
+                flags = GL_SYNC_FLUSH_COMMANDS_BIT;
+            }
+        }
+        catch (GpuException error)
+        {
+            // 不允许在 EGL 上下文丢失或替换 fence 失败后把空句柄误报为已完成。
+            _failure = error;
+            throw;
         }
     }
 
@@ -1376,13 +1407,19 @@ internal sealed class GlesSubmission : GpuSubmission
         if (status == Interop.EglWindowSync.EGL_CONDITION_SATISFIED_KHR) return GL_CONDITION_SATISFIED;
         if (status == Interop.EglWindowSync.EGL_TIMEOUT_EXPIRED_KHR) return GL_TIMEOUT_EXPIRED;
 
-        // 扩展失效不能视为 GPU 已完成。相同上下文补一个覆盖之前全部命令的 GL fence，
-        // 不重复提交窗口，也不把非阻塞查询变成阻塞等待。
         var failed = _sync;
         var handle = _fence;
         _sync = null;
         _fence = IntPtr.Zero;
         failed.Disable(_device, handle);
+        RecoverFence();
+        return _gl.ClientWaitSync(_fence, 0, timeout);
+    }
+
+    // 在同一个上下文补一个覆盖之前全部命令的 GL fence。非阻塞查询仍用零超时。
+    void RecoverFence()
+    {
+        _device?.EnsureCurrentContext();
         _fence = _gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         if (_fence == IntPtr.Zero)
         {
@@ -1390,7 +1427,6 @@ internal sealed class GlesSubmission : GpuSubmission
             throw new GpuException("Could not recover the window submission fence.");
         }
         _gl.Flush();
-        return _gl.ClientWaitSync(_fence, 0, timeout);
     }
 
     /// <summary>释放 fence；可重复调用。</summary>
@@ -1405,7 +1441,7 @@ internal sealed class GlesSubmission : GpuSubmission
             if (_device is not { Disposed: true })
             {
                 if (_sync is not null) _sync.Destroy(_fence);
-                else _gl.DeleteSync(_fence);
+                else if (_device is not { IsLost: true }) _gl.DeleteSync(_fence);
             }
             _fence = IntPtr.Zero;
         }

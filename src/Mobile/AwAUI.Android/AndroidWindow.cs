@@ -21,7 +21,7 @@ namespace AwAUI.Android;
 /// <summary>
 /// Android 平台窗口：包装 <see cref="SurfaceView"/>、原生 <c>ANativeWindow</c>、软键盘/IME、安全区边距与帧钟。
 /// </summary>
-public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedMotionPreference
+public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedMotionPreference, IWindowPresentationGate
 {
     readonly AndroidPlatform _platform;
     readonly Activity _activity;
@@ -54,6 +54,8 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     bool _background;
     bool _isSoftKeyboardVisible;
     bool _consumedTvImeActivationDown;
+    bool _reportFullyDrawnPending;
+    bool _reportedFullyDrawn;
     bool _disposed;
 
     internal AndroidWindow(AndroidPlatform platform, Activity activity, WindowOptions options)
@@ -359,6 +361,31 @@ public sealed class AndroidWindow : WindowImpl, IAppearancePreference, IReducedM
     }
 
     public override void Invalidate(in Rect rect) => RequestFrame();
+
+    /// <summary>
+    /// 应用的初始内容已就绪，在下一次成功提交后向 Android 报告完全绘制。请在 UI 线程调用，
+    /// 不要在启动占位页调用。重复请求会合并；Activity 未就绪或表面重建时保留请求。
+    /// </summary>
+    public void ReportFullyDrawnOnNextPresent()
+    {
+        if (_disposed || _reportedFullyDrawn || _reportFullyDrawnPending) return;
+        _reportFullyDrawnPending = true;
+        RequestFrame();
+    }
+
+    bool IWindowPresentationGate.CanPresent => true;
+    bool IWindowPresentationGate.NeedsInitialPresent => _reportFullyDrawnPending;
+
+    void IWindowPresentationGate.OnInitialPresent()
+    {
+        if (!_reportFullyDrawnPending || _disposed || _background || _surface.ANativeWindow == IntPtr.Zero
+            || _activity.IsFinishing || _activity.IsDestroyed) return;
+        _reportFullyDrawnPending = false;
+        _reportedFullyDrawn = true;
+        // 只有宿主确认真实提交后才能报告。支持启动 NoGCRegion 的 .NET Android 运行时
+        // 在此结束启动保护，而不是等到超时后在滚动中结束。不要自行结束应用的 GC 区域。
+        _activity.ReportFullyDrawn();
+    }
 
     /// <summary>通知窗口系统内存压力（由宿主 Activity 在 <c>OnTrimMemory</c> / <c>OnLowMemory</c> 调用）。</summary>
     public void NotifyMemoryPressure() => (Events as IWindowMemoryPressureEvents)?.OnMemoryPressure();
@@ -905,6 +932,7 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     readonly AwAUI.Mobile.IdleCollection _idleCollection = new();
     Choreographer? _choreographer;
     long _lastFrameNanos;
+    bool _hasFrameTime;
     bool _idleCheckPending;
     bool _pending;
     volatile bool _disposed;
@@ -967,7 +995,10 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
 
     void CancelOnMain()
     {
-        if (_disposed || !_pending || _demand.Requested) return;
+        if (_disposed || _demand.Requested) return;
+        if (_hasFrameTime) ScheduleIdleCheck();
+        _hasFrameTime = false;
+        if (!_pending) return;
         _pending = false;
         (_choreographer ??= Choreographer.Instance)?.RemoveFrameCallback(this);
     }
@@ -975,24 +1006,32 @@ internal sealed class AndroidFrameClock : Java.Lang.Object, Choreographer.IFrame
     public void DoFrame(long frameTimeNanos)
     {
         _pending = false;
-        if (_disposed || !_demand.TryConsume()) return;
+        if (_disposed) return;
+        if (!_demand.TryConsumeFrame(frameTimeNanos, _hasFrameTime ? _lastFrameNanos : null))
+        {
+            // 仅重排尚未消费的请求；不提前预订下一帧，避免加深 BufferQueue。
+            RequestOnMain();
+            return;
+        }
+        _hasFrameTime = true;
         _lastFrameNanos = frameTimeNanos;
         if (_frameRate.OnFrame(frameTimeNanos)) _owner.VoteHighFrameRate(raise: true);
-        ScheduleIdleCheck();
         _owner.DispatchFrame(frameTimeNanos);
+        if (!_pending && !_demand.Requested) ScheduleIdleCheck();
     }
 
-    // 有帧时每秒至多检查一次，静止后不再有任何定时唤醒
+    // 连续滚动时下一帧已经排队，不必每秒通过 Handler 唤醒主线程。只在断流或暂停后检查。
     void ScheduleIdleCheck()
     {
-        if (_idleCheckPending || _mainHandler is null) return;
+        if (_disposed || _idleCheckPending || _mainHandler is null) return;
         _idleCheckPending = _mainHandler.PostDelayed(_idleCheckRunnable, AwAUI.Mobile.FrameRateVote.IdleNanos / 1_000_000);
     }
 
     void CheckIdle()
     {
         _idleCheckPending = false;
-        if (_disposed) return;
+        // 上一段静止时投递的回调不能在新一轮滚动中撤销投票或触发同步回收。
+        if (_disposed || _pending || _demand.Requested) return;
         long now = Java.Lang.JavaSystem.NanoTime();
         if (_frameRate.OnIdleCheck(now)) _owner.VoteHighFrameRate(raise: false);
         if (now - _lastFrameNanos < AwAUI.Mobile.FrameRateVote.IdleNanos)

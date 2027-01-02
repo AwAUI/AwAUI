@@ -1035,7 +1035,7 @@ public sealed partial class RenderPipeline
     {
         var stack = _geometryStack;
         bool plainText = !_walkAllGeometry && _markers.Count == 0 && _generated.Count == 0
-            && (scrollOnly || (_denseTextPaintSerial == _paintSerial && _textTailDamage is not { Count: > 0 }));
+            && (scrollOnly ? !ForceFullGeometryWalk : _denseTextPaintSerial == _paintSerial && _textTailDamage is not { Count: > 0 });
         while (stack.TryPop(out var w))
         {
             var e = w.Element;
@@ -1135,17 +1135,7 @@ public sealed partial class RenderPipeline
             float offX = abs.X - w.PX, offY = abs.Y - w.PY;
             if (offX != box.OffsetX || offY != box.OffsetY)
             {
-                // 相对父盒的透视原点移动时，投影位移取决于深度。平移后代墨迹的舍入误差也会
-                // 改变投影图层的像素边界，因此这一帧从叶子重算墨迹，并禁止等距搬移视口像素。
-                if (scrollOnly && box.HasParentPerspective)
-                    _scrollInkMixed = _scrollPerspectiveMoved = true;
-                // 只是两个绝对坐标相减的末位噪声（设备像素偏移不变）：父单元平移复用仍逐位相同，不重录（见 SameDeviceOffset）
-                bool noise = ToleratesOffsetNoise(box) && SameDeviceOffset(box.OffsetX, box.OffsetY, offX, offY, abs.X, abs.Y, w.PX, w.PY);
-                box.OffsetX = offX;
-                box.OffsetY = offY;
-                if (noise) OnOffsetNoise(e.Parent?.Render);
-                else if (!scrollOnly) OnGeometryChanged(box, self: false);
-                else if (e.Parent?.Render is { } pb) InvalidateCache(pb);
+                UpdateOffset(box, e.Parent?.Render, offX, offY, abs.X, abs.Y, w.PX, w.PY, scrollOnly);
             }
             // outside 列表标记跟随列表项（RenderPipeline.Markers.cs）
             if (_markers.Count > 0 && box.Kind is BoxKind.Container or BoxKind.Paragraph) PlaceOutsideMarker(e, box, scrollOnly);
@@ -1228,7 +1218,7 @@ public sealed partial class RenderPipeline
                 if (plainText && c is TextElement && c.ChildCount == 0
                     && TryPlaceTextLeaf(c, box, scrollOnly, ux, uy, sx, sy, csx, csy)) continue;
                 if (plainText && scrollOnly && c is not TextElement && sx == csx && sy == csy
-                    && TryScrollContainer(c, box, ux, uy, sx, sy, asx, asy, 0)) continue;
+                    && TryScrollContainer(c, box, ux, uy, sx, sy, sx, sy, asx, asy, 0)) continue;
                 if (plainText && !scrollOnly && c.ChildCount == 1
                     && TryPlaceTextPair(c, box, ux, uy, sx, sy, csx, csy)) continue;
                 if (scrollOnly || NeedsGeometry(c, abs.X, abs.Y, ux, uy, sx, sy, csx, csy, asx, asy))
@@ -1252,28 +1242,48 @@ public sealed partial class RenderPipeline
         }
     }
 
+    // 通用几何遍历与滚动直达路径共享失效规则；滚动时若父缓存已经失效，不再逐项检查尾差。
+    void UpdateOffset(RenderBox box, RenderBox? parent, float offX, float offY, float x, float y,
+        float parentX, float parentY, bool scrollOnly)
+    {
+        // 相对透视原点移动时，投影位移取决于深度。必须从叶子重算墨迹并禁止等距搬移。
+        if (scrollOnly && box.HasParentPerspective) _scrollInkMixed = _scrollPerspectiveMoved = true;
+        if (!scrollOnly || (parent is not null && parent.DirtySerial != _paintSerial))
+        {
+            if (ToleratesOffsetNoise(box) && SameDeviceOffset(box.OffsetX, box.OffsetY, offX, offY, x, y, parentX, parentY))
+                OnOffsetNoise(parent);
+            else if (!scrollOnly) OnGeometryChanged(box, self: false);
+            else if (parent is not null) InvalidateCache(parent);
+        }
+        box.OffsetX = offX;
+        box.OffsetY = offY;
+    }
+
     // 纯滚动时一串普通容器的子元素共享同一平移。直接在父盒就地放置，避免反复构造
     // GeomWork。递归有界；仅未处理的分支交回工作栈，绝不对已经平移的墨迹再应用一次位移。
     bool TryScrollContainer(Element e, RenderBox parent, float ux, float uy,
-        float sx, float sy, float asx, float asy, int depth)
+        float psx, float psy, float sx, float sy, float asx, float asy, int depth)
     {
-        if (depth == 8 || e._scroll is not null || e is AnonymousBlockElement
+        if (depth == 8 || e._scroll is not null || e is AnonymousBlockElement || !ReferenceEquals(e.Parent, parent.Element)
             || e.Render is not { Kind: BoxKind.Container, HasBox: true, Layout: { } node, Style: { } style } box
             || box.Flow?.OwnBoxes is not null || !ReferenceEquals(node.Parent, parent.Layout)
             || parent.Element is AnonymousBlockElement || !ReferenceEquals(node.Parent?.Owner, parent)
             || style.Position is CssPosition.Fixed or CssPosition.Sticky
             || (style.Position == CssPosition.Absolute && (sx != asx || sy != asy))) return false;
-        // 保留通用路径的浮点求值顺序。相对偏移、尺寸变化、静止的绝对定位盒仍需通用的失效处理。
+        // 保留通用路径的浮点求值顺序。滚动容器第一层的父平移不含本次滚动量。
         var p = parent.Border;
         var snap = node.SnappedBorderBox;
-        float x = p.X + sx + snap.X - sx, y = p.Y + sy + snap.Y - sy;
-        if (x - p.X != box.OffsetX || y - p.Y != box.OffsetY
-            || snap.Width != e.BoundingRect.Width || snap.Height != e.BoundingRect.Height) return false;
+        float x = p.X + psx + snap.X - sx, y = p.Y + psy + snap.Y - sy;
+        if (snap.Width != e.BoundingRect.Width || snap.Height != e.BoundingRect.Height) return false;
         float dx = x - box.Border.X, dy = y - box.Border.Y;
-        if (dx == 0 && dy == 0 && style.Position == CssPosition.Absolute) return false;
+        if (style.Position == CssPosition.Absolute
+            && ((dx == 0 && dy == 0) || x - p.X != box.OffsetX || y - p.Y != box.OffsetY)) return false;
+        float offX = x - p.X, offY = y - p.Y;
+        if (offX != box.OffsetX || offY != box.OffsetY)
+            UpdateOffset(box, parent, offX, offY, x, y, p.X, p.Y, scrollOnly: true);
         if ((dx != 0 || dy != 0) && (box.Ink.Width > 0 || box.Ink.Height > 0)) box.Ink = box.Ink.Offset(dx, dy);
-        ux = ux + sx + node.X - sx;
-        uy = uy + sy + node.Y - sy;
+        ux = ux + psx + node.X - sx;
+        uy = uy + psy + node.Y - sy;
         var content = node.ContentBox;
         box.ContentX = ux + content.X;
         box.ContentY = uy + content.Y;
@@ -1287,7 +1297,7 @@ public sealed partial class RenderPipeline
             {
                 if (c.ChildCount == 0 && TryPlaceTextLeaf(c, box, true, ux, uy, sx, sy, sx, sy)) continue;
             }
-            else if (TryScrollContainer(c, box, ux, uy, sx, sy, asx, asy, depth + 1)) continue;
+            else if (TryScrollContainer(c, box, ux, uy, sx, sy, sx, sy, asx, asy, depth + 1)) continue;
             _geometryStack.Push(new GeomWork(c, x, y, ux, uy, sx, sy, sx, sy, asx, asy));
         }
         return true;
@@ -1322,7 +1332,8 @@ public sealed partial class RenderPipeline
         if (e.Render is not { HasBox: true, Kind: BoxKind.Paragraph, Layout: { } node,
                 Style: { Position: CssPosition.Static, Display: not CssDisplay.None },
                 Paragraph.HasRareState: false } b
-            || !ReferenceEquals(node.Parent, parent.Layout) || parent.Element is AnonymousBlockElement)
+            || !ReferenceEquals(node.Parent, parent.Layout) || parent.Element is AnonymousBlockElement
+            || !ReferenceEquals(e.Parent, parent.Element))
             return false;
         var p = parent.Border;
         var snap = node.SnappedBorderBox;
@@ -1331,9 +1342,9 @@ public sealed partial class RenderPipeline
         var content = node.ContentBox;
         if (scrollOnly)
         {
-            // 只允许整体平移。相对位移（包括小数误差）、尺寸变化交由通用途径判定缓存失效。
-            if (offX != b.OffsetX || offY != b.OffsetY
-                || abs.Width != e.BoundingRect.Width || abs.Height != e.BoundingRect.Height) return false;
+            if (abs.Width != e.BoundingRect.Width || abs.Height != e.BoundingRect.Height) return false;
+            if (offX != b.OffsetX || offY != b.OffsetY)
+                UpdateOffset(b, parent, offX, offY, abs.X, abs.Y, p.X, p.Y, scrollOnly: true);
             float dx = abs.X - b.Border.X, dy = abs.Y - b.Border.Y;
             if ((dx != 0 || dy != 0) && (b.Ink.Width > 0 || b.Ink.Height > 0)) b.Ink = b.Ink.Offset(dx, dy);
         }

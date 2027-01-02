@@ -141,6 +141,132 @@ public class GlesCommandListTests
         new GlesCommandList(gl.CreateApi(), program: 7, uniformBuffer: 8, samplerNearest: 9, samplerLinear: 10, clipPlaceholderTexture: 11, ownedByDevice);
 
     [Fact]
+    public void Two_window_slots_share_one_completion_only_after_a_successful_second_swap()
+    {
+        var gl = new FakeGl();
+        var sync = new EglWindowSync((IntPtr)42, (_, _, _) => (IntPtr)99,
+            (_, h, _, _) => { gl.SyncCalls.Add($"wait:{h}"); return EglWindowSync.EGL_CONDITION_SATISFIED_KHR; },
+            (_, h) => { gl.SyncCalls.Add($"destroy:{h}"); return 1; }, () => throw new InvalidOperationException());
+        var queue = new Queue<GlesSubmission>();
+        var first = new GlesSubmission(null, gl.CreateApi(), IntPtr.Zero, true, batchSurface: (IntPtr)7);
+        Assert.Null(GlesDevice.PreviousWindowFrame(queue, (IntPtr)7));
+        queue.Enqueue(first);
+        GlesDevice.Recycle(queue, reserveSlot: true);
+        Assert.Empty(gl.SyncCalls);
+        Assert.Null(GlesDevice.PreviousWindowFrame(queue, (IntPtr)8));
+        Assert.Null(GlesDevice.PreviousWindowFrame(queue, IntPtr.Zero));
+        Assert.Same(first, GlesDevice.PreviousWindowFrame(queue, (IntPtr)7));
+        Assert.True(first.NeedsFence);
+        Assert.False(first.TrySeal(IntPtr.Zero, sync));
+        Assert.True(first.TrySeal(sync.TryCreate(null), sync));
+        Assert.False(first.TrySeal((IntPtr)101, sync));
+        queue.Enqueue(first);
+        Assert.Null(GlesDevice.PreviousWindowFrame(queue, (IntPtr)7));
+        GlesDevice.Recycle(queue, reserveSlot: true);
+        Assert.Same(first, Assert.Single(queue));
+        Assert.True(first.IsCompleted);
+        Assert.False(first.TrySeal((IntPtr)102, sync));
+        GlesDevice.Recycle(queue, reserveSlot: false);
+        Assert.Empty(queue);
+        Assert.Equal(new[] { "wait:99", "destroy:99" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Polling_a_lone_window_frame_materializes_and_flushes_once_without_blocking()
+    {
+        var gl = new FakeGl();
+        var first = new GlesSubmission(null, gl.CreateApi(), IntPtr.Zero, true, batchSurface: (IntPtr)7);
+        var queue = new Queue<GlesSubmission>();
+        queue.Enqueue(first);
+        gl.WaitResults.Enqueue(GL_TIMEOUT_EXPIRED);
+        GlesDevice.Recycle(queue, reserveSlot: false);
+        Assert.Single(queue);
+        Assert.Equal(new[] { "fence", "flush", "poll:1:0" }, gl.SyncCalls);
+        Assert.Null(GlesDevice.PreviousWindowFrame(queue, (IntPtr)7));
+        Assert.False(first.TrySeal((IntPtr)99, null));
+        first.Wait();
+        first.Wait();
+        Assert.Equal(new[] { "fence", "flush", "poll:1:0", "wait:1:0", "delete:1" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Failed_deferred_fence_remains_failed_and_never_attaches_to_another_frame()
+    {
+        var gl = new FakeGl { Fence = IntPtr.Zero };
+        var first = new GlesSubmission(null, gl.CreateApi(), IntPtr.Zero, true, batchSurface: (IntPtr)7);
+        Assert.Throws<GpuException>(first.Wait);
+        Assert.False(first.TrySeal((IntPtr)99, null));
+        Assert.Throws<GpuException>(() => first.IsCompleted);
+        Assert.Equal(new[] { "fence" }, gl.SyncCalls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Finish_drains_deferred_or_shared_window_completion_without_double_release(bool paired)
+    {
+        var gl = new FakeGl();
+        var api = gl.CreateApi();
+        var first = new GlesSubmission(null, api, IntPtr.Zero, true, batchSurface: (IntPtr)7);
+        var queue = new Queue<GlesSubmission>();
+        queue.Enqueue(first);
+        if (paired)
+        {
+            Assert.True(first.TrySeal((IntPtr)55, null));
+            queue.Enqueue(first);
+        }
+        GlesDevice.FinishSubmissions(api, queue, forceFinish: true);
+        Assert.True(first.IsCompleted);
+        Assert.False(first.TrySeal((IntPtr)56, null));
+        Assert.Empty(queue);
+        Assert.Equal(paired ? new[] { "finish", "delete:55" } : new[] { "finish" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Window_fences_are_independent_by_default_and_batching_requires_status_support()
+    {
+        EglWindowSync.CreateSync create = (_, _, _) => (IntPtr)1;
+        EglWindowSync.ClientWaitSync wait = (_, _, _, _) => EglWindowSync.EGL_CONDITION_SATISFIED_KHR;
+        EglWindowSync.DestroySync destroy = (_, _) => 1;
+        var perFrame = new EglWindowSync((IntPtr)42, create, wait, destroy, () => 0,
+            (IntPtr _, IntPtr _, int _, out int state) => { state = 0x30F2; return 1; });
+        Assert.False(perFrame.BatchEnabled);
+        Assert.False(perFrame.CanBatch);
+        var noStatus = new EglWindowSync((IntPtr)42, create, wait, destroy, () => 0, batchFrames: true);
+        Assert.False(noStatus.CanBatch);
+    }
+
+    [Fact]
+    public void Pending_fence_temporarily_disables_batching_but_unknown_status_stays_disabled()
+    {
+        var gl = new FakeGl();
+        int value = 0x30F3;
+        var sync = new EglWindowSync((IntPtr)42, (_, _, _) => (IntPtr)99,
+            (_, _, _, _) => { gl.SyncCalls.Add("wait"); return EglWindowSync.EGL_CONDITION_SATISFIED_KHR; },
+            (_, _) => 1, () => throw new InvalidOperationException(),
+            (IntPtr _, IntPtr _, int _, out int state) => { gl.SyncCalls.Add("status"); state = value; return 1; },
+            batchFrames: true);
+        Assert.True(sync.CanBatch);
+        sync.Wait((IntPtr)1, false, 1);
+        Assert.False(sync.CanBatch);
+        Assert.Equal(EglWindowSync.EGL_TIMEOUT_EXPIRED_KHR, sync.Wait((IntPtr)2, false, 0));
+        value = 0x30F2;
+        for (int i = 0; i < 7; i++)
+        {
+            Assert.False(sync.CanBatch);
+            sync.Wait((IntPtr)2, false, 1);
+        }
+        Assert.True(sync.CanBatch);
+        gl.SyncCalls.Clear();
+        sync.Wait((IntPtr)3, false, 1);
+        Assert.Equal(new[] { "status" }, gl.SyncCalls);
+        value = -1;
+        for (int i = 0; i < 12; i++) sync.Wait((IntPtr)4, false, 1);
+        Assert.False(sync.CanBatch);
+        Assert.Equal(2, gl.SyncCalls.FindAll(c => c == "status").Count);
+    }
+
+    [Fact]
     public void Submit_flushes_the_fence_with_the_draws_and_wait_does_not_flush_again()
     {
         var gl = new FakeGl();
@@ -231,6 +357,195 @@ public class GlesCommandListTests
         Assert.Throws<GpuException>(() => submission.Wait());
         submission.Finish();
         Assert.Equal(new[] { "release:88" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Android_stream_appends_disjoint_regions_including_cancelled_draws_and_orphans_on_wrap()
+    {
+        var gl = new FakeGl();
+        using var cmd = CreateList(gl);
+        using var window = GlesTexture.CreateDefaultFramebuffer(null!, IntPtr.Zero, 16, 16, GpuTextureFormat.Rgba8Unorm, androidWindow: true);
+        void DrawFrame(int length, bool cancel)
+        {
+            if (cmd.IsDone) cmd.BeginFrame();
+            var range = cmd.Upload(new byte[length]);
+            var pass = cmd.BeginRenderPass(new(window, GpuLoadAction.Clear));
+            pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+            pass.DrawInstanced(GpuQuadUniforms.VertexCount, 1, 1);
+            pass.End();
+            if (cancel) cmd.Dispose();
+            else cmd.Submit();
+        }
+        DrawFrame(65536, false);
+        DrawFrame(65536, true);
+        Assert.Single(gl.BufferDataCalls);
+        Assert.Equal((GL_ARRAY_BUFFER, 65536, 65536), gl.BufferSubDataCalls[1]);
+        Assert.Equal((0u, 65536 + GpuQuadInstance.SizeInBytes), gl.AttribPointers[10]);
+        DrawFrame(512, false);
+        Assert.Equal(2, gl.BufferDataCalls.Count);
+        Assert.Equal((GL_ARRAY_BUFFER, 0, 512), gl.BufferSubDataCalls[2]);
+        Assert.Equal((0u, GpuQuadInstance.SizeInBytes), gl.AttribPointers[20]);
+        cmd.TrimStagingBuffer();
+        DrawFrame(512, false);
+        Assert.Equal((GL_ARRAY_BUFFER, 0, 512), gl.BufferSubDataCalls[3]);
+        Assert.Equal(2, gl.GenBuffersCalls);
+        cmd.ReleaseGlObjects();
+    }
+
+    [Fact]
+    public void Android_stream_reuploads_the_entire_frame_on_mid_frame_wrap_then_resets_for_offscreen()
+    {
+        var gl = new FakeGl();
+        using var cmd = CreateList(gl);
+        using var window = GlesTexture.CreateDefaultFramebuffer(null!, IntPtr.Zero, 16, 16, GpuTextureFormat.Rgba8Unorm, androidWindow: true);
+        for (int i = 0; i < 3; i++)
+        {
+            if (cmd.IsDone) cmd.BeginFrame();
+            var range = cmd.Upload(new byte[i < 2 ? 60 * 1024 : 256]);
+            var pass = cmd.BeginRenderPass(new(window, GpuLoadAction.Clear));
+            pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+            pass.DrawInstanced(GpuQuadUniforms.VertexCount, 1, 0);
+            if (i == 2)
+            {
+                Assert.Equal((0u, 120 * 1024), gl.AttribPointers[20]);
+                var more = cmd.Upload(new byte[8192]);
+                pass.SetBuffer(GpuQuadUniforms.InstanceSlot, more);
+                Assert.Equal((GL_ARRAY_BUFFER, 0, 256 + 8192), gl.BufferSubDataCalls[3]);
+                pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+                pass.DrawInstanced(GpuQuadUniforms.VertexCount, 1, 0);
+                Assert.Equal((0u, 0), gl.AttribPointers[30]);
+            }
+            pass.End();
+            cmd.Submit().Wait();
+        }
+        cmd.BeginFrame();
+        cmd.OnInstanceBuffer(cmd.Upload(new byte[512]));
+        Assert.Equal((GL_ARRAY_BUFFER, 0, 512), gl.BufferSubDataCalls[4]);
+        Assert.Equal(3, gl.BufferDataCalls.Count);
+        cmd.ReleaseGlObjects();
+    }
+
+    [Fact]
+    public void Android_text_feed_larger_than_a_small_slot_still_streams_with_correct_attribute_bases()
+    {
+        var gl = new FakeGl();
+        using var cmd = CreateList(gl);
+        using var window = GlesTexture.CreateDefaultFramebuffer(null!, IntPtr.Zero, 16, 16, GpuTextureFormat.Rgba8Unorm, androidWindow: true);
+        const int bytes = 96 * 1024;
+        foreach (var kind in new[] { GpuPipelineKind.Quad, GpuPipelineKind.PerspectiveQuad, GpuPipelineKind.TriangleMesh })
+        {
+            if (cmd.IsDone) cmd.BeginFrame();
+            var range = cmd.Upload(new byte[bytes]);
+            var pass = cmd.BeginRenderPass(new(window, GpuLoadAction.Clear));
+            pass.SetPipeline(kind, GpuBlendState.PremultipliedOver);
+            pass.SetBuffer(GpuQuadUniforms.InstanceSlot, range);
+            gl.AttribPointers.Clear();
+            pass.DrawInstanced(GpuQuadUniforms.VertexCount, 1, 0);
+            Assert.Equal((0u, (gl.BufferSubDataCalls.Count - 1) * bytes), gl.AttribPointers[0]);
+            pass.End();
+            cmd.Submit();
+        }
+        Assert.Single(gl.BufferDataCalls);
+        Assert.Equal(3, gl.BufferSubDataCalls.Count);
+        cmd.ReleaseGlObjects();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Failed_gl_wait_is_not_completion_and_does_not_retry_on_recycle(bool poll)
+    {
+        var gl = new FakeGl();
+        gl.WaitResults.Enqueue(GL_WAIT_FAILED);
+        var submission = new GlesSubmission(null, gl.CreateApi(), (IntPtr)42, true);
+        if (poll) Assert.Throws<GpuException>(() => submission.IsCompleted);
+        else Assert.Throws<GpuException>(() => submission.Wait());
+        Assert.Throws<GpuException>(() => submission.Wait());
+        Assert.Throws<GpuException>(() => submission.IsCompleted);
+        submission.Finish();
+        submission.Finish();
+        Assert.Equal(new[] { poll ? "poll:42:0" : "wait:42:0", "delete:42" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Failed_window_fence_recovery_never_reports_an_empty_handle_as_complete()
+    {
+        var gl = new FakeGl { Fence = IntPtr.Zero };
+        var sync = new EglWindowSync((IntPtr)42, (_, _, _) => (IntPtr)99, (_, _, _, _) => 0,
+            (_, handle) => { gl.SyncCalls.Add($"release:{handle}"); return 1; }, () => EglConstants.EGL_BAD_MATCH);
+        var submission = new GlesSubmission(null, gl.CreateApi(), sync.TryCreate(null), true, sync);
+        Assert.Throws<GpuException>(() => submission.IsCompleted);
+        Assert.Throws<GpuException>(() => submission.Wait());
+        Assert.Throws<GpuException>(() => submission.IsCompleted);
+        submission.Finish();
+        Assert.Equal(new[] { "release:99", "fence" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Completed_window_fence_is_retired_from_its_egl_status_without_a_client_wait()
+    {
+        var gl = new FakeGl();
+        var sync = new EglWindowSync((IntPtr)42, (_, _, _) => (IntPtr)99,
+            (_, _, _, _) => throw new InvalidOperationException(),
+            (_, handle) => { gl.SyncCalls.Add($"release:{handle}"); return 1; }, () => throw new InvalidOperationException(),
+            (IntPtr display, IntPtr handle, int attribute, out int state) =>
+            {
+                Assert.Equal(0x30F1, attribute);
+                gl.SyncCalls.Add($"status:{display}:{handle}");
+                state = 0x30F2;
+                return 1;
+            });
+        var submission = new GlesSubmission(null, gl.CreateApi(), sync.TryCreate(null), true, sync);
+        submission.Wait();
+        Assert.True(submission.IsCompleted);
+        submission.Finish();
+        Assert.Equal(new[] { "status:42:99", "release:99" }, gl.SyncCalls);
+    }
+
+    [Fact]
+    public void Pending_window_fence_poll_does_not_block_and_pending_wait_reverts_to_client_wait()
+    {
+        var gl = new FakeGl();
+        var sync = new EglWindowSync((IntPtr)42, (_, _, _) => (IntPtr)99, (_, _, flags, timeout) =>
+        {
+            gl.SyncCalls.Add($"wait:{flags}:{timeout}");
+            return EglWindowSync.EGL_CONDITION_SATISFIED_KHR;
+        }, (_, _) => 1, () => throw new InvalidOperationException(),
+        (IntPtr _, IntPtr _, int _, out int state) => { gl.SyncCalls.Add("status"); state = 0x30F3; return 1; });
+        var submission = new GlesSubmission(null, gl.CreateApi(), sync.TryCreate(null), true, sync);
+        Assert.False(submission.IsCompleted);
+        Assert.Equal(new[] { "status" }, gl.SyncCalls);
+        submission.Wait();
+        new GlesSubmission(null, gl.CreateApi(), sync.TryCreate(null), true, sync).Wait();
+        Assert.Equal(new[] { "status", "status", "wait:0:1000000000", "wait:0:1000000000" }, gl.SyncCalls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Failed_egl_status_never_uses_an_undefined_out_value(bool lost)
+    {
+        var gl = new FakeGl();
+        var sync = new EglWindowSync((IntPtr)42, (_, _, _) => (IntPtr)99,
+            (_, _, _, _) => throw new InvalidOperationException(),
+            (_, handle) => { gl.SyncCalls.Add($"release:{handle}"); return 1; },
+            () => lost ? EglConstants.EGL_CONTEXT_LOST : EglConstants.EGL_BAD_MATCH,
+            (IntPtr _, IntPtr _, int _, out int state) => { state = 0x30F2; return 0; });
+        var submission = new GlesSubmission(null, gl.CreateApi(), sync.TryCreate(null), true, sync);
+        if (lost)
+        {
+            Assert.Throws<GpuException>(() => submission.IsCompleted);
+            Assert.Throws<GpuException>(() => submission.Wait());
+            Assert.Equal(new[] { "release:99" }, gl.SyncCalls);
+        }
+        else
+        {
+            gl.WaitResults.Enqueue(GL_TIMEOUT_EXPIRED);
+            Assert.False(submission.IsCompleted);
+            submission.Wait();
+            Assert.Equal(new[] { "release:99", "fence", "flush", "poll:1:0", "wait:1:0", "delete:1" }, gl.SyncCalls);
+        }
+        Assert.Equal(IntPtr.Zero, sync.TryCreate(null));
     }
 
     [Fact]

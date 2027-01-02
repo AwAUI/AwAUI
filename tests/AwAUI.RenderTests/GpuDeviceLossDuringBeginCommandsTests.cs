@@ -15,6 +15,38 @@ namespace AwAUI.RenderTests;
 public sealed class GpuDeviceLossDuringBeginCommandsTests
 {
     [Fact]
+    public void Frame_stats_are_published_only_on_submit_and_wait_updates_only_the_current_snapshot()
+    {
+        using var device = new LossOnBeginCommandsDevice();
+        using var backend = new GpuRenderBackend(device);
+        using var swapchain = new FakeSwapchain(new PixelSize(200, 120));
+        device.SwapchainTexture = swapchain.CurrentTexture;
+        using var target = backend.CreateRenderTarget(swapchain, 1);
+        var list = MakeDisplayList();
+        var options = new RenderOptions(Color.White);
+        Assert.Null(target.LastFrameStats);
+        target.Render(list, options);
+        var first = Assert.IsType<GpuFrameStats>(target.LastFrameStats);
+        Assert.Null(first.GpuTime);
+        target.WaitForGpu();
+        Assert.Same(first, target.LastFrameStats);
+        Assert.Equal(TimeSpan.FromTicks(1), first.GpuTime);
+        swapchain.NoDrawable = true;
+        target.Render(list, options);
+        Assert.Same(first, target.LastFrameStats);
+        swapchain.NoDrawable = false;
+        target.Render(list, options);
+        target.WaitForGpu();
+        var second = Assert.IsType<GpuFrameStats>(target.LastFrameStats);
+        Assert.NotSame(first, second);
+        Assert.Equal(TimeSpan.FromTicks(2), second.GpuTime);
+        Assert.Equal(TimeSpan.FromTicks(1), first.GpuTime);
+        device.LoseDeviceOnNextBeginCommands = true;
+        Assert.Throws<GpuException>(() => target.Render(list, options));
+        Assert.Same(second, target.LastFrameStats);
+    }
+
+    [Fact]
     public void TryRenderSurfaceFrame_aborts_before_encoding_when_BeginCommands_triggers_DeviceLost()
     {
         using var device = new LossOnBeginCommandsDevice();
@@ -180,10 +212,10 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
         protected override void Release() { }
     }
 
-    sealed class FakeSubmission : GpuSubmission
+    sealed class FakeSubmission(int number) : GpuSubmission
     {
         public override bool IsCompleted => true;
-        public override TimeSpan? GpuTime => null;
+        public override TimeSpan? GpuTime => TimeSpan.FromTicks(number);
         public override void Wait() { }
     }
 
@@ -240,7 +272,7 @@ public sealed class GpuDeviceLossDuringBeginCommandsTests
         public override GpuSubmission Submit()
         {
             device.OnSubmit();
-            return new FakeSubmission();
+            return new FakeSubmission(device.SubmitCount);
         }
 
         public override void Dispose() => device.OnCommandListDisposed();

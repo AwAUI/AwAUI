@@ -176,36 +176,23 @@ public sealed class AndroidDispatcher : IDispatcher
 {
     readonly Looper _mainLooper;
     readonly Handler _handler;
-    readonly System.Collections.Concurrent.ConcurrentQueue<Action> _queue = new();
+    readonly MobileDispatchQueue _queue;
     readonly Java.Lang.Runnable _drainRunnable;
-    int _scheduled;
 
     public AndroidDispatcher()
     {
         _mainLooper = Looper.MainLooper ?? throw new InvalidOperationException("Main looper is unavailable.");
         _handler = new Handler(_mainLooper);
         // 复用单一 Java.Lang.Runnable 排空托管队列，避免每次 Post(Action) 创建短命 RunnableImplementor GREF 触发 ART GC Bridge。
-        _drainRunnable = new Java.Lang.Runnable(Drain);
+        _queue = new MobileDispatchQueue(PostDrain);
+        _drainRunnable = new Java.Lang.Runnable(_queue.Drain);
     }
 
     public bool CheckAccess() => Looper.MyLooper() == _mainLooper;
 
-    public void Post(Action action)
-    {
-        if (action is null) throw new ArgumentNullException(nameof(action));
-        _queue.Enqueue(action);
-        if (System.Threading.Interlocked.Exchange(ref _scheduled, 1) == 0)
-            _handler.Post(_drainRunnable);
-    }
+    public void Post(Action action) => _queue.Post(action);
 
-    void Drain()
-    {
-        System.Threading.Interlocked.Exchange(ref _scheduled, 0);
-        while (_queue.TryDequeue(out var action))
-            action();
-        if (!_queue.IsEmpty && System.Threading.Interlocked.Exchange(ref _scheduled, 1) == 0)
-            _handler.Post(_drainRunnable);
-    }
+    bool PostDrain() => _handler.Post(_drainRunnable);
 }
 
 /// <summary>Android 显示器集合（<see cref="DisplayManager"/>）。</summary>

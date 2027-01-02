@@ -22,6 +22,7 @@ public sealed partial class DrawingContext : IDisposable
     int _length;
     int _commandCount;
     readonly List<object> _resources = new();
+    object[]?[]? _spareFrameTables;
     Dictionary<object, int>? _resourceIndex;
 
     // 用于计算保守包围盒的状态（不影响编码）
@@ -761,6 +762,24 @@ public sealed partial class DrawingContext : IDisposable
         return result;
     }
 
+    // 快速滚动时可见行数来回变化。按精确长度保留至多一份小表，不持有帧资源。
+    // 只收回上一轮借用期已经结束、且从未与快照或外部读者共享的数组。
+    internal object[] CopyFrameResources(object[]? released)
+    {
+        const int maxCount = 32;
+        if (released is { Length: > 0 and <= maxCount })
+        {
+            _spareFrameTables ??= new object[maxCount + 1][];
+            Array.Clear(released, 0, released.Length);
+            _spareFrameTables[released.Length] = released;
+        }
+        int count = _resources.Count;
+        if (count > maxCount || _spareFrameTables?[count] is not { } table) return _resources.ToArray();
+        _spareFrameTables[count] = null;
+        _resources.CopyTo(table);
+        return table;
+    }
+
     DisplayList FinishReusing(ref byte[]? reusableBytes, DisplayList? previous)
     {
         EndRecording();
@@ -785,7 +804,7 @@ public sealed partial class DrawingContext : IDisposable
             }
             Buffer.BlockCopy(_buffer, 0, reusableBytes, 0, _length);
         }
-        var list = previous is not null && previous.RefreshBorrowed(reusableBytes, _length, _bounds, _commandCount, _hasBackdrop, _hasVisualSlot, _resources)
+        var list = !_hasBitmap && previous is not null && previous.RefreshBorrowed(reusableBytes, _length, _bounds, _commandCount, _hasBackdrop, _hasVisualSlot, _resources, this)
             ? previous : new DisplayList(reusableBytes, _length, _resources.ToArray(), _bounds, _commandCount, _hasBackdrop, borrowedCommands: true, hasVisualSlot: _hasVisualSlot, hasBitmap: _hasBitmap);
         ReturnBuffer();
         return list;

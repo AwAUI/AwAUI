@@ -16,7 +16,9 @@ public sealed class DisplayList
     int _commandLength;
     readonly int _commandOffset;
     readonly bool _borrowedCommands;
-    readonly object[] _resources;
+    // 帧槽独占期间可原地更新；一旦暴露给外部或切片，就只能换表，不能覆写旧引用。
+    bool _resourcesShared;
+    object[] _resources;
     /// <summary>与 <see cref="_resources"/> 对齐的位图版本快照（只含位图位置；没有位图时为 null）。哈希惰性计算也必须使用录制时的版本。</summary>
     readonly long[]? _bitmapVersions;
     ulong _contentHash;
@@ -59,7 +61,7 @@ public sealed class DisplayList
         _commands = commands;
         _commandOffset = offset;
         _commandLength = length;
-        _resources = source._resources;
+        _resources = source.ShareResources();
         _bitmapVersions = source._bitmapVersions;
         Bounds = bounds;
         CommandCount = count;
@@ -71,13 +73,31 @@ public sealed class DisplayList
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     public uint CommandRevision { get; private set; }
 
-    internal bool RefreshBorrowed(byte[] commands, int length, Rect bounds, int count, bool hasBackdrop, bool hasVisualSlot, List<object> resources)
+    internal bool RefreshBorrowed(byte[] commands, int length, Rect bounds, int count, bool hasBackdrop, bool hasVisualSlot, List<object> resources, DrawingContext owner)
     {
         if (!_borrowedCommands || !ReferenceEquals(commands, _commands) || HasBackdrop != hasBackdrop
-            || _resources.Length != resources.Count || _bitmapVersions is not null) return false;
-        // 快照或切片可能仍共享资源表。只比较，不修改；位图必须重新捕捉版本。
-        for (int i = 0; i < _resources.Length; i++)
-            if (!ReferenceEquals(_resources[i], resources[i])) return false;
+            || _bitmapVersions is not null) return false;
+        // 滚动时即使命令布局相同，可见子列表也会更换。借用期结束后，只有未共享的
+        // 等长资源表可以覆写。位图由调用方走新建路径，以重新快照版本。
+        if (_resources.Length != resources.Count)
+        {
+            _resources = owner.CopyFrameResources(_resourcesShared ? null : _resources);
+            _resourcesShared = false;
+        }
+        else
+        {
+            for (int i = 0; i < _resources.Length; i++)
+            {
+                if (ReferenceEquals(_resources[i], resources[i])) continue;
+                if (_resourcesShared)
+                {
+                    _resources = owner.CopyFrameResources(null);
+                    _resourcesShared = false;
+                }
+                else resources.CopyTo(i, _resources, i, resources.Count - i);
+                break;
+            }
+        }
         _commandLength = length;
         Bounds = bounds;
         CommandCount = count;
@@ -136,7 +156,13 @@ public sealed class DisplayList
     }
 
     public ReadOnlySpan<byte> CommandBytes => _commands.AsSpan(_commandOffset, _commandLength);
-    public IReadOnlyList<object> Resources => _resources;
+    public IReadOnlyList<object> Resources => ShareResources();
+
+    object[] ShareResources()
+    {
+        if (_borrowedCommands) _resourcesShared = true;
+        return _resources;
+    }
 
     public DisplayListReader GetReader() => new(CommandBytes, _resources);
 

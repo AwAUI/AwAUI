@@ -54,6 +54,8 @@ internal sealed partial class FrameRecorder
     // 模板缓存键与烘焙数据
     DisplayList? _lastFullList;
     DisplayList? _tplList;
+    // 双缓冲槽会原地刷新命令及资源，列表引用相同不代表仍是烘焙时的那一帧。
+    uint _tplRevision;
     PixelRect _tplTarget;
     PixelRect _tplArea;
     Color? _tplClear;
@@ -112,7 +114,7 @@ internal sealed partial class FrameRecorder
 
     bool MatchesBakedTemplate(DisplayList list, PixelRect target, PixelRect area, Color? clear, double scale) =>
         _tplValid
-        && ReferenceEquals(list, _tplList)
+        && ReferenceEquals(list, _tplList) && list.CommandRevision == _tplRevision
         && _tplTarget.Equals(target)
         && _tplArea.Equals(area)
         && Nullable.Equals(_tplClear, clear)
@@ -335,6 +337,7 @@ internal sealed partial class FrameRecorder
         _tplStaticInstances = staticBuf;
         _tplSteps = steps;
         _tplList = list;
+        _tplRevision = list.CommandRevision;
         _tplTarget = target;
         _tplArea = area;
         _tplClear = clear;

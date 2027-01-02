@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using AwAUI.Platform;
 
@@ -18,8 +20,61 @@ internal sealed class MobileFrameDemand
     public bool TryRequest() => Volatile.Read(ref _state) == Idle
         && Interlocked.CompareExchange(ref _state, Pending, Idle) == Idle;
     public bool TryConsume() => Interlocked.CompareExchange(ref _state, Idle, Pending) == Pending;
+
+    // Android 以 100ns 为单位向窗口派发。重复或倒退的回调不能吃掉尚未满足的新请求。
+    public bool TryConsumeFrame(long frameTimeNanos, long? previousNanos) =>
+        (!previousNanos.HasValue || frameTimeNanos / 100 > previousNanos.Value / 100) && TryConsume();
+
     public void Pause() => Interlocked.Exchange(ref _state, Suspended);
     public void Resume() => Interlocked.CompareExchange(ref _state, Idle, Suspended);
+}
+
+/// <summary>
+/// 主线程消息按 FIFO 分批执行。高频生产者（包括回调内再次 Post）不能一直占住同一次
+/// Handler 派发，让已就绪的输入、VSync 与缓冲释放消息有机会在下一批之前运行。
+/// </summary>
+internal sealed class MobileDispatchQueue(Func<bool> postDrain, Func<long>? timestamp = null)
+{
+    internal const int MaxBatch = 64;
+    internal static readonly long SliceTicks = Math.Max(1, Stopwatch.Frequency / 1000);
+    readonly Func<long> _now = timestamp ?? Stopwatch.GetTimestamp;
+    readonly ConcurrentQueue<Action> _actions = new();
+    int _scheduled;
+
+    public void Post(Action action)
+    {
+        if (action is null) throw new ArgumentNullException(nameof(action));
+        _actions.Enqueue(action);
+        Schedule();
+    }
+
+    void Schedule()
+    {
+        if (Interlocked.Exchange(ref _scheduled, 1) != 0) return;
+        bool posted = false;
+        try { posted = postDrain(); }
+        finally { if (!posted) Interlocked.Exchange(ref _scheduled, 0); }
+    }
+
+    public void Drain()
+    {
+        // 已投递和正在执行共用同一标志，重入 Post 不产生空的 Runnable。
+        try
+        {
+            long start = _now();
+            for (int i = 0; i < MaxBatch && _actions.TryDequeue(out var action); i++)
+            {
+                action();
+                if (_now() - start >= SliceTicks) break;
+            }
+        }
+        finally
+        {
+            // 先交还唤醒权再复查队列，避免恰好在最后一次 TryDequeue 后入队的工作丢失。
+            Interlocked.Exchange(ref _scheduled, 0);
+            if (!_actions.IsEmpty) Schedule();
+        }
+    }
 }
 
 /// <summary>

@@ -32,6 +32,139 @@ public class DisplayListTests
     }
 
     [Fact]
+    public void Borrowed_frame_changes_children_without_overwriting_readers_or_saved_slices()
+    {
+        static DisplayList Child(Color color)
+        {
+            using var child = new DrawingContext();
+            child.FillRect(new Rect(0, 0, 2, 2), color);
+            return child.Finish();
+        }
+
+        var a = Child(Color.Black);
+        var b = Child(Color.White);
+        using var dc = new DrawingContext();
+        DrawingContext.FrameBuffer buffer = default;
+        DisplayList Draw(DisplayList first, DisplayList? second = null)
+        {
+            dc.ResetForFrame(ref buffer);
+            dc.DrawDisplayList(first);
+            if (second is not null) dc.DrawDisplayList(second);
+            return dc.FinishReusing(ref buffer);
+        }
+
+        var frame = Draw(a);
+        ulong hash = frame.ContentHash;
+        Assert.Same(frame, Draw(b));
+        Assert.NotEqual(hash, frame.ContentHash);
+        var published = frame.Resources;
+        Assert.Same(frame, Draw(a));
+        Assert.Same(b, Assert.Single(published));
+        var saved = DisplayListSlicing.TruncateBalanced(frame, 1);
+        Assert.Same(frame, Draw(b));
+        Assert.Same(a, Assert.Single(saved.Resources));
+        Assert.Equal(hash, saved.ContentHash);
+        using var parent = new DrawingContext();
+        parent.DrawDisplayList(frame);
+        var nested = Assert.IsType<DisplayList>(Assert.Single(parent.Finish().Resources));
+        Assert.Same(frame, Draw(a, b));
+        Assert.Same(b, Assert.Single(nested.Resources));
+        var both = frame.Resources;
+        Assert.Same(frame, Draw(b, a));
+        Assert.Same(a, both[0]);
+        Assert.Same(b, both[1]);
+        Assert.Same(b, frame.Resources[0]);
+        Assert.Same(a, frame.Resources[1]);
+        Assert.Same(frame, Draw(a));
+        Assert.Same(a, Assert.Single(frame.Resources));
+        Assert.Equal(hash, frame.ContentHash);
+    }
+
+    [Fact]
+    public void Alternating_lengths_only_reuse_private_resources_of_the_retired_slot()
+    {
+        using var dc = new DrawingContext();
+        using var a = new DrawingContext();
+        a.FillRect(new Rect(0, 0, 1, 1), Color.Black);
+        using var b = new DrawingContext();
+        b.FillRect(new Rect(1, 0, 1, 1), Color.White);
+        var black = a.Finish();
+        var white = b.Finish();
+        using var c = new DrawingContext();
+        c.FillRect(new Rect(2, 0, 1, 1), Color.Black);
+        var third = c.Finish();
+        var slots = new DrawingContext.FrameBuffer[2];
+        DisplayList Record(int index, int count)
+        {
+            dc.ResetForFrame(ref slots[index]);
+            dc.DrawDisplayList(index == 0 ? black : white);
+            if (count >= 2) dc.DrawDisplayList(index == 0 ? white : black);
+            if (count == 3) dc.DrawDisplayList(third);
+            return dc.FinishReusing(ref slots[index]);
+        }
+        var left = Record(0, 1);
+        var right = Record(1, 2);
+        var saved = DisplayListSlicing.TruncateBalanced(right, 2);
+        var retained = left.Resources;
+        // Simultaneous demand for the same length must not steal a live slot's table.
+        for (int i = 0; i < 10; i++)
+        {
+            Assert.Same(right, Record(1, 1));
+            Assert.Same(left, Record(0, 2));
+            var reader = right.GetReader();
+            Assert.True(reader.MoveNext());
+            Assert.Same(white, reader.GetResource<DisplayList>(0));
+            Assert.Same(right, Record(1, 2));
+            Assert.Same(left, Record(0, 1));
+        }
+        // Rotate three lengths between the two live slots and the single spare per size.
+        void Rotate()
+        {
+            Record(1, 3);
+            Record(0, 2);
+            Record(1, 1);
+            Record(0, 3);
+            Record(1, 2);
+            Record(0, 1);
+        }
+        Rotate();
+        Rotate();
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 256; i++) Rotate();
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Assert.Equal(0, bytes);
+        Assert.Same(black, Assert.Single(retained));
+        Assert.Same(white, saved.Resources[0]);
+        Assert.Same(black, saved.Resources[1]);
+        Assert.Same(black, Assert.Single(left.Resources));
+        Assert.Same(white, right.Resources[0]);
+        Assert.Same(black, right.Resources[1]);
+    }
+
+    [Fact]
+    public void New_bitmap_in_a_reused_slot_captures_the_recorded_version()
+    {
+        using var dc = new DrawingContext();
+        using var bitmap = new Bitmap(new PixelSize(2, 2));
+        DrawingContext.FrameBuffer buffer = default;
+        dc.ResetForFrame(ref buffer);
+        dc.DrawPolyline([new Point(1, 0), new Point(2, 1)], Color.Black, new Stroke(1));
+        _ = dc.FinishReusing(ref buffer);
+        DisplayList Image()
+        {
+            dc.ResetForFrame(ref buffer);
+            dc.DrawImage(bitmap, new Rect(0, 0, 2, 2));
+            return dc.FinishReusing(ref buffer);
+        }
+        var image = Image();
+        var saved = DisplayListSlicing.TruncateBalanced(image, 1);
+        ulong before = image.ContentHash;
+        bitmap.Invalidate();
+        Assert.Equal(before, saved.ContentHash);
+        Assert.NotEqual(before, Image().ContentHash);
+    }
+
+    [Fact]
     public void Records_commands_in_order_and_reads_payloads_back()
     {
         var dc = new DrawingContext();

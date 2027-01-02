@@ -15,9 +15,11 @@ public closed class GpuRenderTarget : RenderTarget
     internal GpuRenderBackend Backend { get; }
 
     private protected GpuSubmission? LastSubmission;
+    GpuFrameMetrics _metrics;
+    GpuFrameStats? _snapshot;
 
     /// <summary>最近一帧的统计；<see cref="GpuFrameStats.GpuTime"/> 在 <see cref="WaitForGpu"/> 之后才有值。</summary>
-    public GpuFrameStats? LastFrameStats { get; private protected set; }
+    public GpuFrameStats? LastFrameStats => LastSubmission is null ? null : _snapshot ??= _metrics.Snapshot();
 
     public override T? GetFeature<T>() where T : class =>
         typeof(T) == typeof(SceneRenderTarget) ? (_sceneTarget ??= new SceneTargetFeature(this)) as T : base.GetFeature<T>();
@@ -36,16 +38,18 @@ public closed class GpuRenderTarget : RenderTarget
     {
         if (LastSubmission is null) return;
         LastSubmission.Wait();
-        if (LastFrameStats is not null) LastFrameStats.GpuTime = LastSubmission.GpuTime;
+        _metrics.GpuTime = LastSubmission.GpuTime;
+        if (_snapshot is not null) _snapshot.GpuTime = _metrics.GpuTime;
     }
 
-    private protected void Submit(GpuCommandList commands, GpuFrameStats stats)
+    private protected void Submit(GpuCommandList commands, in GpuFrameMetrics stats)
     {
         try
         {
             LastSubmission = commands.Submit();
             Backend.NotifySubmitted();
-            LastFrameStats = stats;
+            _metrics = stats;
+            _snapshot = null;
         }
         catch
         {

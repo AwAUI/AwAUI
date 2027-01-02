@@ -56,6 +56,107 @@ public class ScrollingUnitTests
     }
 
     [Theory]
+    [InlineData(1.25f)]
+    [InlineData(2.625f)]
+    [InlineData(3f)]
+    public void Fast_scroll_matches_full_geometry_through_clipping_reversals_and_mixed_positions(float scale)
+    {
+        PipelineHarness Build(bool full)
+        {
+            var feed = new Div { Id = "feed" };
+            for (int i = 0; i < 48; i++)
+                feed.Children.Add(new Div
+                {
+                    Id = $"card{i}", Class = "card",
+                    Children = [new Div { Class = "inner", Children = [new Text($"R{i}") { Id = $"t{i}" }] }],
+                });
+            var h = new PipelineHarness(feed, """
+                #feed { width:110px; height:92px; overflow:auto; position:relative; }
+                .card { height:33.3px; border:1px solid #384152; border-radius:3px; }
+                .inner { padding:2.7px; background:#e9eef8; }
+                #card3 { position:sticky; top:0; }
+                #card7 { position:relative; left:2px; }
+                #card8 { position:absolute; top:246px; left:64px; }
+                #card21 { position:fixed; top:62px; left:66px; }
+                #card25 { overflow:auto; }
+                #card29 { transform:translateY(0.5px); }
+                """, 120, 100, scale, deferMount: true);
+            h.Pipeline.BuildLayerTree = false;
+            h.Pipeline.ReuseRootDisplayListBuffer = !full;
+            h.Pipeline.ForceFullGeometryWalk = full;
+            h.Root.Clock = new ManualUIClock();
+            h.MountNow();
+            h.Frame();
+            return h;
+        }
+        var actual = Build(false);
+        var reference = Build(true);
+        foreach (double y in new[] { 0.75, 34, 120, 241, 850, 971, 1420, 968, 232, 122.25, 0 })
+        {
+            foreach (var h in new[] { actual, reference })
+            {
+                h.El("feed").ScrollController.JumpTo(0, y);
+                h.Root.RunFrame();
+                Assert.True(h.Pipeline.LastFrameScrolled);
+            }
+            for (int i = 0; i < 48; i++)
+            {
+                Assert.Equal(reference.Box($"card{i}"), actual.Box($"card{i}"));
+                Assert.Equal(reference.Box($"t{i}"), actual.Box($"t{i}"));
+            }
+            using var first = actual.Render();
+            using var second = reference.Render();
+            Assert.True(first.ToRgbaUnpremultiplied().AsSpan().SequenceEqual(second.ToRgbaUnpremultiplied()), $"offset {y}");
+            for (int row = 1; row < 92; row += 3)
+            {
+                var point = new Point(9, row);
+                Assert.Equal(reference.Pipeline.HitTest(point)?.Id, actual.Pipeline.HitTest(point)?.Id);
+            }
+        }
+    }
+
+    [Fact]
+    public void Nested_scroll_keeps_parent_translation_separate_from_child_scroll_on_both_axes()
+    {
+        static PipelineHarness Build(bool full)
+        {
+            var content = new Div { Id = "content", Children = [new Text("Nested") { Id = "leaf" }] };
+            var inner = new Div { Id = "inner", Children = [content] };
+            var row = new Div { Id = "row", Children = [inner] };
+            var h = new PipelineHarness(new Div { Id = "outer", Children = [row] }, """
+                #outer { width:110px; height:80px; overflow:auto; }
+                #row { width:244px; height:203px; padding:11.7px; }
+                #inner { width:100px; height:70px; overflow:auto; position:relative; }
+                #content { width:250px; height:180px; padding:22.4px; background:#bdf; }
+                """, 120, 90, 2.625f, deferMount: true);
+            h.Pipeline.BuildLayerTree = false;
+            h.Pipeline.ReuseRootDisplayListBuffer = !full;
+            h.Pipeline.ForceFullGeometryWalk = full;
+            h.Root.Clock = new ManualUIClock();
+            h.MountNow();
+            h.Frame();
+            return h;
+        }
+        var actual = Build(false);
+        var reference = Build(true);
+        foreach (var (outer, inner) in new[] { (5.25, 4.0), (16, 17.5), (71.5, 80), (9, 0), (9, 12.75), (0, 0) })
+        {
+            foreach (var h in new[] { actual, reference })
+            {
+                h.El("outer").ScrollController.JumpTo(outer, outer * .5);
+                h.El("inner").ScrollController.JumpTo(inner, inner * .75);
+                h.Root.RunFrame();
+                Assert.True(h.Pipeline.LastFrameScrolled);
+            }
+            foreach (string id in new[] { "row", "inner", "content", "leaf" })
+                Assert.Equal(reference.Box(id), actual.Box(id));
+            using var a = actual.Render();
+            using var b = reference.Render();
+            Assert.True(a.ToRgbaUnpremultiplied().AsSpan().SequenceEqual(b.ToRgbaUnpremultiplied()));
+        }
+    }
+
+    [Theory]
     [InlineData("fr-FR")]
     [InlineData("ar-SA")]
     public void Changing_offsets_keep_author_selectors_and_inherited_styles(string culture)

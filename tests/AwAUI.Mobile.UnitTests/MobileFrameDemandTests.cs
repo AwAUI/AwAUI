@@ -5,6 +5,28 @@ namespace AwAUI.Mobile.UnitTests;
 public class MobileFrameDemandTests
 {
     [Fact]
+    public void Stale_choreographer_callback_preserves_demand_until_the_next_distinct_tick()
+    {
+        var demand = new MobileFrameDemand();
+        Assert.True(demand.TryRequest());
+        Assert.True(demand.TryConsumeFrame(0, null));
+        Assert.True(demand.TryRequest());
+        Assert.False(demand.TryConsumeFrame(1_000, 1_000));
+        Assert.False(demand.TryConsumeFrame(1_099, 1_000));
+        Assert.False(demand.TryConsumeFrame(900, 1_000));
+        Assert.True(demand.Requested);
+        Assert.False(demand.TryRequest());
+        Assert.True(demand.TryConsumeFrame(1_100, 1_000)); // 不以固定间隔限帧。
+        Assert.False(demand.TryConsumeFrame(1_200, 1_100));
+        Assert.True(demand.TryRequest());
+        demand.Pause();
+        Assert.False(demand.TryConsumeFrame(1_300, 1_200));
+        demand.Resume();
+        Assert.True(demand.TryRequest());
+        Assert.True(demand.TryConsumeFrame(900, null));
+    }
+
+    [Fact]
     public void Many_producers_need_one_platform_wakeup_per_tick()
     {
         var demand = new MobileFrameDemand();

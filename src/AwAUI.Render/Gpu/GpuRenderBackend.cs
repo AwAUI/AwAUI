@@ -385,7 +385,7 @@ public sealed class GpuRenderBackend : RenderBackend
         _pool.ReturnAll();
     }
 
-    GpuFrameStats CollectStats(TimeSpan record, TimeSpan encode) => new()
+    GpuFrameMetrics CollectStats(TimeSpan record, TimeSpan encode) => new()
     {
         RecordTime = record,
         EncodeTime = encode,
@@ -400,7 +400,7 @@ public sealed class GpuRenderBackend : RenderBackend
     };
 
     /// <summary>录制并编码一帧到 <paramref name="texture"/>。<paramref name="area"/> 小于整个目标时只重画该区域（目标原有内容保留）。</summary>
-    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
+    internal GpuFrameMetrics RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, PixelRect area, Color clear, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
     {
         ReadOnlySpan<PixelRect> areas = stackalloc PixelRect[] { area.Intersect(new PixelRect(0, 0, texture.Width, texture.Height)) };
         return RenderFrame(commands, list, texture, scale, areas, clear, visualSlots, lcdGeometry);
@@ -409,7 +409,7 @@ public sealed class GpuRenderBackend : RenderBackend
     /// <summary>
     /// 录制并编码一帧到 <paramref name="texture"/>，只重画 <paramref name="areas"/>（在目标之内且互不相交；单个覆盖整个目标的区域即整帧重画）。
     /// </summary>
-    internal GpuFrameStats RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, ReadOnlySpan<PixelRect> areas, Color clear, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
+    internal GpuFrameMetrics RenderFrame(GpuCommandList commands, DisplayList list, GpuTexture texture, double scale, ReadOnlySpan<PixelRect> areas, Color clear, VisualSlotTable? visualSlots = null, LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown)
     {
         ThrowIfDisposed();
         if (list is null) throw new ArgumentNullException(nameof(list));
@@ -454,7 +454,7 @@ public sealed class GpuRenderBackend : RenderBackend
         Color clear,
         VisualSlotTable? visualSlots,
         out GpuCommandList? commands,
-        out GpuFrameStats stats,
+        out GpuFrameMetrics stats,
         out bool copyReusable,
         LcdPixelGeometry lcdGeometry = LcdPixelGeometry.Unknown,
         SurfaceCopyUpdate copy = default)
@@ -462,7 +462,7 @@ public sealed class GpuRenderBackend : RenderBackend
         ThrowIfDisposed();
         if (list is null) throw new ArgumentNullException(nameof(list));
         commands = null;
-        stats = null!;
+        stats = default;
         copyReusable = false;
 
         var expectedSize = swapchain.Size;
@@ -585,7 +585,7 @@ public sealed class GpuRenderBackend : RenderBackend
     }
 
     /// <summary>使用保留层缓存合成一帧 <see cref="SceneFrame"/> 到 <paramref name="texture"/>。</summary>
-    internal GpuFrameStats RenderSceneFrame(GpuCommandList commands, SceneFrame frame, GpuTexture texture, PixelRect area, Color clear)
+    internal GpuFrameMetrics RenderSceneFrame(GpuCommandList commands, SceneFrame frame, GpuTexture texture, PixelRect area, Color clear)
     {
         ThrowIfDisposed();
         if (frame is null) throw new ArgumentNullException(nameof(frame));
@@ -641,7 +641,7 @@ public sealed class GpuRenderBackend : RenderBackend
 
             var total = ElapsedSince(startTicks);
             int layerCount = resolved.Count;
-            return new GpuFrameStats
+            return new GpuFrameMetrics
             {
                 RecordTime = record,
                 EncodeTime = total - record,
@@ -901,6 +901,37 @@ public sealed class GpuRenderBackend : RenderBackend
         InvalidateDeviceResources(contextLost: true);
         if (_ownsDevice) _device.Dispose();
     }
+}
+
+// 每帧先按值记录。只有诊断调用方读取 LastFrameStats 时才创建可跨帧保留的对象。
+internal struct GpuFrameMetrics
+{
+    public TimeSpan RecordTime;
+    public TimeSpan EncodeTime;
+    public TimeSpan? GpuTime;
+    public int Instances;
+    public int DrawCalls;
+    public int RenderPasses;
+    public int Layers;
+    public int DstCopies;
+    public long UploadBytes;
+    public int PathMasksRasterized;
+    public int GlyphsRasterized;
+
+    public readonly GpuFrameStats Snapshot() => new()
+    {
+        RecordTime = RecordTime,
+        EncodeTime = EncodeTime,
+        GpuTime = GpuTime,
+        Instances = Instances,
+        DrawCalls = DrawCalls,
+        RenderPasses = RenderPasses,
+        Layers = Layers,
+        DstCopies = DstCopies,
+        UploadBytes = UploadBytes,
+        PathMasksRasterized = PathMasksRasterized,
+        GlyphsRasterized = GlyphsRasterized,
+    };
 }
 
 /// <summary>一帧的统计（诊断与性能测量）。</summary>
