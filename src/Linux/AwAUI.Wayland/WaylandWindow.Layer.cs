@@ -9,6 +9,8 @@ namespace AwAUI.Wayland;
 public sealed unsafe partial class WaylandWindow
 {
     const DesktopAnchor TopLeft = DesktopAnchor.Top | DesktopAnchor.Left;
+    const DesktopAnchor HorizontalEdges = DesktopAnchor.Left | DesktopAnchor.Right;
+    const DesktopAnchor VerticalEdges = DesktopAnchor.Top | DesktopAnchor.Bottom;
     IntPtr _layerSurface;
     IntPtr* _layerListener;
     WaylandOutputState? _layerOutput;
@@ -26,22 +28,65 @@ public sealed unsafe partial class WaylandWindow
     LayerState _layer;
     LayerState? _appliedLayer;
 
+    internal readonly record struct LayerStateUpdate(
+        bool SendInitialProperties,
+        bool SendLayer,
+        bool SendSize,
+        bool SendMargin)
+    {
+        public bool Any => SendInitialProperties || SendLayer || SendSize || SendMargin;
+    }
+
     // 缓存实际发给合成器的整数值。拖动或布局期间同一批更新只提交最后一个位置与尺寸。
+    // 对边锚定且启用自动填满的轴向 set_size 传 0，并与 configure 回报的 _clientSize 分离，
+    // 避免 configure 更新客户区尺寸后再次提交时把自动填满轴冻结为固定像素。
     internal readonly record struct LayerState(
         DesktopLayer Layer, DesktopAnchor Anchor, int ExclusiveZone, uint KeyboardMode,
-        int Top, int Right, int Bottom, int Left, PixelSize Size)
+        int Top, int Right, int Bottom, int Left, PixelSize Size,
+        bool FillHorizontal = false, bool FillVertical = false)
     {
         public static LayerState Create(DesktopLayerOptions options, bool canActivate, uint version, Size size)
         {
             var margin = options.Margin;
+            bool fillHorizontal = options.FillAnchoredAxes && (options.Anchor & HorizontalEdges) == HorizontalEdges;
+            bool fillVertical = options.FillAnchoredAxes && (options.Anchor & VerticalEdges) == VerticalEdges;
             return new LayerState(options.Layer, options.Anchor, options.ExclusiveZone,
                 version >= 4 && canActivate && options.KeyboardOnDemand ? 2u : 0u,
                 Round(margin.Top), Round(margin.Right), Round(margin.Bottom), Round(margin.Left),
-                WaylandGeometry.LogicalToPixelSize(size, 1));
+                ResolveProtocolSize(size, fillHorizontal, fillVertical),
+                fillHorizontal, fillVertical);
         }
 
         public LayerState Move(Point position, Point origin) =>
             this with { Left = Round(position.X - origin.X), Top = Round(position.Y - origin.Y) };
+
+        public LayerState WithClientSize(Size size) =>
+            this with { Size = ResolveProtocolSize(size, FillHorizontal, FillVertical) };
+
+        public Size ResolveClientSizeUpdate(Size requested, Size current) =>
+            new(FillHorizontal ? current.Width : Math.Max(1, requested.Width),
+                FillVertical ? current.Height : Math.Max(1, requested.Height));
+
+        public static Size ResolveConfigureSize(uint width, uint height, Size current) =>
+            new(width > 0 ? Math.Min(width, (uint)int.MaxValue) : current.Width,
+                height > 0 ? Math.Min(height, (uint)int.MaxValue) : current.Height);
+
+        public static PixelSize ResolveProtocolSize(Size size, bool fillHorizontal, bool fillVertical)
+        {
+            var logical = WaylandGeometry.LogicalToPixelSize(size, 1);
+            return new PixelSize(fillHorizontal ? 0 : logical.Width, fillVertical ? 0 : logical.Height);
+        }
+
+        public LayerStateUpdate ComputeUpdate(LayerState? applied, DesktopLayer boundLayer, uint surfaceVersion)
+        {
+            if (applied == this) return default;
+            var old = applied.GetValueOrDefault();
+            return new LayerStateUpdate(
+                SendInitialProperties: applied is null,
+                SendLayer: (applied?.Layer ?? boundLayer) != Layer && surfaceVersion >= 2,
+                SendSize: applied?.Size != Size,
+                SendMargin: old.Top != Top || old.Right != Right || old.Bottom != Bottom || old.Left != Left);
+        }
 
         static int Round(double value) => (int)Math.Round(value, MidpointRounding.AwayFromZero);
     }
@@ -101,21 +146,21 @@ public sealed unsafe partial class WaylandWindow
 
     void ApplyLayerState()
     {
-        _layer = _layer with { Size = WaylandGeometry.LogicalToPixelSize(_clientSize, 1) };
-        if (_appliedLayer == _layer) return;
-        if (_appliedLayer is null)
+        if (_layerSurface == IntPtr.Zero) return;
+        var update = _layer.ComputeUpdate(_appliedLayer, _boundLayer, wl_proxy_get_version(_layerSurface));
+        if (!update.Any) return;
+        if (update.SendInitialProperties)
         {
             MarshalVoid(_layerSurface, ZWLR_LAYER_SURFACE_V1_SET_ANCHOR, WlArgument.FromUint((uint)_layer.Anchor));
             MarshalVoid(_layerSurface, ZWLR_LAYER_SURFACE_V1_SET_EXCLUSIVE_ZONE, WlArgument.FromInt(_layer.ExclusiveZone));
             MarshalVoid(_layerSurface, ZWLR_LAYER_SURFACE_V1_SET_KEYBOARD_INTERACTIVITY, WlArgument.FromUint(_layer.KeyboardMode));
         }
-        if ((_appliedLayer?.Layer ?? _boundLayer) != _layer.Layer && wl_proxy_get_version(_layerSurface) >= 2)
+        if (update.SendLayer)
             MarshalVoid(_layerSurface, ZWLR_LAYER_SURFACE_V1_SET_LAYER, WlArgument.FromUint((uint)_layer.Layer));
-        if (_appliedLayer?.Size != _layer.Size)
+        if (update.SendSize)
             MarshalVoid(_layerSurface, ZWLR_LAYER_SURFACE_V1_SET_SIZE,
                 WlArgument.FromUint((uint)_layer.Size.Width), WlArgument.FromUint((uint)_layer.Size.Height));
-        var old = _appliedLayer.GetValueOrDefault();
-        if (old.Top != _layer.Top || old.Right != _layer.Right || old.Bottom != _layer.Bottom || old.Left != _layer.Left)
+        if (update.SendMargin)
             MarshalVoid(_layerSurface, ZWLR_LAYER_SURFACE_V1_SET_MARGIN,
                 WlArgument.FromInt(_layer.Top), WlArgument.FromInt(_layer.Right),
                 WlArgument.FromInt(_layer.Bottom), WlArgument.FromInt(_layer.Left));
@@ -267,11 +312,18 @@ public sealed unsafe partial class WaylandWindow
     static void LayerConfigure(IntPtr data, IntPtr layer, uint serial, uint width, uint height)
     {
         if (FromUserData(data) is not { } window || window._layerSurface != layer) return;
-        // set_size 始终请求固定逻辑尺寸；configure 的宽高是建议值，0 允许客户端自行决定。
+        window.OnLayerConfigure(layer, serial, width, height);
+    }
+
+    void OnLayerConfigure(IntPtr layer, uint serial, uint width, uint height)
+    {
         MarshalVoid(layer, ZWLR_LAYER_SURFACE_V1_ACK_CONFIGURE, WlArgument.FromUint(serial));
-        if (window._remapping || window._closeSync != IntPtr.Zero) return;
-        window._initial.Configure();
-        window.ScheduleInitialFrame();
+        if (_remapping || _closeSync != IntPtr.Zero) return;
+        var configured = LayerState.ResolveConfigureSize(width, height, _clientSize);
+        UpdateScaleAndResize(configured, _renderScale);
+        if (_closed || _remapping || _closeSync != IntPtr.Zero || _layerSurface != layer) return;
+        _initial.Configure();
+        ScheduleInitialFrame();
     }
 
     [UnmanagedCallersOnly]

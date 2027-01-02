@@ -11,7 +11,7 @@ public enum DesktopLayer
     Overlay,
 }
 
-/// <summary>窗口贴靠的输出边缘；未指定的轴居中。</summary>
+/// <summary>窗口贴靠的输出边缘；未指定的轴居中，同时锚定同一轴的对边时默认沿该轴自动填满（见 <see cref="DesktopLayerOptions.FillAnchoredAxes"/>）。</summary>
 [Flags]
 public enum DesktopAnchor
 {
@@ -79,4 +79,12 @@ public sealed class DesktopLayerOptions
 
     /// <summary>允许用户主动聚焦。默认不接收键盘输入；不支持按需聚焦的合成器仍保持无焦点。</summary>
     public bool KeyboardOnDemand { get; init; }
+
+    /// <summary>
+    /// 同时锚定同一轴的对边（<see cref="DesktopAnchor.Left"/> | <see cref="DesktopAnchor.Right"/> 或
+    /// <see cref="DesktopAnchor.Top"/> | <see cref="DesktopAnchor.Bottom"/>）时，是否由合成器沿该轴自动填满可用空间。
+    /// 默认为 <c>true</c>（Wayland 上向 <c>zwlr_layer_surface_v1.set_size</c> 传 0 并采纳合成器 <c>configure</c> 尺寸）；
+    /// 设为 <c>false</c> 时保留固定客户区尺寸。未同时锚定对边的轴始终请求正尺寸。
+    /// </summary>
+    public bool FillAnchoredAxes { get; init; } = true;
 }

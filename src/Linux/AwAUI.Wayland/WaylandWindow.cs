@@ -658,7 +658,19 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
             PostClientSize(size);
             return;
         }
-        UpdateScaleAndResize(new Size(Math.Max(1, size.Width), Math.Max(1, size.Height)), _renderScale);
+        var target = _layerSurface != IntPtr.Zero
+            ? _layer.ResolveClientSizeUpdate(size, _clientSize)
+            : new Size(Math.Max(1, size.Width), Math.Max(1, size.Height));
+        if (_layerSurface != IntPtr.Zero)
+        {
+            var nextLayer = _layer.WithClientSize(target);
+            if (nextLayer != _layer)
+            {
+                _layer = nextLayer;
+                _pending |= SurfaceChanges.Layer;
+            }
+        }
+        UpdateScaleAndResize(target, _renderScale);
     }
 
     void PostClientSize(Size size) => _platform.Dispatcher.Post(() => SetClientSize(size));
@@ -1328,7 +1340,6 @@ public sealed unsafe partial class WaylandWindow : WindowImpl, IWindowChrome, IW
             if (_windowGeometry.HasValue || _backdrop != WindowBackdrop.None || _opaqueRegionSet)
                 _pending |= SurfaceChanges.Geometry;
             if (_viewport != IntPtr.Zero) _pending |= SurfaceChanges.Viewport;
-            if (_layerSurface != IntPtr.Zero) _pending |= SurfaceChanges.Layer;
         }
         Events?.OnResized(_clientSize, _renderScale);
     }

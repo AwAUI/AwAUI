@@ -33,6 +33,192 @@ public class WaylandLayerTests
         Assert.Equal(moved, moved.Move(new Point(-1200.4f, 30.7f), new Point(-1280, -100)));
     }
 
+    [Theory]
+    [InlineData(DesktopAnchor.Left | DesktopAnchor.Right, 0, 40, true, false)]
+    [InlineData(DesktopAnchor.Top | DesktopAnchor.Left | DesktopAnchor.Right, 0, 40, true, false)]
+    [InlineData(DesktopAnchor.Bottom | DesktopAnchor.Left | DesktopAnchor.Right, 0, 40, true, false)]
+    [InlineData(DesktopAnchor.Top | DesktopAnchor.Bottom, 300, 0, false, true)]
+    [InlineData(DesktopAnchor.Top | DesktopAnchor.Bottom | DesktopAnchor.Left, 300, 0, false, true)]
+    [InlineData(DesktopAnchor.Top | DesktopAnchor.Bottom | DesktopAnchor.Right, 300, 0, false, true)]
+    [InlineData(DesktopAnchor.Top | DesktopAnchor.Bottom | DesktopAnchor.Left | DesktopAnchor.Right, 0, 0, true, true)]
+    public void Opposing_edge_anchors_send_zero_protocol_size_along_stretched_axes(
+        DesktopAnchor anchor, int expectedWidth, int expectedHeight, bool fillH, bool fillV)
+    {
+        var options = new DesktopLayerOptions { Anchor = anchor };
+        var state = WaylandWindow.LayerState.Create(options, false, 4, new Size(300, 40));
+        Assert.Equal(new PixelSize(expectedWidth, expectedHeight), state.Size);
+        Assert.Equal(fillH, state.FillHorizontal);
+        Assert.Equal(fillV, state.FillVertical);
+
+        var initialUpdate = state.ComputeUpdate(applied: null, state.Layer, surfaceVersion: 4);
+        Assert.True(initialUpdate.SendInitialProperties);
+        Assert.True(initialUpdate.SendSize);
+    }
+
+    [Theory]
+    [InlineData(DesktopAnchor.None)]
+    [InlineData(DesktopAnchor.Top)]
+    [InlineData(DesktopAnchor.Bottom)]
+    [InlineData(DesktopAnchor.Left)]
+    [InlineData(DesktopAnchor.Right)]
+    [InlineData(DesktopAnchor.Top | DesktopAnchor.Left)]
+    [InlineData(DesktopAnchor.Top | DesktopAnchor.Right)]
+    [InlineData(DesktopAnchor.Bottom | DesktopAnchor.Left)]
+    [InlineData(DesktopAnchor.Bottom | DesktopAnchor.Right)]
+    public void Non_opposing_anchors_never_send_zero_size(DesktopAnchor anchor)
+    {
+        var options = new DesktopLayerOptions { Anchor = anchor, FillAnchoredAxes = true };
+        var normal = WaylandWindow.LayerState.Create(options, false, 4, new Size(300, 40));
+        Assert.Equal(new PixelSize(300, 40), normal.Size);
+        Assert.False(normal.FillHorizontal);
+        Assert.False(normal.FillVertical);
+
+        var zeroInput = WaylandWindow.LayerState.Create(options, false, 4, new Size(0, 0));
+        Assert.Equal(new PixelSize(1, 1), zeroInput.Size);
+        Assert.True(zeroInput.Size.Width > 0 && zeroInput.Size.Height > 0);
+    }
+
+    [Fact]
+    public void All_anchor_bitmasks_obey_layer_shell_zero_size_protocol_invariant()
+    {
+        const DesktopAnchor horizontal = DesktopAnchor.Left | DesktopAnchor.Right;
+        const DesktopAnchor vertical = DesktopAnchor.Top | DesktopAnchor.Bottom;
+
+        for (int mask = 0; mask <= 15; mask++)
+        {
+            var anchor = (DesktopAnchor)mask;
+            bool hasOpposingH = (anchor & horizontal) == horizontal;
+            bool hasOpposingV = (anchor & vertical) == vertical;
+
+            foreach (bool fill in new[] { true, false })
+            {
+                foreach (var size in new[] { new Size(800, 40), new Size(0, 0) })
+                {
+                    var state = WaylandWindow.LayerState.Create(
+                        new DesktopLayerOptions { Anchor = anchor, FillAnchoredAxes = fill },
+                        canActivate: false, version: 4, size);
+
+                    Assert.Equal(fill && hasOpposingH, state.Size.Width == 0);
+                    Assert.Equal(fill && hasOpposingV, state.Size.Height == 0);
+                    if (!hasOpposingH) Assert.True(state.Size.Width >= 1);
+                    if (!hasOpposingV) Assert.True(state.Size.Height >= 1);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void FillAnchoredAxes_false_keeps_fixed_positive_size_even_with_opposing_anchors()
+    {
+        var options = new DesktopLayerOptions
+        {
+            Anchor = DesktopAnchor.Top | DesktopAnchor.Bottom | DesktopAnchor.Left | DesktopAnchor.Right,
+            FillAnchoredAxes = false,
+        };
+        var state = WaylandWindow.LayerState.Create(options, false, 4, new Size(800, 40));
+        Assert.Equal(new PixelSize(800, 40), state.Size);
+        Assert.False(state.FillHorizontal);
+        Assert.False(state.FillVertical);
+    }
+
+    [Theory]
+    [InlineData(1920u, 40u, 800f, 40f, 1920f, 40f)]
+    [InlineData(1920u, 1080u, 800f, 600f, 1920f, 1080f)]
+    [InlineData(0u, 0u, 800f, 40f, 800f, 40f)]
+    [InlineData(1920u, 0u, 800f, 40f, 1920f, 40f)]
+    [InlineData(0u, 52u, 1920f, 40f, 1920f, 52f)]
+    public void Layer_configure_adopts_non_zero_dimensions_and_preserves_client_size_on_zero(
+        uint configureWidth, uint configureHeight,
+        float currentWidth, float currentHeight,
+        float expectedWidth, float expectedHeight)
+    {
+        var resolved = WaylandWindow.LayerState.ResolveConfigureSize(
+            configureWidth, configureHeight, new Size(currentWidth, currentHeight));
+        Assert.Equal(new Size(expectedWidth, expectedHeight), resolved);
+    }
+
+    [Fact]
+    public void Layer_configure_updates_client_and_surface_size_without_freezing_stretched_protocol_size()
+    {
+        var options = new DesktopLayerOptions
+        {
+            Layer = DesktopLayer.Overlay,
+            Anchor = DesktopAnchor.Top | DesktopAnchor.Left | DesktopAnchor.Right,
+        };
+        var clientSize = new Size(800, 40);
+        var state = WaylandWindow.LayerState.Create(options, false, 4, clientSize);
+        using var surface = new WaylandSurface(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero,
+            WaylandGeometry.LogicalToPixelSize(clientSize, 1.5), 1.5);
+        WaylandWindow.LayerState? applied = null;
+
+        // Initial apply sends set_size(0, 40)
+        var first = state.ComputeUpdate(applied, state.Layer, 4);
+        Assert.True(first.SendInitialProperties);
+        Assert.True(first.SendSize);
+        Assert.Equal(new PixelSize(0, 40), state.Size);
+        applied = state;
+
+        // Compositor configures stretched width 1920x40 -> client size & surface resize
+        var resized = new List<Size>();
+        var configured = WaylandWindow.LayerState.ResolveConfigureSize(1920, 40, clientSize);
+        if (configured != clientSize)
+        {
+            clientSize = configured;
+            surface.UpdateSize(WaylandGeometry.LogicalToPixelSize(clientSize, 1.5), 1.5);
+            resized.Add(clientSize);
+        }
+        Assert.Equal(new Size(1920, 40), clientSize);
+        Assert.Equal(new PixelSize(2880, 60), surface.Size);
+        Assert.Equal([new Size(1920, 40)], resized);
+
+        // Unchanged layer state does not re-send set_size
+        Assert.False(state.ComputeUpdate(applied, state.Layer, 4).Any);
+
+        // Layer change (e.g. Topmost toggle) updates layer only and never freezes width to 1920
+        var lowered = state with { Layer = DesktopLayer.Bottom };
+        var layerOnly = lowered.ComputeUpdate(applied, state.Layer, 4);
+        Assert.True(layerOnly.SendLayer);
+        Assert.False(layerOnly.SendSize);
+        Assert.Equal(new PixelSize(0, 40), lowered.Size);
+        applied = lowered;
+
+        // Output rebind / hide+show resets applied state -> re-sends set_size(0, 40)
+        var rebind = lowered.ComputeUpdate(applied: null, lowered.Layer, 4);
+        Assert.True(rebind.SendInitialProperties);
+        Assert.True(rebind.SendSize);
+        Assert.Equal(new PixelSize(0, 40), lowered.Size);
+
+        // Subsequent configure with 0x0 preserves configured client size and does not resize
+        var zeroConfigured = WaylandWindow.LayerState.ResolveConfigureSize(0, 0, clientSize);
+        Assert.Equal(clientSize, zeroConfigured);
+    }
+
+    [Fact]
+    public void SetClientSize_on_stretched_layer_updates_fixed_axis_while_preserving_stretched_axis()
+    {
+        var options = new DesktopLayerOptions
+        {
+            Anchor = DesktopAnchor.Top | DesktopAnchor.Left | DesktopAnchor.Right,
+        };
+        var state = WaylandWindow.LayerState.Create(options, false, 4, new Size(800, 40));
+        var configuredClientSize = new Size(1920, 40);
+        WaylandWindow.LayerState? applied = state;
+
+        // Changing height updates client height and protocol height while keeping stretched width 0
+        var nextClientSize = state.ResolveClientSizeUpdate(new Size(500, 56), configuredClientSize);
+        Assert.Equal(new Size(1920, 56), nextClientSize);
+        var nextState = state.WithClientSize(nextClientSize);
+        Assert.Equal(new PixelSize(0, 56), nextState.Size);
+        var update = nextState.ComputeUpdate(applied, state.Layer, 4);
+        Assert.True(update.SendSize);
+        Assert.False(update.SendInitialProperties);
+
+        // Attempting to change only the stretched width is a no-op
+        var widthOnly = nextState.ResolveClientSizeUpdate(new Size(640, 56), nextClientSize);
+        Assert.Equal(new Size(1920, 56), widthOnly);
+        Assert.Equal(nextState, nextState.WithClientSize(widthOnly));
+    }
+
     [Fact]
     public unsafe void Layer_and_output_messages_match_the_negotiated_wire_versions()
     {

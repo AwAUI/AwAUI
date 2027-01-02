@@ -65,4 +65,23 @@ public class WindowInputRegionTests
         Assert.Empty(options.InputRegion.Rectangles.ToArray());
         Assert.Throws<ArgumentOutOfRangeException>(() => new WindowInputRegion(new Rect(float.NaN, 1, 1, 1)));
     }
+
+    [Fact]
+    public void Desktop_layer_fill_anchored_axes_defaults_to_true_and_survives_option_cloning()
+    {
+        var defaults = new DesktopLayerOptions();
+        Assert.True(defaults.FillAnchoredAxes);
+
+        var fixedSize = new DesktopLayerOptions
+        {
+            Anchor = DesktopAnchor.Top | DesktopAnchor.Left | DesktopAnchor.Right,
+            FillAnchoredAxes = false,
+        };
+        Assert.False(fixedSize.FillAnchoredAxes);
+
+        var options = new WindowOptions { DesktopLayer = fixedSize };
+        var copy = options.Clone();
+        Assert.Same(fixedSize, copy.DesktopLayer);
+        Assert.False(copy.DesktopLayer!.FillAnchoredAxes);
+    }
 }
