@@ -365,9 +365,7 @@ public sealed partial class SidebarTrigger : Component
                 new Span(Label) { Class = "sr-only" },
             },
         };
-        string triggerClass = Size == ButtonSize.Icon
-            ? AwAUI.Tailwind.TailwindMerge.Cn(Button.VariantsClass(Variant, Size), "relative size-7")
-            : AwAUI.Tailwind.TailwindMerge.Cn(Button.VariantsClass(Variant, Size), "relative");
+        string triggerClass = AwAUI.Tailwind.TailwindMerge.Cn(Button.VariantsClass(Variant, Size), "relative size-7");
         var attributes = VisualPart.Attributes("sidebar-trigger", triggerClass, Class, Rest);
         attributes["data-sidebar"] = "trigger";
         attributes["type"] = "button";
@@ -662,7 +660,7 @@ public sealed partial class SidebarRail : Component
         var context = Use<SidebarProvider.Context>();
         var button = new UIButton { TabIndex = -1, Role = Role.Button };
         var attributes = VisualPart.Attributes("sidebar-rail",
-            "absolute inset-y-0 z-20 flex w-4 -translate-x-1/2 rtl:translate-x-1/2 transition-all ease-linear " +
+            "absolute inset-y-0 z-20 hidden w-4 -translate-x-1/2 rtl:translate-x-1/2 transition-all ease-linear sm:flex " +
             "group-data-[side=left]:-end-4 group-data-[side=right]:start-0 " +
             "after:absolute after:inset-y-0 after:start-1/2 after:w-[2px] hover:after:bg-sidebar-border " +
             "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize " +

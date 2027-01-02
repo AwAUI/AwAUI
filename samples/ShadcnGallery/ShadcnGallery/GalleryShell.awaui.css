@@ -1,17 +1,27 @@
 .sg-shell {
+    --sg-header-height: 48px;
+    --sg-sidebar-width: 288px;
     position: relative;
     width: 100%;
     height: 100%;
-    overflow: hidden;
+    overflow-y: auto;
+    overflow-x: hidden;
     display: flex;
     flex-direction: column;
     background-color: var(--background);
     color: var(--foreground);
 }
 
+@media (min-width: 1024px) {
+    .sg-shell { --sg-header-height: 64px; }
+}
+
 /* Borderless sticky top header modeled closely on ui.shadcn.com/docs/installation */
 .sg-topbar {
-    height: 60px;
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    height: var(--sg-header-height);
     flex-shrink: 0;
     width: 100%;
     background-color: var(--background);
@@ -19,7 +29,6 @@
 
 .sg-topbar-inner {
     height: 100%;
-    max-width: 1440px;
     margin: 0 auto;
     padding: 0 24px;
     display: flex;
@@ -60,40 +69,48 @@
 
 /* 3-column documentation workspace */
 .sg-docs-frame {
-    flex: 1;
-    min-height: 0;
+    flex: none;
     width: 100%;
-    max-width: 1440px;
-    margin: 0 auto;
+    min-height: calc(100svh - var(--sg-header-height));
+    padding: 0 8px;
     display: flex;
+    align-items: flex-start;
 }
 
-/* Left docs sidebar: borderless transparent column with subtle vertical fade divider */
+/* Left docs sidebar: borderless transparent column, same width as the official one */
 .sg-sidebar {
-    position: relative;
-    width: 232px;
+    position: sticky;
+    top: var(--sg-header-height);
+    width: var(--sg-sidebar-width);
+    height: calc(100svh - var(--sg-header-height) - 16px);
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    padding: 20px 16px 32px 20px;
+    padding: 0;
     background-color: var(--background);
 }
 
 .sg-sidebar-divider {
     position: absolute;
-    top: 28px;
-    right: 6px;
-    bottom: 24px;
+    top: 48px;
+    right: 8px;
+    bottom: 0;
     width: 1px;
     background: linear-gradient(to bottom, transparent 0%, var(--border) 10%, var(--border) 90%, transparent 100%);
 }
 
+/* Official sidebar content is 224px wide (--sidebar-menu-width: 56 * 4) with pl-2.5,
+   scrolls without a visible scrollbar (scrollbar-none) and is clipped by its column. */
 .sg-sidebar-scroll {
     position: relative;
     overscroll-behavior-y: contain;
     flex: 1;
     min-height: 0;
+    width: 224px;
+    padding: 48px 0 32px 10px;
     overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
     display: flex;
     flex-direction: column;
     gap: 24px;
@@ -130,8 +147,6 @@
     position: relative;
     flex: 1;
     min-width: 0;
-    min-height: 0;
-    overflow-y: auto;
     padding: 20px 32px 56px;
     background-color: var(--background);
 }
@@ -200,6 +215,12 @@
     gap: 16px;
     margin-top: 16px;
     min-width: 0;
+    scroll-margin-top: calc(var(--sg-header-height) + 16px);
+}
+
+.sg-body [data-slot="card"],
+.sg-body [data-slot="demo-card"] {
+    scroll-margin-top: calc(var(--sg-header-height) + 16px);
 }
 
 .sg-page-footer {
@@ -211,17 +232,22 @@
     margin-top: 8px;
 }
 
-/* Right "On This Page" TOC + borderless soft surface card */
+/* Right "On This Page" TOC + borderless soft surface card, same column width as the
+   sidebar. Official keeps it at 90svh with overflow hidden and no visible scrollbar. */
 .sg-toc {
-    position: relative;
+    position: sticky;
+    top: calc(var(--sg-header-height) + 1px);
     overscroll-behavior-y: contain;
-    width: 248px;
+    width: var(--sg-sidebar-width);
+    height: 90svh;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
     gap: 28px;
-    padding: 20px 24px 32px 12px;
+    padding: 20px 32px 32px 12px;
     overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
 }
 
 .sg-toc-section {

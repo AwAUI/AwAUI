@@ -80,6 +80,8 @@ public partial class GalleryShell
     readonly State<bool> _themesOpen = new(false);
     readonly ToastStore _toasts = new();
     readonly Ref<Element> _bodyRef = new();
+    readonly Ref<Element> _shellRef = new();
+    readonly Ref<Element> _topbarRef = new();
     UIRoot? _root;
     ScrollController? _scrollSpyController;
     IDisposable? _copyTimer;
@@ -123,7 +125,7 @@ public partial class GalleryShell
 
     void AttachScrollSpy()
     {
-        var controller = _bodyRef.Current?.ScrollController;
+        var controller = _shellRef.Current?.ScrollController;
         if (ReferenceEquals(_scrollSpyController, controller)) return;
         DetachScrollSpy();
         _scrollSpyController = controller;
@@ -141,7 +143,7 @@ public partial class GalleryShell
         var body = _bodyRef.Current;
         var sections = CurrentPage.Sections;
         if (body is null || sections.Count == 0) return;
-        float topThreshold = body.GetBoundingClientRect().Y + 84f;
+        float topThreshold = (_topbarRef.Current?.GetBoundingClientRect().Height ?? 64f) + 20f;
         string? best = null;
         // Preview headings are direct article children. Avoid walking through every demo
         // and syntax-highlighted source node on every scroll event.
@@ -167,7 +169,8 @@ public partial class GalleryShell
         }
         // Several short sections can share the final scroll position. Keep the one
         // explicitly chosen in the outline, or select the last item on a manual scroll.
-        float max = body.ScrollController.MaxOffset.Y;
+        if (_shellRef.Current?.ScrollController is not { } shell) return;
+        float max = shell.MaxOffset.Y;
         if (max > 0 && scroll.Offset.Y >= max - 1)
             best = _endAnchor ?? sections[^1];
         else if (scroll.Delta.Y < 0)
@@ -277,7 +280,7 @@ public partial class GalleryShell
         _endAnchor = null;
         Outline?.ScrollController.JumpTo(0, 0);
         _mobileOpen.Value = false;
-        _bodyRef.Current?.ScrollController.JumpTo(0, 0);
+        _shellRef.Current?.ScrollController.JumpTo(0, 0);
     }
 
     void SelectSidebarItem(SidebarEntry item)
@@ -352,9 +355,10 @@ public partial class GalleryShell
         if (match is null) return;
         var container = FindEnclosingSection(match, body) ?? match;
         _activeSection.Value = heading;
-        float offset = body.ScrollController.Offset.Y + container.GetBoundingClientRect().Y - body.GetBoundingClientRect().Y;
-        _endAnchor = offset >= body.ScrollController.MaxOffset.Y - 1 ? heading : null;
-        _ = body.ScrollController.ScrollIntoView(container, ScrollAlignment.Start);
+        if (_shellRef.Current?.ScrollController is not { } shell) return;
+        float offset = shell.Offset.Y + container.GetBoundingClientRect().Y;
+        _endAnchor = offset >= shell.MaxOffset.Y - 1 ? heading : null;
+        _ = shell.ScrollIntoView(container, ScrollAlignment.Start);
     }
 
     static Element? FindEnclosingSection(Element heading, Element stopAt)
@@ -406,7 +410,7 @@ public partial class GalleryShell
             foreach (var section in body.ElementChildren[0].ElementChildren)
             {
                 if (section.Id != "sg-source-panel" && !section.ElementChildren.Any(e => e.Id == "sg-source-panel")) continue;
-                _ = body.ScrollController.ScrollIntoView(section, ScrollAlignment.Start);
+                _ = _shellRef.Current?.ScrollController.ScrollIntoView(section, ScrollAlignment.Start);
                 return;
             }
         });

@@ -1,5 +1,5 @@
-<div class="sg-shell">
-    <div class="sg-topbar" aria-label="Site header">
+<div class="sg-shell" @ref="_shellRef">
+    <div class="sg-topbar" aria-label="Site header" @ref="_topbarRef">
         <div class="sg-topbar-inner">
             <div class="sg-topbar-left">
                 <Button Variant="ButtonVariant.Ghost"

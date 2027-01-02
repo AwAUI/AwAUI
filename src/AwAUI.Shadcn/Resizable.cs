@@ -278,7 +278,8 @@ public sealed partial class ResizableHandle : Component
         "focus-visible:outline-hidden aria-[orientation=horizontal]:h-px aria-[orientation=horizontal]:w-full " +
         "aria-[orientation=horizontal]:after:left-0 aria-[orientation=horizontal]:after:h-1 " +
         "aria-[orientation=horizontal]:after:w-full aria-[orientation=horizontal]:after:translate-x-0 " +
-        "aria-[orientation=horizontal]:after:-translate-y-1/2 data-[resize-handle-active]:bg-primary transition-colors";
+        "aria-[orientation=horizontal]:after:-translate-y-1/2 [&[aria-orientation=horizontal]>div]:rotate-90 " +
+        "data-[resize-handle-active]:bg-primary transition-colors";
 
     readonly Ref<Element> _element = new();
     readonly State<bool> _active = new(false);
@@ -350,8 +351,7 @@ public sealed partial class ResizableHandle : Component
                     ? "z-10 flex h-4 w-3 items-center justify-center rounded-xs border bg-border"
                     : "z-10 flex h-3 w-4 items-center justify-center rounded-xs border bg-border",
             };
-            grip.Children.Add(SelectParts.Glyph(LucideIcons.GripVertical, "resizable-handle-icon",
-                horizontal ? "size-2.5" : "size-2.5 rotate-90"));
+            grip.Children.Add(SelectParts.Glyph(LucideIcons.GripVertical, "resizable-handle-icon", "size-2.5"));
             node.Children.Add(grip);
         }
         node.Children.AddRange(Children);
