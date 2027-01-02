@@ -278,6 +278,223 @@ public class D3D11InteropTests
     }
 
     [Fact]
+    public void Swap_effect_mode_parsing_and_precedence_cover_all_supported_values()
+    {
+        Assert.Equal("AWAUI_D3D11_SWAP_EFFECT", D3D11Swapchain.SwapEffectEnvironmentVariable);
+        Assert.Equal("AWAUI_D3D11_COMPOSITION", D3D11Swapchain.CompositionEnvironmentVariable);
+
+        Assert.Equal(D3D11SwapEffectMode.Auto, D3D11Swapchain.ParseSwapEffectMode(null, null));
+        Assert.Equal(D3D11SwapEffectMode.Auto, D3D11Swapchain.ParseSwapEffectMode("", ""));
+        Assert.Equal(D3D11SwapEffectMode.Auto, D3D11Swapchain.ParseSwapEffectMode("auto", null));
+        Assert.Equal(D3D11SwapEffectMode.Auto, D3D11Swapchain.ParseSwapEffectMode("AUTO", "1"));
+        Assert.Equal(D3D11SwapEffectMode.Composition, D3D11Swapchain.ParseSwapEffectMode("composition", null));
+        Assert.Equal(D3D11SwapEffectMode.Composition, D3D11Swapchain.ParseSwapEffectMode(" dcomp ", null));
+        Assert.Equal(D3D11SwapEffectMode.Composition, D3D11Swapchain.ParseSwapEffectMode(null, "1"));
+        Assert.Equal(D3D11SwapEffectMode.Composition, D3D11Swapchain.ParseSwapEffectMode("", "true"));
+        Assert.Equal(D3D11SwapEffectMode.FlipDiscard, D3D11Swapchain.ParseSwapEffectMode("flip_discard", null));
+        Assert.Equal(D3D11SwapEffectMode.FlipDiscard, D3D11Swapchain.ParseSwapEffectMode("flip-discard", null));
+        Assert.Equal(D3D11SwapEffectMode.FlipSequential, D3D11Swapchain.ParseSwapEffectMode("flip_sequential", null));
+        Assert.Equal(D3D11SwapEffectMode.FlipSequential, D3D11Swapchain.ParseSwapEffectMode("flip-sequential", null));
+        Assert.Equal(D3D11SwapEffectMode.Discard, D3D11Swapchain.ParseSwapEffectMode("discard", null));
+        Assert.Equal(D3D11SwapEffectMode.Discard, D3D11Swapchain.ParseSwapEffectMode("bitblt", null));
+        Assert.Equal(D3D11SwapEffectMode.Discard, D3D11Swapchain.ParseSwapEffectMode("discard", "1"));
+        Assert.Equal(D3D11SwapEffectMode.Auto, D3D11Swapchain.ParseSwapEffectMode("unknown", null));
+        Assert.Equal(D3D11SwapEffectMode.Composition, D3D11Swapchain.ParseSwapEffectMode("unknown", "1"));
+
+        // 代码显式偏好优先于环境变量
+        Assert.Equal(D3D11SwapEffectMode.Discard,
+            D3D11Swapchain.ResolveSwapEffectMode(D3D11SwapEffectMode.Discard, "composition", "1"));
+        Assert.Equal(D3D11SwapEffectMode.Composition,
+            D3D11Swapchain.ResolveSwapEffectMode(null, null, "1"));
+    }
+
+    [Fact]
+    public void Forced_composition_mode_keeps_alpha_ignore_for_opaque_windows_and_premultiplied_for_transparent()
+    {
+        // 不透明窗口在 composition 模式下启用 DirectComposition，但 AlphaMode 必须保持 IGNORE（#374）
+        bool opaqueComp = D3D11Swapchain.ResolveShouldUseComposition(
+            surfaceRequiresComposition: false,
+            D3D11SwapEffectMode.Composition,
+            compositionUnavailable: false);
+        bool opaquePremul = D3D11Swapchain.ResolvePremultipliedAlpha(
+            opaqueComp,
+            surfaceRequiresPremultipliedAlpha: false);
+        Assert.True(opaqueComp);
+        Assert.False(opaquePremul);
+
+        var opaqueDesc = D3D11Swapchain.BuildSwapChainDesc(
+            1280, 720, 3u,
+            D3D11Constants.DxgiSwapEffectFlipDiscard,
+            D3D11Swapchain.ResolveScaling(useComposition: true, D3D11Constants.DxgiSwapEffectFlipDiscard),
+            useComposition: opaqueComp,
+            premultiplied: opaquePremul);
+        Assert.Equal(D3D11Constants.DxgiAlphaModeIgnore, opaqueDesc.AlphaMode);
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, opaqueDesc.Scaling);
+
+        // 透明窗口或挂载了自定义背景视觉节点（#351）时走 PREMULTIPLIED
+        bool transparentComp = D3D11Swapchain.ResolveShouldUseComposition(
+            surfaceRequiresComposition: true,
+            D3D11SwapEffectMode.Auto,
+            compositionUnavailable: false);
+        bool transparentPremul = D3D11Swapchain.ResolvePremultipliedAlpha(
+            transparentComp,
+            surfaceRequiresPremultipliedAlpha: true);
+        Assert.True(transparentComp);
+        Assert.True(transparentPremul);
+        Assert.Equal(D3D11Constants.DxgiAlphaModePremultiplied,
+            D3D11Swapchain.ResolveAlphaMode(transparentComp, transparentPremul));
+
+        // DirectComposition 不可用时关闭合成路径回退 HWND 交换链
+        Assert.False(D3D11Swapchain.ResolveShouldUseComposition(
+            surfaceRequiresComposition: false,
+            D3D11SwapEffectMode.Composition,
+            compositionUnavailable: true));
+        Assert.False(D3D11Swapchain.ResolveShouldUseComposition(
+            surfaceRequiresComposition: false,
+            D3D11SwapEffectMode.Auto,
+            compositionUnavailable: false));
+        Assert.False(D3D11Swapchain.ResolveShouldUseComposition(
+            surfaceRequiresComposition: false,
+            D3D11SwapEffectMode.Discard,
+            compositionUnavailable: false));
+    }
+
+    [Fact]
+    public void Hwnd_swapchain_candidates_respect_configured_swap_effect_mode()
+    {
+        var discardAttempts = new System.Collections.Generic.List<(int Effect, int Scaling, uint Buffers)>();
+        var fakeHandle = new IntPtr(0x7777);
+
+        int discardHr = D3D11Swapchain.TryCreateHwndSwapchain(
+            1024, 768, 3u,
+            D3D11SwapEffectMode.Discard,
+            (in DxgiSwapChainDesc1 desc, out IntPtr created) =>
+            {
+                discardAttempts.Add((desc.SwapEffect, desc.Scaling, desc.BufferCount));
+                created = fakeHandle;
+                return D3D11Constants.S_OK;
+            },
+            out IntPtr discardSwapChain,
+            out int discardEffect,
+            out int discardScaling);
+
+        Assert.Equal(D3D11Constants.S_OK, discardHr);
+        Assert.Equal(fakeHandle, discardSwapChain);
+        Assert.Equal(D3D11Constants.DxgiSwapEffectDiscard, discardEffect);
+        Assert.Equal(D3D11Constants.DxgiScalingStretch, discardScaling);
+        Assert.Equal([(D3D11Constants.DxgiSwapEffectDiscard, D3D11Constants.DxgiScalingStretch, 1u)], discardAttempts);
+
+        var seqAttempts = new System.Collections.Generic.List<(int Effect, int Scaling, uint Buffers)>();
+        int seqHr = D3D11Swapchain.TryCreateHwndSwapchain(
+            1024, 768, 3u,
+            D3D11SwapEffectMode.FlipSequential,
+            (in DxgiSwapChainDesc1 desc, out IntPtr created) =>
+            {
+                seqAttempts.Add((desc.SwapEffect, desc.Scaling, desc.BufferCount));
+                created = IntPtr.Zero;
+                return D3D11Constants.DxgiErrorInvalidCall;
+            },
+            out _,
+            out _,
+            out _);
+
+        Assert.Equal(D3D11Constants.DxgiErrorInvalidCall, seqHr);
+        Assert.Equal(
+            [
+                (D3D11Constants.DxgiSwapEffectFlipSequential, D3D11Constants.DxgiScalingNone, 3u),
+                (D3D11Constants.DxgiSwapEffectFlipSequential, D3D11Constants.DxgiScalingStretch, 3u),
+                (D3D11Constants.DxgiSwapEffectDiscard, D3D11Constants.DxgiScalingStretch, 1u),
+            ],
+            seqAttempts);
+
+        // Auto / FlipDiscard / Composition(fallback) 保持完整五步候选序列
+        Assert.Equal(5, D3D11Swapchain.GetHwndSwapchainCandidates(D3D11SwapEffectMode.Auto).Length);
+        Assert.Equal(5, D3D11Swapchain.GetHwndSwapchainCandidates(D3D11SwapEffectMode.FlipDiscard).Length);
+        Assert.Equal(5, D3D11Swapchain.GetHwndSwapchainCandidates(D3D11SwapEffectMode.Composition).Length);
+        Assert.Equal(3, D3D11Swapchain.GetHwndSwapchainCandidates(D3D11SwapEffectMode.FlipSequential).Length);
+        Assert.Equal(1, D3D11Swapchain.GetHwndSwapchainCandidates(D3D11SwapEffectMode.Discard).Length);
+    }
+
+    [Fact]
+    public void Standalone_dcomp_target_creation_retries_topmost_true_only_on_already_composed_conflict()
+    {
+        Assert.Equal(unchecked((int)0x88980800), D3D11Constants.DCompositionErrorWindowAlreadyComposed);
+
+        // 1. topmost=0 直接成功
+        var okCalls = new System.Collections.Generic.List<int>();
+        var ok = D3D11Swapchain.TryCreateStandaloneDCompTarget(
+            new IntPtr(0x1010),
+            (int topmost, out IntPtr target) =>
+            {
+                okCalls.Add(topmost);
+                target = new IntPtr(0x2020);
+                return D3D11Constants.S_OK;
+            });
+        Assert.True(ok.Succeeded);
+        Assert.False(ok.IsTopmost);
+        Assert.False(ok.RetriedWithTopmost);
+        Assert.Null(ok.Diagnostic);
+        Assert.Equal([0], okCalls);
+
+        // 2. topmost=0 返回 0x88980800 -> 自动改试 topmost=1 成功
+        var conflictCalls = new System.Collections.Generic.List<int>();
+        var fallback = D3D11Swapchain.TryCreateStandaloneDCompTarget(
+            new IntPtr(0x3030),
+            (int topmost, out IntPtr target) =>
+            {
+                conflictCalls.Add(topmost);
+                if (topmost == 0)
+                {
+                    target = IntPtr.Zero;
+                    return D3D11Constants.DCompositionErrorWindowAlreadyComposed;
+                }
+                target = new IntPtr(0x4040);
+                return D3D11Constants.S_OK;
+            });
+        Assert.True(fallback.Succeeded);
+        Assert.Equal(new IntPtr(0x4040), fallback.Target);
+        Assert.True(fallback.IsTopmost);
+        Assert.True(fallback.RetriedWithTopmost);
+        Assert.NotNull(fallback.Diagnostic);
+        Assert.Contains("88980800", fallback.Diagnostic!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([0, 1], conflictCalls);
+
+        // 3. 非冲突错误不重试 topmost=1
+        const int eInvalidArg = unchecked((int)0x80070057);
+        var otherCalls = new System.Collections.Generic.List<int>();
+        var other = D3D11Swapchain.TryCreateStandaloneDCompTarget(
+            new IntPtr(0x5050),
+            (int topmost, out IntPtr target) =>
+            {
+                otherCalls.Add(topmost);
+                target = IntPtr.Zero;
+                return eInvalidArg;
+            });
+        Assert.False(other.Succeeded);
+        Assert.False(other.RetriedWithTopmost);
+        Assert.Equal(eInvalidArg, other.HResult);
+        Assert.NotNull(other.Diagnostic);
+        Assert.Contains("80070057", other.Diagnostic!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([0], otherCalls);
+
+        // 4. 两次均失败返回含双错误码的诊断
+        const int eFail = unchecked((int)0x80004005);
+        var both = D3D11Swapchain.TryCreateStandaloneDCompTarget(
+            new IntPtr(0x6060),
+            (int topmost, out IntPtr target) =>
+            {
+                target = IntPtr.Zero;
+                return topmost == 0 ? D3D11Constants.DCompositionErrorWindowAlreadyComposed : eFail;
+            });
+        Assert.False(both.Succeeded);
+        Assert.True(both.RetriedWithTopmost);
+        Assert.Equal(eFail, both.HResult);
+        Assert.NotNull(both.Diagnostic);
+        Assert.Contains("88980800", both.Diagnostic!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("80004005", both.Diagnostic!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void Vtable_slots_are_strictly_increasing()
     {
         Assert.True(D3D11Vtables.Device.CreateBuffer < D3D11Vtables.Device.GetImmediateContext);

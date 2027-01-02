@@ -140,6 +140,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     Win32CompositionHost? _compositionHost;
     bool _compositionHostAttempted;
     bool _compositionViewsEverAttached;
+    bool _compositionBackgroundActive;
 
     internal Win32Window(Win32Platform platform, WindowOptions options)
     {
@@ -711,7 +712,7 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     void RefreshLcdText(bool refreshSettings = false)
     {
         if (_lcdText is null) return;
-        var geometry = _transparentBackground || _backdrop != WindowBackdrop.None
+        var geometry = _transparentBackground || _backdrop != WindowBackdrop.None || _compositionBackgroundActive
             ? LcdPixelGeometry.Unknown : _lcdText.Query(_hwnd, refreshSettings);
         if (_lcdPixelGeometry == geometry) return;
         _lcdPixelGeometry = geometry;
@@ -1103,6 +1104,73 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
 
     /// <summary>窗口级 DirectComposition 视觉树宿主（design/60 D101）；尚未初始化或系统不支持时为 null。</summary>
     internal Win32CompositionHost? CompositionHost => _compositionHost;
+
+    /// <summary>当前窗口是否已初始化窗口级 DirectComposition 合成宿主。</summary>
+    public bool HasCompositionHost => _compositionHost is { IsDisposed: false };
+
+    /// <summary>
+    /// 确保并获取窗口级 DirectComposition 合成宿主句柄（#351）：
+    /// 返回借用的 <c>IDCompositionDesktopDevice*</c> 与位于 AwAUI 交换链下方的 <c>BackgroundContainerVisual*</c>
+    /// （视觉树顺序：<c>BackgroundContainerVisual &lt; SwapChainVisual &lt; OverlayContainerVisual</c>）。
+    /// 当 <paramref name="enableBackgroundComposition"/> 为 <c>true</c>（默认）时，同时启用预乘 Alpha 合成交换链模式，
+    /// 使自定义背景视觉内容可透过 AwAUI 透明区域呈现。须在 UI 线程调用。
+    /// </summary>
+    public bool TryGetCompositionHost(out Win32CompositionHostHandles handles, bool enableBackgroundComposition = true)
+    {
+        handles = default;
+        var host = TryEnsureCompositionHost();
+        if (host is null) return false;
+        if (enableBackgroundComposition)
+            SetCompositionBackgroundEnabled(true);
+        handles = new Win32CompositionHostHandles(host.DesktopDevice, host.BackgroundContainerVisual, host.IsTopmostTarget);
+        return handles.IsValid;
+    }
+
+    /// <summary>
+    /// 将自定义 <c>IDCompositionVisual*</c> 挂载到 AwAUI 交换链下方的背景容器视觉节点并提交（#351）。
+    /// 调用后自动初始化统一合成宿主并切换到预乘 Alpha 合成交换链模式。须在 UI 线程调用。
+    /// </summary>
+    public bool TryAttachBackgroundVisual(IntPtr visual, IntPtr referenceVisual = default, bool insertAbove = true)
+    {
+        if (visual == IntPtr.Zero) return false;
+        var host = TryEnsureCompositionHost();
+        if (host is null || !host.TryAttachBackgroundVisual(visual, insertAbove, referenceVisual))
+            return false;
+        SetCompositionBackgroundEnabled(true);
+        return true;
+    }
+
+    /// <summary>从 AwAUI 交换链下方的背景容器视觉节点摘除指定 <c>IDCompositionVisual*</c> 并提交。须在 UI 线程调用。</summary>
+    public bool TryDetachBackgroundVisual(IntPtr visual)
+    {
+        if (visual == IntPtr.Zero || _compositionHost is not { IsDisposed: false } host)
+            return false;
+        return host.TryDetachBackgroundVisual(visual);
+    }
+
+    /// <summary>提交窗口级 DirectComposition 宿主设备上的待处理视觉树变更。须在 UI 线程调用。</summary>
+    public bool CommitComposition() =>
+        _compositionHost is { IsDisposed: false } host && host.TryCommit();
+
+    /// <summary>
+    /// 显式切换是否因交换链下方存在自定义合成背景而启用预乘 Alpha 合成交换链（#351）。
+    /// 当从背景容器移除全部自定义视觉节点后可传 <c>false</c> 恢复默认不透明呈现。
+    /// </summary>
+    public void SetCompositionBackgroundEnabled(bool enabled)
+    {
+        if (_closed || _hwnd == IntPtr.Zero) return;
+        if (!_platform.Dispatcher.CheckAccess())
+        {
+            _platform.Dispatcher.Post(() => SetCompositionBackgroundEnabled(enabled));
+            return;
+        }
+        if (_compositionBackgroundActive == enabled) return;
+        _compositionBackgroundActive = enabled;
+        RefreshLcdText(refreshSettings: true);
+        (Events as IWindowLifecycleEvents)?.OnPresentationInvalidated();
+        InvalidateForFrame();
+        RequestFrame();
+    }
 
     internal Win32NativeViewHostManager? NativeViewHostOrNull => _nativeViewHost;
 
@@ -1933,9 +2001,11 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
     {
         if (_closed || _hwnd == IntPtr.Zero) return false;
         int preference = Win32WindowChromeLogic.ResolveCornerPreference(_cornerPreference, _borderless, state);
-        if (!_borderless && _cornerPreference == WindowCornerPreference.Default && !_hasAppliedCornerPreference)
-            return true;
-        if (preference == _lastCornerPreference) return true;
+        if (!Win32WindowChromeLogic.ShouldApplyCornerPreference(
+                preference, _lastCornerPreference, _hasAppliedCornerPreference, IsWindows11))
+        {
+            return _cornerPreference == WindowCornerPreference.Default || IsWindows11;
+        }
         try
         {
             int hr = Dwmapi.DwmSetWindowAttribute(_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &preference, (uint)sizeof(int));
@@ -3744,10 +3814,13 @@ public sealed unsafe class Win32Window : WindowImpl, IWindowChrome
         public bool RequiresCompositionSwapChain =>
             _owner._transparentBackground
             || _owner._backdrop != WindowBackdrop.None
-            || _owner._compositionViewsEverAttached;
+            || _owner._compositionViewsEverAttached
+            || _owner._compositionBackgroundActive;
 
         public bool RequiresPremultipliedSwapChainAlpha =>
-            _owner._transparentBackground || _owner._backdrop != WindowBackdrop.None;
+            _owner._transparentBackground
+            || _owner._backdrop != WindowBackdrop.None
+            || _owner._compositionBackgroundActive;
 
         public bool TryAttachCompositionSwapChain(IntPtr swapChain)
         {

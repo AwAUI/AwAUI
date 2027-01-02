@@ -120,6 +120,26 @@ public class WindowBackdropAndChromeTests
     }
 
     [Fact]
+    public void Win32_corner_preference_apply_skips_redundant_dwm_attribute_writes_on_resize_and_win10()
+    {
+        // Windows 10 永远不调用 DWMWA_WINDOW_CORNER_PREFERENCE
+        Assert.False(ShouldApplyCornerPreference(DwmWcpRound, lastAppliedPreference: -1, hasAppliedCornerPreference: false, isWindows11: false));
+        Assert.False(ShouldApplyCornerPreference(DwmWcpDoNotRound, lastAppliedPreference: -1, hasAppliedCornerPreference: false, isWindows11: false));
+
+        // Windows 11 上 ExtendClientArea 默认圆角（DWMWCP_DEFAULT）首次及 WM_SIZE / 最大化 / 恢复均不触发冗余 DwmSetWindowAttribute
+        Assert.False(ShouldApplyCornerPreference(DwmWcpDefault, lastAppliedPreference: -1, hasAppliedCornerPreference: false, isWindows11: true));
+
+        // 进入全屏时切到 DWMWCP_DONOTROUND，退出全屏回 DWMWCP_DEFAULT（hasApplied=true）需恢复
+        Assert.True(ShouldApplyCornerPreference(DwmWcpDoNotRound, lastAppliedPreference: -1, hasAppliedCornerPreference: false, isWindows11: true));
+        Assert.False(ShouldApplyCornerPreference(DwmWcpDoNotRound, lastAppliedPreference: DwmWcpDoNotRound, hasAppliedCornerPreference: true, isWindows11: true));
+        Assert.True(ShouldApplyCornerPreference(DwmWcpDefault, lastAppliedPreference: DwmWcpDoNotRound, hasAppliedCornerPreference: true, isWindows11: true));
+
+        // 显式指定圆角后，相同值再次调用（如 WM_SIZE / 最大化 / 还原）直接跳过
+        Assert.True(ShouldApplyCornerPreference(DwmWcpRound, lastAppliedPreference: -1, hasAppliedCornerPreference: false, isWindows11: true));
+        Assert.False(ShouldApplyCornerPreference(DwmWcpRound, lastAppliedPreference: DwmWcpRound, hasAppliedCornerPreference: true, isWindows11: true));
+    }
+
+    [Fact]
     public void Win32_effective_dark_mode_respects_window_theme_override()
     {
         Assert.False(ResolveEffectiveDarkMode(WindowTheme.System, systemPrefersDark: false));

@@ -1,25 +1,30 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using AwAUI.Win32.Interop;
 
 namespace AwAUI.Win32;
 
 /// <summary>
-/// 窗口级 DirectComposition 视觉树宿主（design/60 D101）：
-/// 使用 <c>DCompositionCreateDevice2(nullptr, IID_IDCompositionDesktopDevice)</c> 在主 <c>HWND</c> 上建立唯一的
-/// <c>topmost = FALSE</c> 合成目标，统一承载底层 AwAUI 交换链（<see cref="_swapChainVisual"/>）与上层合成原生子视图
-/// （<see cref="_overlayContainerVisual"/>，如 WebView2）。
-/// 与 D3D11 设备完全解耦：D3D11 设备丢失、交换链重建或回退到软件 GDI 渲染均不影响已挂载的合成子视图视觉树。
+/// 窗口级 DirectComposition 视觉树宿主（design/60 D101、#351）：
+/// 使用 <c>DCompositionCreateDevice2(nullptr, IID_IDCompositionDesktopDevice)</c> 在主 <c>HWND</c> 上建立合成目标
+/// （优先 <c>topmost = FALSE</c>；若宿主应用已占用非置顶目标返回 <c>0x88980800</c>，自动回退到 <c>topmost = TRUE</c>），
+/// 统一承载三层视觉槽位：<see cref="_backgroundContainerVisual"/>（交换链下方自定义背景）&lt;
+/// <see cref="_swapChainVisual"/>（AwAUI 交换链）&lt;
+/// <see cref="_overlayContainerVisual"/>（上层合成原生子视图，如 WebView2）。
+/// 与 D3D11 设备完全解耦：D3D11 设备丢失、交换链重建或回退到软件 GDI 渲染均不影响已挂载的背景/上层视觉树。
 /// </summary>
 internal sealed class Win32CompositionHost : IDisposable
 {
     IntPtr _device;
     IntPtr _target;
     IntPtr _rootVisual;
+    IntPtr _backgroundContainerVisual;
     IntPtr _swapChainVisual;
     IntPtr _overlayContainerVisual;
     IntPtr _roundedClipLayerEffect;
     readonly List<IntPtr> _attachedOverlays = new();
+    readonly bool _isTopmostTarget;
     bool _hasAttachedSwapChain;
     bool _disposed;
 
@@ -27,18 +32,32 @@ internal sealed class Win32CompositionHost : IDisposable
         IntPtr device,
         IntPtr target,
         IntPtr rootVisual,
+        IntPtr backgroundContainerVisual,
         IntPtr swapChainVisual,
-        IntPtr overlayContainerVisual)
+        IntPtr overlayContainerVisual,
+        bool isTopmostTarget)
     {
         _device = device;
         _target = target;
         _rootVisual = rootVisual;
+        _backgroundContainerVisual = backgroundContainerVisual;
         _swapChainVisual = swapChainVisual;
         _overlayContainerVisual = overlayContainerVisual;
+        _isTopmostTarget = isTopmostTarget;
     }
 
     internal bool IsDisposed => _disposed;
     internal bool HasAttachedSwapChain => _hasAttachedSwapChain;
+    internal bool IsTopmostTarget => _isTopmostTarget;
+    internal IntPtr DesktopDevice => _disposed ? IntPtr.Zero : _device;
+    internal IntPtr BackgroundContainerVisual => _disposed ? IntPtr.Zero : _backgroundContainerVisual;
+
+    static void LogDiagnostic(string message)
+    {
+        string line = "[AwAUI.Win32.DComp] " + message;
+        try { Trace.TraceWarning(line); } catch { }
+        try { Console.Error.WriteLine(line); } catch { }
+    }
 
     internal static Win32CompositionHost? TryCreate(IntPtr hwnd)
     {
@@ -48,53 +67,158 @@ internal sealed class Win32CompositionHost : IDisposable
         IntPtr device = IntPtr.Zero;
         IntPtr target = IntPtr.Zero;
         IntPtr rootVisual = IntPtr.Zero;
+        IntPtr backgroundContainerVisual = IntPtr.Zero;
         IntPtr swapChainVisual = IntPtr.Zero;
         IntPtr overlayContainerVisual = IntPtr.Zero;
 
         try
         {
             Guid iid = Win32DCompIids.IDCompositionDesktopDevice;
-            if (Win32DComp.DCompositionCreateDevice2(IntPtr.Zero, ref iid, out device) < 0 || device == IntPtr.Zero)
+            int hr = Win32DComp.DCompositionCreateDevice2(IntPtr.Zero, ref iid, out device);
+            if (hr < 0 || device == IntPtr.Zero)
+            {
+                LogDiagnostic($"DCompositionCreateDevice2 failed for hwnd=0x{hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return null;
+            }
 
-            if (Win32DComp.CreateTargetForHwnd(device, hwnd, topmost: false, out target) < 0 || target == IntPtr.Zero)
+            var targetResult = Win32CompositionHostLogic.TryCreateTargetWithConflictFallback(
+                hwnd,
+                (bool topmost, out IntPtr createdTarget) => Win32DComp.CreateTargetForHwnd(device, hwnd, topmost, out createdTarget));
+            if (targetResult.Diagnostic is not null)
+                LogDiagnostic(targetResult.Diagnostic);
+            if (!targetResult.Succeeded)
                 return null;
+            target = targetResult.Target;
 
-            if (Win32DComp.CreateVisual(device, out rootVisual) < 0 || rootVisual == IntPtr.Zero)
+            hr = Win32DComp.CreateVisual(device, out rootVisual);
+            if (hr < 0 || rootVisual == IntPtr.Zero)
+            {
+                LogDiagnostic($"CreateVisual(root) failed for hwnd=0x{hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return null;
+            }
 
-            if (Win32DComp.CreateVisual(device, out swapChainVisual) < 0 || swapChainVisual == IntPtr.Zero)
+            hr = Win32DComp.CreateVisual(device, out backgroundContainerVisual);
+            if (hr < 0 || backgroundContainerVisual == IntPtr.Zero)
+            {
+                LogDiagnostic($"CreateVisual(backgroundContainer) failed for hwnd=0x{hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return null;
+            }
 
-            if (Win32DComp.CreateVisual(device, out overlayContainerVisual) < 0 || overlayContainerVisual == IntPtr.Zero)
+            hr = Win32DComp.CreateVisual(device, out swapChainVisual);
+            if (hr < 0 || swapChainVisual == IntPtr.Zero)
+            {
+                LogDiagnostic($"CreateVisual(swapChain) failed for hwnd=0x{hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return null;
+            }
 
-            if (Win32DComp.VisualAddVisual(rootVisual, swapChainVisual, insertAbove: true, IntPtr.Zero) < 0)
+            hr = Win32DComp.CreateVisual(device, out overlayContainerVisual);
+            if (hr < 0 || overlayContainerVisual == IntPtr.Zero)
+            {
+                LogDiagnostic($"CreateVisual(overlayContainer) failed for hwnd=0x{hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return null;
+            }
 
-            if (Win32DComp.VisualAddVisual(rootVisual, overlayContainerVisual, insertAbove: true, swapChainVisual) < 0)
+            hr = Win32CompositionHostLogic.AssembleRootVisualHierarchy(
+                rootVisual,
+                backgroundContainerVisual,
+                swapChainVisual,
+                overlayContainerVisual,
+                Win32DComp.VisualAddVisual);
+            if (hr < 0)
+            {
+                LogDiagnostic($"AssembleRootVisualHierarchy failed for hwnd=0x{hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return null;
+            }
 
-            if (Win32DComp.TargetSetRoot(target, rootVisual) < 0)
+            hr = Win32DComp.TargetSetRoot(target, rootVisual);
+            if (hr < 0)
+            {
+                LogDiagnostic($"IDCompositionTarget::SetRoot failed for hwnd=0x{hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return null;
+            }
 
-            if (Win32DComp.Commit(device) < 0)
+            hr = Win32DComp.Commit(device);
+            if (hr < 0)
+            {
+                LogDiagnostic($"IDCompositionDevice2::Commit failed for hwnd=0x{hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return null;
+            }
 
-            var host = new Win32CompositionHost(device, target, rootVisual, swapChainVisual, overlayContainerVisual);
-            device = target = rootVisual = swapChainVisual = overlayContainerVisual = IntPtr.Zero;
+            var host = new Win32CompositionHost(
+                device,
+                target,
+                rootVisual,
+                backgroundContainerVisual,
+                swapChainVisual,
+                overlayContainerVisual,
+                targetResult.IsTopmost);
+            device = target = rootVisual = backgroundContainerVisual = swapChainVisual = overlayContainerVisual = IntPtr.Zero;
             return host;
         }
-        catch (DllNotFoundException) { return null; }
-        catch (EntryPointNotFoundException) { return null; }
+        catch (DllNotFoundException ex)
+        {
+            LogDiagnostic($"DirectComposition unavailable (DllNotFoundException: {ex.Message}).");
+            return null;
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            LogDiagnostic($"DirectComposition unavailable (EntryPointNotFoundException: {ex.Message}).");
+            return null;
+        }
         finally
         {
             if (overlayContainerVisual != IntPtr.Zero) Win32DComp.Release(overlayContainerVisual);
             if (swapChainVisual != IntPtr.Zero) Win32DComp.Release(swapChainVisual);
+            if (backgroundContainerVisual != IntPtr.Zero) Win32DComp.Release(backgroundContainerVisual);
             if (rootVisual != IntPtr.Zero) Win32DComp.Release(rootVisual);
             if (target != IntPtr.Zero) Win32DComp.Release(target);
             if (device != IntPtr.Zero) Win32DComp.Release(device);
         }
+    }
+
+    internal bool TryAttachBackgroundVisual(IntPtr visual, bool insertAbove = true, IntPtr referenceVisual = default)
+    {
+        if (_disposed || _device == IntPtr.Zero || _backgroundContainerVisual == IntPtr.Zero || visual == IntPtr.Zero)
+            return false;
+
+        int hr = Win32DComp.VisualAddVisual(_backgroundContainerVisual, visual, insertAbove, referenceVisual);
+        if (hr < 0)
+        {
+            LogDiagnostic($"BackgroundContainerVisual::AddVisual failed (HRESULT 0x{hr:X8}).");
+            return false;
+        }
+
+        hr = Win32DComp.Commit(_device);
+        if (hr < 0)
+        {
+            _ = Win32DComp.VisualRemoveVisual(_backgroundContainerVisual, visual);
+            LogDiagnostic($"IDCompositionDevice2::Commit failed after attaching background visual (HRESULT 0x{hr:X8}).");
+            return false;
+        }
+
+        return true;
+    }
+
+    internal bool TryDetachBackgroundVisual(IntPtr visual)
+    {
+        if (_disposed || _device == IntPtr.Zero || _backgroundContainerVisual == IntPtr.Zero || visual == IntPtr.Zero)
+            return false;
+
+        int hr = Win32DComp.VisualRemoveVisual(_backgroundContainerVisual, visual);
+        if (hr < 0)
+        {
+            LogDiagnostic($"BackgroundContainerVisual::RemoveVisual failed (HRESULT 0x{hr:X8}).");
+            return false;
+        }
+
+        hr = Win32DComp.Commit(_device);
+        if (hr < 0)
+        {
+            LogDiagnostic($"IDCompositionDevice2::Commit failed after detaching background visual (HRESULT 0x{hr:X8}).");
+            return false;
+        }
+
+        return true;
     }
 
     internal bool TryAttachSwapChain(IntPtr swapChain)
@@ -288,11 +412,19 @@ internal sealed class Win32CompositionHost : IDisposable
         return true;
     }
 
-    internal void Commit()
+    internal bool TryCommit()
     {
-        if (_disposed || _device == IntPtr.Zero) return;
-        _ = Win32DComp.Commit(_device);
+        if (_disposed || _device == IntPtr.Zero) return false;
+        int hr = Win32DComp.Commit(_device);
+        if (hr < 0)
+        {
+            LogDiagnostic($"IDCompositionDevice2::Commit failed (HRESULT 0x{hr:X8}).");
+            return false;
+        }
+        return true;
     }
+
+    internal void Commit() => _ = TryCommit();
 
     public void Dispose()
     {
@@ -303,6 +435,8 @@ internal sealed class Win32CompositionHost : IDisposable
 
         if (_overlayContainerVisual != IntPtr.Zero)
             _ = Win32DComp.VisualRemoveAllVisuals(_overlayContainerVisual);
+        if (_backgroundContainerVisual != IntPtr.Zero)
+            _ = Win32DComp.VisualRemoveAllVisuals(_backgroundContainerVisual);
         if (_swapChainVisual != IntPtr.Zero)
             _ = Win32DComp.VisualSetContent(_swapChainVisual, IntPtr.Zero);
         if (_rootVisual != IntPtr.Zero)
@@ -315,6 +449,7 @@ internal sealed class Win32CompositionHost : IDisposable
         if (_roundedClipLayerEffect != IntPtr.Zero) { Win32DComp.Release(_roundedClipLayerEffect); _roundedClipLayerEffect = IntPtr.Zero; }
         if (_overlayContainerVisual != IntPtr.Zero) { Win32DComp.Release(_overlayContainerVisual); _overlayContainerVisual = IntPtr.Zero; }
         if (_swapChainVisual != IntPtr.Zero) { Win32DComp.Release(_swapChainVisual); _swapChainVisual = IntPtr.Zero; }
+        if (_backgroundContainerVisual != IntPtr.Zero) { Win32DComp.Release(_backgroundContainerVisual); _backgroundContainerVisual = IntPtr.Zero; }
         if (_rootVisual != IntPtr.Zero) { Win32DComp.Release(_rootVisual); _rootVisual = IntPtr.Zero; }
         if (_target != IntPtr.Zero) { Win32DComp.Release(_target); _target = IntPtr.Zero; }
         if (_device != IntPtr.Zero) { Win32DComp.Release(_device); _device = IntPtr.Zero; }

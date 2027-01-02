@@ -106,6 +106,7 @@ internal static class D3D11Constants
     public const int DxgiErrorDeviceRemoved = unchecked((int)0x887A0005);
     public const int DxgiErrorDeviceReset = unchecked((int)0x887A0007);
     public const int D3D11ErrorWasStillDrawing = unchecked((int)0x887A000A);
+    public const int DCompositionErrorWindowAlreadyComposed = unchecked((int)0x88980800);
 
     // D3DCompile
     public const uint CompileEnableStrictness = 1u << 11;

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AwAUI.Win32;
 using AwAUI.Win32.Interop;
 using Xunit;
@@ -146,5 +147,185 @@ public sealed class Win32CompositionTests
         tracker.Reset();
         Assert.False(tracker.RegisterButtonDown(1, uint.MaxValue - 100, 10, 10, maxTimeMs: 500, maxWidthPx: 4, maxHeightPx: 4));
         Assert.True(tracker.RegisterButtonDown(1, 50, 10, 10, maxTimeMs: 500, maxWidthPx: 4, maxHeightPx: 4));
+    }
+
+    [Fact]
+    public void DComp_target_creation_uses_non_topmost_when_available()
+    {
+        var calls = new List<bool>();
+        var fakeTarget = new IntPtr(0x1111);
+
+        var result = Win32CompositionHostLogic.TryCreateTargetWithConflictFallback(
+            new IntPtr(0x2222),
+            (bool topmost, out IntPtr target) =>
+            {
+                calls.Add(topmost);
+                target = fakeTarget;
+                return 0;
+            });
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(fakeTarget, result.Target);
+        Assert.False(result.IsTopmost);
+        Assert.False(result.RetriedWithTopmost);
+        Assert.Equal(0, result.HResult);
+        Assert.Null(result.Diagnostic);
+        Assert.Equal([false], calls);
+    }
+
+    [Fact]
+    public void DComp_target_creation_retries_topmost_true_on_window_already_composed_conflict()
+    {
+        Assert.Equal(unchecked((int)0x88980800), Win32DCompConstants.DCompositionErrorWindowAlreadyComposed);
+
+        var calls = new List<bool>();
+        var fakeTarget = new IntPtr(0x3333);
+
+        var result = Win32CompositionHostLogic.TryCreateTargetWithConflictFallback(
+            new IntPtr(0xABCD),
+            (bool topmost, out IntPtr target) =>
+            {
+                calls.Add(topmost);
+                if (!topmost)
+                {
+                    target = IntPtr.Zero;
+                    return Win32DCompConstants.DCompositionErrorWindowAlreadyComposed;
+                }
+                target = fakeTarget;
+                return 0;
+            });
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(fakeTarget, result.Target);
+        Assert.True(result.IsTopmost);
+        Assert.True(result.RetriedWithTopmost);
+        Assert.Equal(0, result.HResult);
+        Assert.NotNull(result.Diagnostic);
+        Assert.Contains("88980800", result.Diagnostic!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("topmost=true", result.Diagnostic!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([false, true], calls);
+    }
+
+    [Fact]
+    public void DComp_target_creation_does_not_retry_topmost_on_non_conflict_error()
+    {
+        const int eAccessDenied = unchecked((int)0x80070005);
+        var calls = new List<bool>();
+
+        var result = Win32CompositionHostLogic.TryCreateTargetWithConflictFallback(
+            new IntPtr(0x4444),
+            (bool topmost, out IntPtr target) =>
+            {
+                calls.Add(topmost);
+                target = IntPtr.Zero;
+                return eAccessDenied;
+            });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IntPtr.Zero, result.Target);
+        Assert.False(result.IsTopmost);
+        Assert.False(result.RetriedWithTopmost);
+        Assert.Equal(eAccessDenied, result.HResult);
+        Assert.NotNull(result.Diagnostic);
+        Assert.Contains("80070005", result.Diagnostic!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([false], calls);
+    }
+
+    [Fact]
+    public void DComp_target_creation_reports_both_hresults_when_non_topmost_and_topmost_both_fail()
+    {
+        const int eFail = unchecked((int)0x80004005);
+        var calls = new List<bool>();
+
+        var result = Win32CompositionHostLogic.TryCreateTargetWithConflictFallback(
+            new IntPtr(0x5555),
+            (bool topmost, out IntPtr target) =>
+            {
+                calls.Add(topmost);
+                target = IntPtr.Zero;
+                return topmost ? eFail : Win32DCompConstants.DCompositionErrorWindowAlreadyComposed;
+            });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(IntPtr.Zero, result.Target);
+        Assert.True(result.IsTopmost);
+        Assert.True(result.RetriedWithTopmost);
+        Assert.Equal(eFail, result.HResult);
+        Assert.NotNull(result.Diagnostic);
+        Assert.Contains("88980800", result.Diagnostic!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("80004005", result.Diagnostic!, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([false, true], calls);
+    }
+
+    [Fact]
+    public void DComp_root_visual_hierarchy_orders_background_below_swapchain_below_overlay()
+    {
+        var root = new IntPtr(0x100);
+        var background = new IntPtr(0x200);
+        var swapChain = new IntPtr(0x300);
+        var overlay = new IntPtr(0x400);
+        var ops = new List<(IntPtr Parent, IntPtr Child, bool InsertAbove, IntPtr Reference)>();
+
+        int hr = Win32CompositionHostLogic.AssembleRootVisualHierarchy(
+            root,
+            background,
+            swapChain,
+            overlay,
+            (parent, visual, insertAbove, reference) =>
+            {
+                ops.Add((parent, visual, insertAbove, reference));
+                return 0;
+            });
+
+        Assert.Equal(0, hr);
+        Assert.Equal(
+            [
+                (root, background, true, IntPtr.Zero),
+                (root, swapChain, true, background),
+                (root, overlay, true, swapChain),
+            ],
+            ops);
+    }
+
+    [Fact]
+    public void DComp_root_visual_hierarchy_stops_immediately_when_add_visual_fails()
+    {
+        const int eInvalidArg = unchecked((int)0x80070057);
+        var root = new IntPtr(0x100);
+        var background = new IntPtr(0x200);
+        var swapChain = new IntPtr(0x300);
+        var overlay = new IntPtr(0x400);
+        int calls = 0;
+
+        int hr = Win32CompositionHostLogic.AssembleRootVisualHierarchy(
+            root,
+            background,
+            swapChain,
+            overlay,
+            (_, visual, _, _) =>
+            {
+                calls++;
+                return visual == swapChain ? eInvalidArg : 0;
+            });
+
+        Assert.Equal(eInvalidArg, hr);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void Composition_host_handles_validate_non_zero_pointers_and_equality()
+    {
+        var valid = new Win32CompositionHostHandles(new IntPtr(0xA1), new IntPtr(0xB2), isTopmostTarget: true);
+        var same = new Win32CompositionHostHandles(new IntPtr(0xA1), new IntPtr(0xB2), isTopmostTarget: true);
+        var different = new Win32CompositionHostHandles(new IntPtr(0xA1), new IntPtr(0xB2), isTopmostTarget: false);
+        var missingDevice = new Win32CompositionHostHandles(IntPtr.Zero, new IntPtr(0xB2), isTopmostTarget: false);
+        var missingBg = new Win32CompositionHostHandles(new IntPtr(0xA1), IntPtr.Zero, isTopmostTarget: false);
+
+        Assert.True(valid.IsValid);
+        Assert.True(valid == same);
+        Assert.True(valid != different);
+        Assert.False(missingDevice.IsValid);
+        Assert.False(missingBg.IsValid);
+        Assert.False(default(Win32CompositionHostHandles).IsValid);
     }
 }

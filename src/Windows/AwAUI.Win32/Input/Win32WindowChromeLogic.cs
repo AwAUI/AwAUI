@@ -254,6 +254,26 @@ internal static class Win32WindowChromeLogic
     }
 
     /// <summary>
+    /// 判定本次是否需要实际调用 <c>DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE)</c>（#374）：
+    /// 非 Windows 11 跳过；目标偏好与上次已写入值一致时跳过；首次且目标为系统默认（<c>DWMWCP_DEFAULT</c>）时跳过，
+    /// 避免 <c>WM_SIZE</c> / 最大化 / 还原路径反复触发无意义的 DWM 窗口属性变更。
+    /// </summary>
+    public static bool ShouldApplyCornerPreference(
+        int resolvedPreference,
+        int lastAppliedPreference,
+        bool hasAppliedCornerPreference,
+        bool isWindows11)
+    {
+        if (!isWindows11)
+            return false;
+        if (resolvedPreference == lastAppliedPreference)
+            return false;
+        if (resolvedPreference == DwmWcpDefault && !hasAppliedCornerPreference)
+            return false;
+        return true;
+    }
+
+    /// <summary>
     /// 将跨平台 <see cref="Color"/> 编码为 Win32 DWM 颜色属性（<c>COLORREF = 0x00BBGGRR</c>）：
     /// <c>null</c> 返回 <c>DWMWA_COLOR_DEFAULT (0xFFFFFFFF)</c>；
     /// <see cref="Color.Transparent"/>（Alpha ≤ 0）在 <paramref name="allowNone"/> 为 true（<c>DWMWA_BORDER_COLOR</c>）时返回 <c>DWMWA_COLOR_NONE (0xFFFFFFFE)</c>，否则返回 <c>DWMWA_COLOR_DEFAULT</c>。

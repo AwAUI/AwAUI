@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics;
+using System.Threading;
 using AwAUI.Graphics;
 using AwAUI.Render.Rhi;
 using AwAUI.Rhi.D3D11.Interop;
@@ -6,20 +8,62 @@ using AwAUI.Rhi.D3D11.Interop;
 namespace AwAUI.Rhi.D3D11;
 
 /// <summary>
+/// D3D11 交换链呈现模式（#374）：可通过环境变量 <see cref="D3D11Swapchain.SwapEffectEnvironmentVariable"/> /
+/// <see cref="D3D11Swapchain.CompositionEnvironmentVariable"/> 或 <see cref="D3D11Swapchain.PreferredSwapEffectMode"/> 配置，
+/// 用于在部分显卡驱动（如 MPO / G-SYNC 切换触发整屏闪烁）下显式切换至 DirectComposition 合成交换链或非翻转 BitBlt 模式。
+/// </summary>
+public enum D3D11SwapEffectMode
+{
+    /// <summary>自动模式（默认）：透明/材质/合成视图走 DirectComposition，普通不透明窗口按 FLIP_DISCARD → FLIP_SEQUENTIAL → DISCARD 尝试 HWND 交换链。</summary>
+    Auto = 0,
+
+    /// <summary>强制 DirectComposition 合成交换链（不透明窗口也挂入窗口级视觉树并保持 <c>DXGI_ALPHA_MODE_IGNORE</c>），避免触发 HWND 独立翻转 / MPO。</summary>
+    Composition = 1,
+
+    /// <summary>HWND 优先 <c>DXGI_SWAP_EFFECT_FLIP_DISCARD</c>（失败时依次回退 FLIP_SEQUENTIAL → DISCARD）。</summary>
+    FlipDiscard = 2,
+
+    /// <summary>HWND 优先 <c>DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL</c>（失败时回退 DISCARD）。</summary>
+    FlipSequential = 3,
+
+    /// <summary>传统 BitBlt 非翻转模型 <c>DXGI_SWAP_EFFECT_DISCARD</c>（不进入 Flip / MPO 路径）。</summary>
+    Discard = 4,
+}
+
+/// <summary>
 /// 基于 HWND 的 DXGI 翻转模型交换链（IDXGIFactory2.CreateSwapChainForHwnd）。
 /// 后备缓冲格式为 BGRA8；每帧 <see cref="AcquireNextTexture"/> 取得当前后备缓冲、渲染、<see cref="GpuCommandList.Present"/>
 /// 之后由命令列表提交时调用 <see cref="PresentFrame"/>。优先 DXGI_SWAP_EFFECT_FLIP_DISCARD，
-/// 系统不支持时依次回退 FLIP_SEQUENTIAL、DISCARD。
+/// 系统不支持时依次回退 FLIP_SEQUENTIAL、DISCARD；可通过 <see cref="SwapEffectEnvironmentVariable"/> 覆盖。
 /// </summary>
 public sealed class D3D11Swapchain : GpuSwapchain
 {
     public const string BufferCountEnvironmentVariable = "AWAUI_D3D11_BUFFER_COUNT";
     public const string VSyncEnvironmentVariable = "AWAUI_D3D11_VSYNC";
+    public const string SwapEffectEnvironmentVariable = "AWAUI_D3D11_SWAP_EFFECT";
+    public const string CompositionEnvironmentVariable = "AWAUI_D3D11_COMPOSITION";
+
+    static int s_preferredSwapEffectMode = -1;
+
+    /// <summary>
+    /// 进程级 D3D11 交换链呈现模式偏好（<c>null</c> 表示跟随环境变量
+    /// <see cref="SwapEffectEnvironmentVariable"/> / <see cref="CompositionEnvironmentVariable"/>，默认 <see cref="D3D11SwapEffectMode.Auto"/>）。
+    /// </summary>
+    public static D3D11SwapEffectMode? PreferredSwapEffectMode
+    {
+        get
+        {
+            int raw = Volatile.Read(ref s_preferredSwapEffectMode);
+            return raw >= 0 ? (D3D11SwapEffectMode)raw : null;
+        }
+        set => Volatile.Write(ref s_preferredSwapEffectMode, value is { } mode ? (int)mode : -1);
+    }
 
     readonly D3D11Device _device;
     readonly IWin32WindowSurface? _surface;
     readonly IntPtr _hwnd;
     readonly bool _syncToVBlank;
+    readonly D3D11SwapEffectMode _swapEffectMode;
     IntPtr _swapChain;
     IntPtr _dcompDevice;
     IntPtr _dcompTarget;
@@ -43,10 +87,82 @@ public sealed class D3D11Swapchain : GpuSwapchain
         _hwnd = surface.Hwnd;
         _size = size;
         _syncToVBlank = ReadVSyncEnabled();
+        _swapEffectMode = ReadSwapEffectMode();
         _appliedResetGeneration = surface.PresentationResetGeneration;
         CreateSwapchain(size);
         _device.RegisterSwapchain();
         _surface.SetGpuPresented(true);
+    }
+
+    static D3D11SwapEffectMode ReadSwapEffectMode()
+    {
+        string? swapEffect = null;
+        string? composition = null;
+        try
+        {
+            swapEffect = Environment.GetEnvironmentVariable(SwapEffectEnvironmentVariable);
+            composition = Environment.GetEnvironmentVariable(CompositionEnvironmentVariable);
+        }
+        catch (System.Security.SecurityException) { }
+        return ResolveSwapEffectMode(PreferredSwapEffectMode, swapEffect, composition);
+    }
+
+    internal static D3D11SwapEffectMode ParseSwapEffectMode(string? swapEffectValue, string? compositionValue = null)
+    {
+        if (!string.IsNullOrWhiteSpace(swapEffectValue))
+        {
+            string normalized = swapEffectValue.Trim();
+            if (string.Equals(normalized, "auto", StringComparison.OrdinalIgnoreCase))
+                return D3D11SwapEffectMode.Auto;
+            if (string.Equals(normalized, "composition", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalized, "dcomp", StringComparison.OrdinalIgnoreCase))
+                return D3D11SwapEffectMode.Composition;
+            if (string.Equals(normalized, "flip_discard", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalized, "flip-discard", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalized, "flipdiscard", StringComparison.OrdinalIgnoreCase))
+                return D3D11SwapEffectMode.FlipDiscard;
+            if (string.Equals(normalized, "flip_sequential", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalized, "flip-sequential", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalized, "flipsequential", StringComparison.OrdinalIgnoreCase))
+                return D3D11SwapEffectMode.FlipSequential;
+            if (string.Equals(normalized, "discard", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalized, "bitblt", StringComparison.OrdinalIgnoreCase))
+                return D3D11SwapEffectMode.Discard;
+        }
+
+        if (!string.IsNullOrWhiteSpace(compositionValue))
+        {
+            string flag = compositionValue.Trim();
+            if (flag == "1" || string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase))
+                return D3D11SwapEffectMode.Composition;
+        }
+
+        return D3D11SwapEffectMode.Auto;
+    }
+
+    internal static D3D11SwapEffectMode ResolveSwapEffectMode(
+        D3D11SwapEffectMode? configured,
+        string? swapEffectEnv,
+        string? compositionEnv) =>
+        configured ?? ParseSwapEffectMode(swapEffectEnv, compositionEnv);
+
+    internal static bool ResolveShouldUseComposition(
+        bool surfaceRequiresComposition,
+        D3D11SwapEffectMode mode,
+        bool compositionUnavailable) =>
+        !compositionUnavailable
+        && (surfaceRequiresComposition || mode == D3D11SwapEffectMode.Composition);
+
+    internal static bool ResolvePremultipliedAlpha(
+        bool wantsComposition,
+        bool surfaceRequiresPremultipliedAlpha) =>
+        wantsComposition && surfaceRequiresPremultipliedAlpha;
+
+    static void LogDCompDiagnostic(string message)
+    {
+        string line = "[AwAUI.Rhi.D3D11.DComp] " + message;
+        try { Trace.TraceWarning(line); } catch { }
+        try { Console.Error.WriteLine(line); } catch { }
     }
 
     static uint ReadFlipBufferCount()
@@ -75,8 +191,11 @@ public sealed class D3D11Swapchain : GpuSwapchain
     /// <summary>IDXGISwapChain1* 指针（诊断与需要直接访问 DXGI 的代码）。</summary>
     public IntPtr Handle => _swapChain;
 
-    /// <summary>当前是否采用 DirectComposition 透明预乘 Alpha 合成交换链（Mica / Acrylic / 透明窗口路径）。</summary>
+    /// <summary>当前是否采用 DirectComposition 合成交换链（Mica / Acrylic / 透明窗口 / 合成视图 / <see cref="D3D11SwapEffectMode.Composition"/> 路径）。</summary>
     public bool IsCompositionSwapChain => _usingComposition;
+
+    /// <summary>本交换链生效的呈现模式配置。</summary>
+    public D3D11SwapEffectMode SwapEffectMode => _swapEffectMode;
 
     public override PixelSize Size => _size;
     public override GpuTextureFormat Format => GpuTextureFormat.Bgra8Unorm;
@@ -122,8 +241,27 @@ public sealed class D3D11Swapchain : GpuSwapchain
         (D3D11Constants.DxgiSwapEffectDiscard, ResolveHwndScaling(D3D11Constants.DxgiSwapEffectDiscard, preferNoScaling: true)),
     ];
 
+    static readonly (int SwapEffect, int Scaling)[] s_hwndFlipSequentialCandidates =
+    [
+        (D3D11Constants.DxgiSwapEffectFlipSequential, ResolveHwndScaling(D3D11Constants.DxgiSwapEffectFlipSequential, preferNoScaling: true)),
+        (D3D11Constants.DxgiSwapEffectFlipSequential, ResolveHwndScaling(D3D11Constants.DxgiSwapEffectFlipSequential, preferNoScaling: false)),
+        (D3D11Constants.DxgiSwapEffectDiscard, ResolveHwndScaling(D3D11Constants.DxgiSwapEffectDiscard, preferNoScaling: true)),
+    ];
+
+    static readonly (int SwapEffect, int Scaling)[] s_hwndDiscardCandidates =
+    [
+        (D3D11Constants.DxgiSwapEffectDiscard, ResolveHwndScaling(D3D11Constants.DxgiSwapEffectDiscard, preferNoScaling: true)),
+    ];
+
     /// <summary>返回 HWND 交换链创建的回退候选序列：优先保持翻转模型（NONE → STRETCH），再降级交换效果。</summary>
     internal static ReadOnlySpan<(int SwapEffect, int Scaling)> GetHwndSwapchainCandidates() => s_hwndSwapchainCandidates;
+
+    internal static ReadOnlySpan<(int SwapEffect, int Scaling)> GetHwndSwapchainCandidates(D3D11SwapEffectMode mode) => mode switch
+    {
+        D3D11SwapEffectMode.FlipSequential => s_hwndFlipSequentialCandidates,
+        D3D11SwapEffectMode.Discard => s_hwndDiscardCandidates,
+        _ => s_hwndSwapchainCandidates,
+    };
 
     internal static DxgiSwapChainDesc1 BuildSwapChainDesc(
         uint width,
@@ -159,6 +297,70 @@ public sealed class D3D11Swapchain : GpuSwapchain
 
     internal delegate int TryCreateSwapChainCallback(in DxgiSwapChainDesc1 desc, out IntPtr swapChain);
 
+    internal delegate int TryCreateDCompTargetCallback(int topmost, out IntPtr target);
+
+    internal readonly struct DCompTargetCreationResult
+    {
+        public DCompTargetCreationResult(IntPtr target, bool isTopmost, int hresult, bool retriedWithTopmost, string? diagnostic)
+        {
+            Target = target;
+            IsTopmost = isTopmost;
+            HResult = hresult;
+            RetriedWithTopmost = retriedWithTopmost;
+            Diagnostic = diagnostic;
+        }
+
+        public IntPtr Target { get; }
+        public bool IsTopmost { get; }
+        public int HResult { get; }
+        public bool RetriedWithTopmost { get; }
+        public string? Diagnostic { get; }
+        public bool Succeeded => HResult >= 0 && Target != IntPtr.Zero;
+    }
+
+    internal static DCompTargetCreationResult TryCreateStandaloneDCompTarget(
+        IntPtr hwnd,
+        TryCreateDCompTargetCallback createTarget)
+    {
+        int hr = createTarget(topmost: 0, out IntPtr target);
+        if (hr >= 0 && target != IntPtr.Zero)
+            return new DCompTargetCreationResult(target, isTopmost: false, hr, retriedWithTopmost: false, diagnostic: null);
+
+        if (hr == D3D11Constants.DCompositionErrorWindowAlreadyComposed)
+        {
+            int retryHr = createTarget(topmost: 1, out IntPtr retryTarget);
+            if (retryHr >= 0 && retryTarget != IntPtr.Zero)
+            {
+                return new DCompTargetCreationResult(
+                    retryTarget,
+                    isTopmost: true,
+                    retryHr,
+                    retriedWithTopmost: true,
+                    diagnostic: $"CreateTargetForHwnd(hwnd=0x{hwnd.ToInt64():X}, topmost=false) returned 0x{hr:X8} (DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED); retrying with topmost=true succeeded.");
+            }
+
+            string retryDetail = retryHr >= 0
+                ? $"returned null target (HRESULT 0x{retryHr:X8})"
+                : $"failed with HRESULT 0x{retryHr:X8}";
+            return new DCompTargetCreationResult(
+                IntPtr.Zero,
+                isTopmost: true,
+                retryHr,
+                retriedWithTopmost: true,
+                diagnostic: $"CreateTargetForHwnd(hwnd=0x{hwnd.ToInt64():X}, topmost=false) returned 0x{hr:X8} (DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED), and topmost=true fallback {retryDetail}.");
+        }
+
+        string detail = hr >= 0
+            ? $"returned null target (HRESULT 0x{hr:X8})"
+            : $"failed with HRESULT 0x{hr:X8}";
+        return new DCompTargetCreationResult(
+            IntPtr.Zero,
+            isTopmost: false,
+            hr,
+            retriedWithTopmost: false,
+            diagnostic: $"CreateTargetForHwnd(hwnd=0x{hwnd.ToInt64():X}, topmost=false) {detail}.");
+    }
+
     internal static int TryCreateHwndSwapchain(
         uint width,
         uint height,
@@ -166,9 +368,28 @@ public sealed class D3D11Swapchain : GpuSwapchain
         TryCreateSwapChainCallback createCallback,
         out IntPtr swapChain,
         out int chosenEffect,
+        out int chosenScaling) =>
+        TryCreateHwndSwapchain(
+            width,
+            height,
+            flipBuffers,
+            D3D11SwapEffectMode.Auto,
+            createCallback,
+            out swapChain,
+            out chosenEffect,
+            out chosenScaling);
+
+    internal static int TryCreateHwndSwapchain(
+        uint width,
+        uint height,
+        uint flipBuffers,
+        D3D11SwapEffectMode mode,
+        TryCreateSwapChainCallback createCallback,
+        out IntPtr swapChain,
+        out int chosenEffect,
         out int chosenScaling)
     {
-        var candidates = GetHwndSwapchainCandidates();
+        var candidates = GetHwndSwapchainCandidates(mode);
         int last = D3D11Constants.DxgiErrorInvalidCall;
         for (int i = 0; i < candidates.Length; i++)
         {
@@ -196,9 +417,15 @@ public sealed class D3D11Swapchain : GpuSwapchain
         uint height = (uint)(size.IsEmpty ? 1 : size.Height);
         uint flipBuffers = ReadFlipBufferCount();
 
-        if (_surface?.RequiresCompositionSwapChain == true && !_compositionUnavailable)
+        bool wantsComposition = ResolveShouldUseComposition(
+            _surface?.RequiresCompositionSwapChain == true,
+            _swapEffectMode,
+            _compositionUnavailable);
+        if (wantsComposition)
         {
-            bool premultiplied = _surface.RequiresPremultipliedSwapChainAlpha;
+            bool premultiplied = ResolvePremultipliedAlpha(
+                wantsComposition: true,
+                _surface?.RequiresPremultipliedSwapChainAlpha == true);
             if (TryCreateCompositionSwapchain(width, height, flipBuffers, premultiplied))
                 return;
             _compositionUnavailable = true;
@@ -208,6 +435,7 @@ public sealed class D3D11Swapchain : GpuSwapchain
             width,
             height,
             flipBuffers,
+            _swapEffectMode,
             (in DxgiSwapChainDesc1 desc, out IntPtr created) =>
             {
                 var local = desc;
@@ -274,23 +502,54 @@ public sealed class D3D11Swapchain : GpuSwapchain
             }
 
             Guid dxgiIid = D3D11Iids.IdxgiDevice;
-            if (Com.QueryInterface(_device.Handle, ref dxgiIid, out dxgiDevice) < 0 || dxgiDevice == IntPtr.Zero)
+            int hr = Com.QueryInterface(_device.Handle, ref dxgiIid, out dxgiDevice);
+            if (hr < 0 || dxgiDevice == IntPtr.Zero)
+            {
+                LogDCompDiagnostic($"QueryInterface(IDXGIDevice) failed for hwnd=0x{_hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return false;
+            }
 
             Guid dcompIid = D3D11Iids.IdCompositionDevice;
-            if (DCompNative.DCompositionCreateDevice(dxgiDevice, ref dcompIid, out dcompDevice) < 0 || dcompDevice == IntPtr.Zero)
+            hr = DCompNative.DCompositionCreateDevice(dxgiDevice, ref dcompIid, out dcompDevice);
+            if (hr < 0 || dcompDevice == IntPtr.Zero)
+            {
+                LogDCompDiagnostic($"DCompositionCreateDevice failed for hwnd=0x{_hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return false;
+            }
 
-            if (Com.DCompCreateTargetForHwnd(dcompDevice, _hwnd, topmost: 0, out dcompTarget) < 0 || dcompTarget == IntPtr.Zero)
+            var targetResult = TryCreateStandaloneDCompTarget(
+                _hwnd,
+                (int topmost, out IntPtr createdTarget) => Com.DCompCreateTargetForHwnd(dcompDevice, _hwnd, topmost, out createdTarget));
+            if (targetResult.Diagnostic is not null)
+                LogDCompDiagnostic(targetResult.Diagnostic);
+            if (!targetResult.Succeeded)
                 return false;
-            if (Com.DCompCreateVisual(dcompDevice, out dcompVisual) < 0 || dcompVisual == IntPtr.Zero)
+            dcompTarget = targetResult.Target;
+
+            hr = Com.DCompCreateVisual(dcompDevice, out dcompVisual);
+            if (hr < 0 || dcompVisual == IntPtr.Zero)
+            {
+                LogDCompDiagnostic($"DCompCreateVisual failed for hwnd=0x{_hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return false;
-            if (Com.DCompVisualSetContent(dcompVisual, swapChain) < 0)
+            }
+            hr = Com.DCompVisualSetContent(dcompVisual, swapChain);
+            if (hr < 0)
+            {
+                LogDCompDiagnostic($"DCompVisualSetContent failed for hwnd=0x{_hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return false;
-            if (Com.DCompTargetSetRoot(dcompTarget, dcompVisual) < 0)
+            }
+            hr = Com.DCompTargetSetRoot(dcompTarget, dcompVisual);
+            if (hr < 0)
+            {
+                LogDCompDiagnostic($"DCompTargetSetRoot failed for hwnd=0x{_hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return false;
-            if (Com.DCompCommit(dcompDevice) < 0)
+            }
+            hr = Com.DCompCommit(dcompDevice);
+            if (hr < 0)
+            {
+                LogDCompDiagnostic($"DCompCommit failed for hwnd=0x{_hwnd.ToInt64():X} (HRESULT 0x{hr:X8}).");
                 return false;
+            }
 
             _dcompDevice = dcompDevice;
             _dcompTarget = dcompTarget;
@@ -303,8 +562,16 @@ public sealed class D3D11Swapchain : GpuSwapchain
             dcompDevice = dcompTarget = dcompVisual = swapChain = IntPtr.Zero;
             return true;
         }
-        catch (DllNotFoundException) { return false; }
-        catch (EntryPointNotFoundException) { return false; }
+        catch (DllNotFoundException ex)
+        {
+            LogDCompDiagnostic($"DirectComposition unavailable (DllNotFoundException: {ex.Message}).");
+            return false;
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            LogDCompDiagnostic($"DirectComposition unavailable (EntryPointNotFoundException: {ex.Message}).");
+            return false;
+        }
         finally
         {
             if (dcompVisual != IntPtr.Zero) Com.Release(dcompVisual);
@@ -392,8 +659,13 @@ public sealed class D3D11Swapchain : GpuSwapchain
         if (_disposed) throw new ObjectDisposedException(nameof(D3D11Swapchain));
         if (_size.IsEmpty) return null;
         long surfaceResetGen = _surface?.PresentationResetGeneration ?? 0;
-        bool wantsComposition = _surface?.RequiresCompositionSwapChain == true && !_compositionUnavailable;
-        bool wantsPremultiplied = wantsComposition && (_surface?.RequiresPremultipliedSwapChainAlpha ?? true);
+        bool wantsComposition = ResolveShouldUseComposition(
+            _surface?.RequiresCompositionSwapChain == true,
+            _swapEffectMode,
+            _compositionUnavailable);
+        bool wantsPremultiplied = ResolvePremultipliedAlpha(
+            wantsComposition,
+            _surface?.RequiresPremultipliedSwapChainAlpha == true);
         if (_swapChain != IntPtr.Zero
             && (wantsComposition != _usingComposition
                 || (wantsComposition && wantsPremultiplied != _usingPremultipliedAlpha)

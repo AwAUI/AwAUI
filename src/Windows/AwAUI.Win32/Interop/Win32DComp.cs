@@ -122,6 +122,11 @@ internal static class Win32DCompConstants
     public const int OpacityModeInherit = -1;
 
     /// <summary>
+    /// <c>DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED</c>：目标 <c>HWND</c> 在同一 <c>topmost</c> 层级已绑定其他 DirectComposition / WinComp 目标。
+    /// </summary>
+    public const int DCompositionErrorWindowAlreadyComposed = unchecked((int)0x88980800);
+
+    /// <summary>
     /// 触发 DWM 为圆角裁剪子树分配中间合成层、防止跨进程子视觉树（如 Chromium <c>transform_visual_</c> 的
     /// <c>DCOMPOSITION_BORDER_MODE_HARD</c>）覆盖父级 <c>DCOMPOSITION_BORDER_MODE_SOFT</c> 的不透明度阈值。
     /// 在 8-bit UNORM 输出中 <c>round(0.9999 * 255) == 255</c>，不产生可见色偏。
