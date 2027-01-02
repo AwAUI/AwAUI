@@ -756,18 +756,6 @@ function interpret(s, view, mem, dataBase) {
                     if (s.canvas.height !== height) s.canvas.height = height;
                     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
                     s.passHeight = s.canvas.height;
-                } else if (kind === PIPELINE_TRIANGLE_MESH) {
-                    if (!s.triangleProgram) throw new Error('TriangleMesh pipeline is not initialized.');
-                    if (s.activePipeline !== PIPELINE_TRIANGLE_MESH) {
-                        s.activePipeline = PIPELINE_TRIANGLE_MESH;
-                        s.boundBuffer = null;
-                        gl.useProgram(s.triangleProgram);
-                        gl.bindVertexArray(s.triangleVao);
-                        if (s.triangleLoc.targetSize) gl.uniform2f(s.triangleLoc.targetSize, s.targetWidth, s.targetHeight);
-                        if (s.triangleLoc.flipY) gl.uniform1f(s.triangleLoc.flipY, s.passTarget === 0 ? 1 : 0);
-                        if (s.hasUniformTarget && s.triangleLoc.target) gl.uniform4f(s.triangleLoc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
-                        if (s.hasUniformDst && s.triangleLoc.dst) gl.uniform4f(s.triangleLoc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
-                    }
                 } else {
                     const t = s.textures.get(targetId);
                     if (!t || !t.fbo) throw new Error('Render target texture ' + targetId + ' is missing.');
@@ -836,19 +824,7 @@ function interpret(s, view, mem, dataBase) {
                     s.blendMode = blendMode;
                     if (blendMode === 0) {
                         gl.disable(gl.BLEND);
-                    } else if (kind === PIPELINE_TRIANGLE_MESH) {
-                    if (!s.triangleProgram) throw new Error('TriangleMesh pipeline is not initialized.');
-                    if (s.activePipeline !== PIPELINE_TRIANGLE_MESH) {
-                        s.activePipeline = PIPELINE_TRIANGLE_MESH;
-                        s.boundBuffer = null;
-                        gl.useProgram(s.triangleProgram);
-                        gl.bindVertexArray(s.triangleVao);
-                        if (s.triangleLoc.targetSize) gl.uniform2f(s.triangleLoc.targetSize, s.targetWidth, s.targetHeight);
-                        if (s.triangleLoc.flipY) gl.uniform1f(s.triangleLoc.flipY, s.passTarget === 0 ? 1 : 0);
-                        if (s.hasUniformTarget && s.triangleLoc.target) gl.uniform4f(s.triangleLoc.target, s.lastUniformTarget[0], s.lastUniformTarget[1], s.lastUniformTarget[2], s.lastUniformTarget[3]);
-                        if (s.hasUniformDst && s.triangleLoc.dst) gl.uniform4f(s.triangleLoc.dst, s.lastUniformDst[0], s.lastUniformDst[1], s.lastUniformDst[2], s.lastUniformDst[3]);
-                    }
-                } else {
+                    } else {
                         gl.enable(gl.BLEND);
                         gl.blendEquation(gl.FUNC_ADD);
                         gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

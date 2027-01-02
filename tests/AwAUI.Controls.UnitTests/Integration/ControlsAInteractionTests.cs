@@ -86,6 +86,54 @@ public class ControlsAInteractionTests
     }
 
     [Fact]
+    public void MenuItem_check_mark_is_drawn_only_when_checked()
+    {
+        var h = new UIHarness(() => new Menu
+        {
+            Children =
+            [
+                new MenuItem
+                {
+                    Header = "View",
+                    DefaultIsSubMenuOpen = true,
+                    Children =
+                    [
+                        new MenuItem { Header = "On", IsChecked = true },
+                        new MenuItem { Header = "Off", IsChecked = false },
+                        new MenuItem { Header = "RadioOn", IsRadio = true, IsChecked = true },
+                        new MenuItem { Header = "RadioOff", IsRadio = true, IsChecked = false },
+                    ],
+                },
+            ],
+        });
+
+        var items = h.FindAll(e => e.GetAttribute("aria-checked") is not null);
+        Assert.Equal(4, items.Count);
+
+        var onItem = items.Single(e => e.GetAttribute("role") == "menuitemcheckbox" && e.GetAttribute("aria-checked") == "true");
+        var offItem = items.Single(e => e.GetAttribute("role") == "menuitemcheckbox" && e.GetAttribute("aria-checked") == "false");
+        var radioOn = items.Single(e => e.GetAttribute("role") == "menuitemradio" && e.GetAttribute("aria-checked") == "true");
+        var radioOff = items.Single(e => e.GetAttribute("role") == "menuitemradio" && e.GetAttribute("aria-checked") == "false");
+
+        var onMark = onItem.Children.Single(c => c.GetAttribute("data-indicator") == "check");
+        var offMark = offItem.Children.Single(c => c.GetAttribute("data-indicator") == "check");
+        var radioOnMark = radioOn.Children.Single(c => c.GetAttribute("data-indicator") == "check");
+        var radioOffMark = radioOff.Children.Single(c => c.GetAttribute("data-indicator") == "check");
+
+        Assert.Equal(AwAUI.Css.Values.CssVisibility.Visible, onMark.ComputedStyle!.Visibility);
+        Assert.Equal(AwAUI.Css.Values.CssVisibility.Hidden, offMark.ComputedStyle!.Visibility);
+        Assert.Equal(AwAUI.Css.Values.CssVisibility.Visible, radioOnMark.ComputedStyle!.Visibility);
+        Assert.Equal(AwAUI.Css.Values.CssVisibility.Hidden, radioOffMark.ComputedStyle!.Visibility);
+
+        // 未勾选时仍保留占位尺寸，保证菜单项文本对齐
+        Assert.True(offMark.BoundingRect.Width > 0 && offMark.BoundingRect.Height > 0);
+        Assert.Equal(onMark.BoundingRect.Width, offMark.BoundingRect.Width, 0.5f);
+        var onLabel = onItem.Children.Single(c => c.GetAttribute("part") == "label");
+        var offLabel = offItem.Children.Single(c => c.GetAttribute("part") == "label");
+        Assert.Equal(onLabel.BoundingRect.Left, offLabel.BoundingRect.Left, 0.5f);
+    }
+
+    [Fact]
     public void ContextMenu_opens_on_right_click_and_closes_on_escape()
     {
         var h = new UIHarness(() => new ContextMenu

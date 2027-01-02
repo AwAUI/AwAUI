@@ -75,6 +75,80 @@ public class ScrollCssTests
     }
 
     [Fact]
+    public void Default_classic_scrollbar_follows_dark_color_scheme_and_prefers_dark()
+    {
+        var ctl = new ScrollController();
+        var (host, _, _) = Create(new ListApp { Controller = ctl, ScrollerStyle = "background: #141414; color-scheme: dark" });
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host.RunFrame();
+        var scroller = host.Root.RootElement.ById("scroller");
+        var g = host.Pipeline.ScrollbarGeometryFor(scroller);
+        Assert.True(g.TrackY.Height > 0 && g.ThumbY.Height > 0);
+        var fb = ((AwAUI.Headless.HeadlessWindow)host.Window).Framebuffer!;
+        var trackPx = fb.GetPixel((int)g.TrackY.Center.X, (int)g.TrackY.Bottom - 2);
+        var thumbPx = fb.GetPixel((int)g.ThumbY.Center.X, (int)g.ThumbY.Center.Y);
+        Assert.True(trackPx.R < 0.25f && trackPx.G < 0.25f && trackPx.B < 0.25f, $"expected dark track, got {trackPx}");
+        Assert.True(thumbPx.R > trackPx.R + 0.15f && thumbPx.R < 0.6f, $"expected dark thumb, got {thumbPx}");
+
+        // 未显式声明 color-scheme 时跟随 prefers-color-scheme: dark
+        var ctl2 = new ScrollController();
+        var (host2, _, _) = Create(new ListApp { Controller = ctl2, ScrollerStyle = "background: #141414" });
+        host2.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host2.Pipeline.SetPrefersDark(true);
+        host2.RunFrame();
+        var g2 = host2.Pipeline.ScrollbarGeometryFor(host2.Root.RootElement.ById("scroller"));
+        var darkTrackPx = ((AwAUI.Headless.HeadlessWindow)host2.Window).Framebuffer!.GetPixel((int)g2.TrackY.Center.X, (int)g2.TrackY.Bottom - 2);
+        Assert.True(darkTrackPx.R < 0.25f && darkTrackPx.G < 0.25f && darkTrackPx.B < 0.25f, $"expected dark track under prefers-dark, got {darkTrackPx}");
+
+        // 显式 color-scheme: light 在 prefers-dark 下仍保持浅色滚动条
+        var ctl3 = new ScrollController();
+        var (host3, _, _) = Create(new ListApp { Controller = ctl3, ScrollerStyle = "color-scheme: light" });
+        host3.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host3.Pipeline.SetPrefersDark(true);
+        host3.RunFrame();
+        var g3 = host3.Pipeline.ScrollbarGeometryFor(host3.Root.RootElement.ById("scroller"));
+        var lightTrackPx = ((AwAUI.Headless.HeadlessWindow)host3.Window).Framebuffer!.GetPixel((int)g3.TrackY.Center.X, (int)g3.TrackY.Bottom - 2);
+        Assert.True(lightTrackPx.R > 0.85f && lightTrackPx.G > 0.85f && lightTrackPx.B > 0.85f, $"expected light track under color-scheme:light, got {lightTrackPx}");
+    }
+
+    [Fact]
+    public void Scrollbar_color_custom_properties_follow_theme_attribute_changes()
+    {
+        const string css = ScrollSupport.Css + """
+            :root {
+                --arc-scrollbar-thumb: rgba(20, 20, 20, 0.25);
+                --arc-scrollbar-track: transparent;
+                scrollbar-color: var(--arc-scrollbar-thumb) var(--arc-scrollbar-track);
+            }
+            :root[data-arc-theme=dark] {
+                --arc-scrollbar-thumb: rgba(242, 242, 242, 0.35);
+                --arc-scrollbar-track: transparent;
+                color-scheme: dark;
+            }
+            """;
+        var ctl = new ScrollController();
+        var (host, _, _) = Create(new ListApp { Controller = ctl, ScrollerStyle = "background: #141414; overflow-y: scroll" }, css: css);
+        host.Pipeline.ScrollbarStyle = ScrollbarStyle.Classic;
+        host.Root.RootElement.SetAttributeOverride("data-arc-theme", "dark");
+        host.RunFrame();
+
+        var thumb = ScrollCss.ThumbColor(ctl);
+        Assert.True(thumb.HasValue);
+        Assert.Equal(242 / 255f, thumb.Value.R, 0.005f);
+        Assert.Equal(242 / 255f, thumb.Value.G, 0.005f);
+        Assert.Equal(242 / 255f, thumb.Value.B, 0.005f);
+        Assert.Equal(0.35f, thumb.Value.A, 0.005f);
+        Assert.Equal(Color.Transparent, ScrollCss.TrackColor(ctl));
+        var g = host.Pipeline.ScrollbarGeometryFor(host.Root.RootElement.ById("scroller"));
+        var fb = ((AwAUI.Headless.HeadlessWindow)host.Window).Framebuffer!;
+        // 透明轨道透出深色背景 #141414，不绘制浅色/深色默认轨道；滑块使用 Arc 深色半透明令牌
+        var trackPx = fb.GetPixel((int)g.TrackY.Center.X, (int)g.TrackY.Bottom - 2);
+        var thumbPx = fb.GetPixel((int)g.ThumbY.Center.X, (int)g.ThumbY.Center.Y);
+        Assert.True(trackPx.R < 0.12f && trackPx.G < 0.12f && trackPx.B < 0.12f, $"expected transparent track over #141414, got {trackPx}");
+        Assert.True(thumbPx.R > trackPx.R + 0.2f, $"expected translucent light thumb over #141414, got {thumbPx}");
+    }
+
+    [Fact]
     public void Overscroll_behavior_contain_from_css_stops_scroll_chaining()
     {
         var outer = new ScrollController();

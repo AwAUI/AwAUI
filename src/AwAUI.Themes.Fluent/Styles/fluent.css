@@ -3,6 +3,7 @@
 
 @layer aw-fluent-tokens {
   :root[data-aw-fluent] {
+    color-scheme: light;
     --aw-bg: #f3f3f3;
     --aw-text: #1b1b1b;
     --aw-text-muted: #616161;
@@ -55,6 +56,7 @@
   @media (prefers-color-scheme: dark) {
     :root[data-aw-fluent]:not([data-theme]),
     :root[data-aw-fluent][data-theme="system"] {
+      color-scheme: dark;
       --aw-bg: #202020;
       --aw-text: #f5f5f5;
       --aw-text-muted: #b8b8b8;
@@ -80,6 +82,7 @@
   }
 
   :root[data-aw-fluent][data-theme="dark"] {
+    color-scheme: dark;
     --aw-bg: #202020;
     --aw-text: #f5f5f5;
     --aw-text-muted: #b8b8b8;

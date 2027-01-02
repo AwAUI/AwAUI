@@ -468,5 +468,37 @@ check('an older shader paired with the current adapter still uses the full progr
 glue.dispose(1);
 runtimeHeapView = heap;
 
+// ------------------------------------------------------------------ 回归：Canvas → 离屏纹理 → Canvas 连续提交 + TriangleMesh 混合
+calls.length = 0;
+check('create succeeds for consecutive offscreen target and triangle blend regression',
+    glue.create(1, 'vs', 'fs', true, false, false) === 1 &&
+    glue.initTriangleMesh(1, 'tvs', 'tfs') === 1);
+const submitPass = (target, createTarget = false, triangleBlend = false) => {
+    const p = new Writer();
+    if (createTarget) p.u8(1).i32(target).i32(8).i32(8).u8(0).u8(1).u8(1); // OP_CREATE_TEXTURE RGBA RT
+    p.u8(5).i32(target).i32(8).i32(8).u8(1).f32(1).f32(0).f32(0).f32(1);   // OP_BEGIN_PASS clear
+    if (triangleBlend) p.u8(7).u8(10).u8(1);                               // OP_SET_PIPELINE TriangleMesh + Blend
+    p.u8(6);                                                               // OP_END_PASS
+    heap.set(p.bytes(), CMD_BASE);
+    return glue.submit(1, CMD_BASE, p.length, DATA_BASE, 0);
+};
+calls.length = 0;
+const seq = [submitPass(0), submitPass(1, true, true), submitPass(0)];
+const clearTargets = [];
+let boundFb = undefined;
+for (const c of calls) {
+    if (c.name === 'bindFramebuffer' && c.args[0] === C.FRAMEBUFFER) boundFb = c.args[1];
+    if (c.name === 'clear') clearTargets.push(boundFb);
+}
+check('consecutive canvas → offscreen texture → canvas submits all succeed',
+    JSON.stringify(seq) === JSON.stringify([0, 0, 0]), JSON.stringify(seq));
+check('consecutive passes bind default → offscreen FBO → default framebuffer',
+    clearTargets.length === 3 && clearTargets[0] === null && clearTargets[1]?.kind === 'fbo' && clearTargets[2] === null,
+    JSON.stringify(clearTargets));
+check('triangle mesh pipeline enables blending when blendMode is 1',
+    all('enable').some(c => c.args[0] === C.BLEND) &&
+    (() => { const b = last('blendFuncSeparate'); return b && b.args[0] === C.ONE && b.args[1] === C.ONE_MINUS_SRC_ALPHA; })());
+glue.dispose(1);
+
 console.log(failures === 0 ? '# all webgl checks passed' : `# ${failures} webgl check(s) FAILED`);
 process.exit(failures === 0 ? 0 : 1);

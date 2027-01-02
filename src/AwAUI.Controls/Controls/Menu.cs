@@ -554,6 +554,9 @@ internal static class MenuStyles
             border-bottom: 1.5px solid currentColor;
             transform: rotate(-45deg);
           }
+          :where(.aw-menu-item[aria-checked="false"] > [part="indicator"][data-indicator="check"]) {
+            visibility: hidden;
+          }
           :where(.aw-menu-item > [part="indicator"][data-indicator="chevron"]) {
             display: block;
             width: 5px;

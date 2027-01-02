@@ -402,8 +402,12 @@ public sealed partial class RenderPipeline
         stack.Clear();
         float ux = box.ContentX - node.ContentBox.X, uy = box.ContentY - node.ContentBox.Y;
         var ch = BoxChildrenOf(e);
+        bool direct = !ForceFullGeometryWalk && !_walkAllGeometry && _markers.Count == 0 && _generated.Count == 0;
         for (int i = ch.Count - 1; i >= 0; i--)
+        {
+            if (direct && TryScrollContainer(ch[i], box, ux, uy, shift.X, shift.Y, csx, csy, acs.X, acs.Y, 0)) continue;
             stack.Push(new GeomWork(ch[i], box.Border.X, box.Border.Y, ux, uy, shift.X, shift.Y, csx, csy, acs.X, acs.Y));
+        }
         var (before, after) = GetGenerated(e);
         if (before?.Render?.Layout is not null)
             stack.Push(new GeomWork(before, box.Border.X, box.Border.Y, ux, uy, shift.X, shift.Y, csx, csy, acs.X, acs.Y));
@@ -1224,19 +1228,23 @@ public sealed partial class RenderPipeline
                 dc.Save();
                 dc.ClipRoundRect(inner);
             }
+            bool dark = UsesDarkScrollbar(s);
             if (classic)
             {
-                var track = ScrollCss.TrackColor(c) ?? Color.FromRgb(0xF1, 0xF1, 0xF1);
-                if (!g.TrackY.IsEmpty) dc.FillRect(g.TrackY, track);
-                if (!g.TrackX.IsEmpty) dc.FillRect(g.TrackX, track);
-                if (!g.Corner.IsEmpty) dc.FillRect(g.Corner, track);
-                PaintClassicThumb(dc, c, g.ThumbY, 2, g.Thickness);
-                PaintClassicThumb(dc, c, g.ThumbX, 1, g.Thickness);
+                var track = ScrollCss.TrackColor(c) ?? (dark ? Color.FromRgb(0x2B, 0x2B, 0x2B) : Color.FromRgb(0xF1, 0xF1, 0xF1));
+                if (track.A > 0)
+                {
+                    if (!g.TrackY.IsEmpty) dc.FillRect(g.TrackY, track);
+                    if (!g.TrackX.IsEmpty) dc.FillRect(g.TrackX, track);
+                    if (!g.Corner.IsEmpty) dc.FillRect(g.Corner, track);
+                }
+                PaintClassicThumb(dc, c, g.ThumbY, 2, g.Thickness, dark);
+                PaintClassicThumb(dc, c, g.ThumbX, 1, g.Thickness, dark);
             }
             else
             {
-                PaintOverlayThumb(dc, c, g.ThumbY, 2, opacity);
-                PaintOverlayThumb(dc, c, g.ThumbX, 1, opacity);
+                PaintOverlayThumb(dc, c, g.ThumbY, 2, opacity, dark);
+                PaintOverlayThumb(dc, c, g.ThumbX, 1, opacity, dark);
             }
             if (rounded) dc.Restore();
         }
@@ -1244,12 +1252,22 @@ public sealed partial class RenderPipeline
         if (!g.TrackX.IsEmpty) AddRectHit(e, g.TrackX, false, 1);
     }
 
-    static void PaintClassicThumb(DrawingContext dc, ScrollController c, Rect thumb, int part, float thickness)
+    bool UsesDarkScrollbar(ComputedStyle s)
+    {
+        bool light = (s.ColorScheme & CssColorScheme.Light) != 0;
+        bool dark = (s.ColorScheme & CssColorScheme.Dark) != 0;
+        return light != dark ? dark : IsPrefersDark;
+    }
+
+    static void PaintClassicThumb(DrawingContext dc, ScrollController c, Rect thumb, int part, float thickness, bool dark)
     {
         if (thumb.IsEmpty) return;
         var color = ScrollCss.ThumbColor(c)
-                    ?? (c._scrollbarPressed == part ? Color.FromRgb(0x78, 0x78, 0x78)
-                        : c._scrollbarHover == part ? Color.FromRgb(0xA8, 0xA8, 0xA8) : Color.FromRgb(0xC1, 0xC1, 0xC1));
+                    ?? (dark
+                        ? (c._scrollbarPressed == part ? Color.FromRgb(0xA0, 0xA0, 0xA0)
+                            : c._scrollbarHover == part ? Color.FromRgb(0x85, 0x85, 0x85) : Color.FromRgb(0x6B, 0x6B, 0x6B))
+                        : (c._scrollbarPressed == part ? Color.FromRgb(0x78, 0x78, 0x78)
+                            : c._scrollbarHover == part ? Color.FromRgb(0xA8, 0xA8, 0xA8) : Color.FromRgb(0xC1, 0xC1, 0xC1)));
         float inset = thickness >= 10 ? 2 : 1;
         var r = part == 2 ? new Rect(thumb.X + inset, thumb.Y + inset, thumb.Width - 2 * inset, thumb.Height - 2 * inset)
             : new Rect(thumb.X + inset, thumb.Y + inset, thumb.Width - 2 * inset, thumb.Height - 2 * inset);
@@ -1257,13 +1275,16 @@ public sealed partial class RenderPipeline
         dc.FillRoundRect(new RoundRect(r, Math.Min(r.Width, r.Height) / 2), color);
     }
 
-    static void PaintOverlayThumb(DrawingContext dc, ScrollController c, Rect thumb, int part, float opacity)
+    static void PaintOverlayThumb(DrawingContext dc, ScrollController c, Rect thumb, int part, float opacity, bool dark)
     {
         if (thumb.IsEmpty) return;
         const float inset = 2;
         var r = new Rect(thumb.X + inset, thumb.Y + inset, thumb.Width - 2 * inset, thumb.Height - 2 * inset);
         if (r.Width <= 0 || r.Height <= 0) return;
-        var baseColor = ScrollCss.ThumbColor(c) ?? new Color(0, 0, 0, c._scrollbarHover == part || c._scrollbarPressed == part ? 0.55f : 0.42f);
+        var baseColor = ScrollCss.ThumbColor(c)
+            ?? (dark
+                ? new Color(1, 1, 1, c._scrollbarHover == part || c._scrollbarPressed == part ? 0.55f : 0.38f)
+                : new Color(0, 0, 0, c._scrollbarHover == part || c._scrollbarPressed == part ? 0.55f : 0.42f));
         dc.FillRoundRect(new RoundRect(r, Math.Min(r.Width, r.Height) / 2), baseColor.WithAlpha(baseColor.A * opacity));
     }
 

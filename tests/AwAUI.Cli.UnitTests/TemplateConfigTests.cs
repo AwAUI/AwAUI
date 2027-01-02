@@ -148,6 +148,20 @@ public class TemplateConfigTests
         Assert.DoesNotContain("__AWAUI_NAMESPACE__", content);
     }
 
+    [Theory]
+    [InlineData("awaui-arc/Styles/app.css")]
+    [InlineData("awaui-app/Styles/app.css")]
+    [InlineData("awaui-cross/src/AwAUICrossApp/Styles/app.css")]
+    public void Arc_templates_wire_scrollbar_color_and_dark_color_scheme(string relativeCssPath)
+    {
+        string path = Path.Combine(TestRepository.TemplatesRoot, relativeCssPath);
+        Assert.True(File.Exists(path), "missing " + path);
+        string css = File.ReadAllText(path);
+        Assert.Contains("scrollbar-color: var(--arc-scrollbar-thumb, var(--arc-border-strong)) var(--arc-scrollbar-track, transparent);", css);
+        Assert.Contains(":root[data-arc-theme=dark]", css);
+        Assert.Contains("color-scheme: dark;", css);
+    }
+
     static List<string> ReadShortNames(JsonElement root)
     {
         var result = new List<string>();

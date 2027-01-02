@@ -25,3 +25,22 @@
   --shadow-raised: var(--arc-shadow-raised);
   --shadow-floating: var(--arc-shadow-floating);
 }
+
+@layer base {
+  :root {
+    color-scheme: light;
+    scrollbar-color: var(--arc-scrollbar-thumb, var(--arc-border-strong)) var(--arc-scrollbar-track, transparent);
+  }
+
+  :root.dark,
+  :root[data-aw-theme=dark],
+  :root[data-arc-theme=dark] {
+    color-scheme: dark;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-arc-theme=light]):not([data-aw-theme=light]):not(.light) {
+      color-scheme: dark;
+    }
+  }
+}
